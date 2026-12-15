@@ -1,0 +1,289 @@
+import { app, clipboard, nativeImage, nativeTheme, protocol, safeStorage } from 'electron'
+import { copyFile, mkdir, readFile } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
+import { registerAppIpc, type AppIpcHandle } from './app-ipc'
+import { NoteVault } from './data/note-vault'
+import { buildFixtureTodos } from './data/fixtures'
+import { TodoStore } from './data/store'
+import { resolveDataDir } from './data-paths'
+import { registerIpcHandlers } from './ipc'
+import { forwardMcpEvent, registerMcpIpc, type McpIpcHandle } from './mcp/ipc'
+import { KeyStore, type KeyCipher } from './mcp/key-store'
+import { McpService } from './mcp/service'
+import { registerNoteIpc, type NoteIpcHandle } from './note-ipc'
+import { PrefsStore, resolveTheme } from './prefs'
+import { registerPrefsIpc, type PrefsIpcHandle } from './prefs-ipc'
+import { enableShotMode } from './shot'
+import { ShellController } from './shell'
+import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
+import { registerImageViewerIpc, type ImageViewerIpcHandle } from './viewer'
+
+app.setPath('userData', join(app.getPath('appData'), 'weibai'))
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'weibai-asset',
+    privileges: { standard: true, secure: true, supportFetchAPI: true }
+  },
+  {
+    scheme: 'weibai-note',
+    privileges: { standard: true, secure: true, supportFetchAPI: true }
+  }
+])
+
+let mcp: McpService | null = null
+let mcpIpc: McpIpcHandle | null = null
+let store: TodoStore | null = null
+let noteVault: NoteVault | null = null
+let noteIpc: NoteIpcHandle | null = null
+let todoIpc: TodoIpcHandle | null = null
+let prefsIpc: PrefsIpcHandle | null = null
+let appIpc: AppIpcHandle | null = null
+let viewerIpc: ImageViewerIpcHandle | null = null
+let shell: ShellController | null = null
+
+async function bootstrap(): Promise<void> {
+  await app.whenReady()
+
+  const dataDir = await resolveDataDir()
+  console.log(`[main] 数据目录: ${dataDir.dir}（${dataDir.mode}）`)
+
+  const prefs = await PrefsStore.create(dataDir.dir)
+  store = new TodoStore(dataDir.dir)
+  const storeState = await store.init()
+  registerAttachmentProtocol(store)
+  if (storeState.recoveredFromBackup) {
+    console.warn('[main] 主数据文件不可用，已从备份恢复')
+  }
+  if (storeState.quarantinedFile) {
+    console.warn(`[main] 损坏的数据文件已隔离: ${storeState.quarantinedFile}`)
+  }
+  if (process.env.TODO_SEED === '1') {
+    await store.replaceAll(buildFixtureTodos())
+    console.log('[main] 已写入示例数据')
+  }
+  console.log(`[main] 待办数据: ${store.list().length} 条`)
+
+  noteVault = new NoteVault(dataDir.dir)
+  await noteVault.init()
+  const vault = noteVault
+  if (vault.lastError()) {
+    console.error(`[main] 笔记库不可用: ${vault.lastError()}`)
+  } else {
+    console.log(`[main] 笔记库: ${vault.vaultPath()}（${vault.listMeta().length} 篇）`)
+  }
+  registerNoteAssetProtocol(vault)
+
+  const keyStore = new KeyStore(join(dataDir.dir, 'mcp-key.bin'), createKeyCipher())
+  const keyState = await keyStore.init(process.env.TODO_MCP_KEY)
+  if (!keyState.persisted) {
+    console.warn('[main] 接入密钥未持久化，重启后需要重新复制配置')
+  }
+
+  mcp = await McpService.create({
+    dataDir: dataDir.dir,
+    appVersion: app.getVersion(),
+    store,
+    vault,
+    keyStore,
+    bridgePath: await prepareBridgePath(dataDir.dir),
+    emit: (event) => forwardMcpEvent(shell?.win ?? null, event)
+  })
+  const started = await mcp.start()
+  if (started.status === 'error') {
+    console.error(`[main] MCP 服务不可用: ${started.error?.message ?? '未知原因'}`)
+  } else {
+    console.log(`[main] MCP 服务: http://127.0.0.1:${started.port}/mcp`)
+  }
+
+  const activeMcp = mcp
+  mcpIpc = registerMcpIpc({
+    service: activeMcp,
+    getWindow: () => shell?.win ?? null,
+    clipboard
+  })
+
+  registerIpcHandlers(() => ({ mcpUrl: `http://127.0.0.1:${activeMcp.state().port ?? 0}/mcp` }))
+
+  shell = await ShellController.create(resolveTheme(prefs.get().theme, nativeTheme.shouldUseDarkColors))
+  appIpc = registerAppIpc(() => shell?.win ?? null)
+  viewerIpc = registerImageViewerIpc(
+    () => shell?.win ?? null,
+    () => resolveTheme(prefs.get().theme, nativeTheme.shouldUseDarkColors)
+  )
+  prefsIpc = registerPrefsIpc(prefs, () => shell?.win ?? null)
+  todoIpc = registerTodoIpc(store, () => shell?.win ?? null)
+  const activeShell = shell
+  noteIpc = registerNoteIpc({
+    vault,
+    getShellWindow: () => shell?.win ?? null,
+    openNotesManager: (request) => activeShell.openNotesManager(request),
+    closeNotesManager: () => activeShell.closeNotesManager()
+  })
+  const shotDir = process.env.TODO_SHOT_DIR
+  if (shotDir) {
+    enableShotMode(shell.win, shotDir, store)
+  }
+}
+
+function createKeyCipher(): KeyCipher {
+  return {
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plain) => safeStorage.encryptString(plain),
+    decrypt: (payload) => safeStorage.decryptString(payload)
+  }
+}
+
+const ATTACHMENT_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg'
+}
+
+// 渲染层通过 weibai-asset://local/images/<file> 读取附件，路径必须落在数据目录 images 内。
+function registerAttachmentProtocol(store: TodoStore): void {
+  protocol.handle('weibai-asset', async (request) => {
+    let file: string
+    try {
+      const url = new URL(request.url)
+      if (url.host !== 'local') return new Response('Not Found', { status: 404 })
+      file = decodeURIComponent(url.pathname.replace(/^\//, ''))
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+    try {
+      const absolute = store.attachmentPath(file)
+      const body = await readFile(absolute)
+      const type = ATTACHMENT_MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream'
+      return new Response(new Uint8Array(body), {
+        headers: { 'Content-Type': type, 'Cache-Control': 'no-cache' }
+      })
+    } catch {
+      return new Response('Not Found', { status: 404 })
+    }
+  })
+}
+
+// weibai-note://note/<笔记编号>/<文件> 只映射到该笔记旁边的 .assets 目录。
+const THUMB_CACHE_LIMIT = 128
+const noteThumbCache = new Map<string, { body: Uint8Array; type: string }>()
+
+function parseThumbWidth(url: URL): number | null {
+  const raw = url.searchParams.get('w')
+  if (!raw) return null
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 16 || value > 512) return null
+  return value
+}
+
+function renderNoteThumbnail(
+  absolute: string,
+  width: number
+): { body: Uint8Array; type: string } | null {
+  const ext = extname(absolute).toLowerCase()
+  if (ext !== '.png' && ext !== '.jpg' && ext !== '.jpeg') return null
+  const key = `${absolute}::${width}`
+  const cached = noteThumbCache.get(key)
+  if (cached) {
+    noteThumbCache.delete(key)
+    noteThumbCache.set(key, cached)
+    return cached
+  }
+  const image = nativeImage.createFromPath(absolute)
+  if (image.isEmpty()) return null
+  const { width: sourceWidth, height: sourceHeight } = image.getSize()
+  if (sourceWidth <= 0 || sourceHeight <= 0) return null
+  const scale = Math.min(1, width / Math.max(sourceWidth, sourceHeight))
+  const resized =
+    scale < 1
+      ? image.resize(
+          sourceWidth >= sourceHeight
+            ? { width: Math.max(1, Math.round(sourceWidth * scale)), quality: 'good' }
+            : { height: Math.max(1, Math.round(sourceHeight * scale)), quality: 'good' }
+        )
+      : image
+  const type = ext === '.png' ? 'image/png' : 'image/jpeg'
+  const entry = { body: ext === '.png' ? resized.toPNG() : resized.toJPEG(82), type }
+  noteThumbCache.set(key, entry)
+  if (noteThumbCache.size > THUMB_CACHE_LIMIT) {
+    const oldest = noteThumbCache.keys().next().value
+    if (oldest) noteThumbCache.delete(oldest)
+  }
+  return entry
+}
+
+function registerNoteAssetProtocol(vault: NoteVault): void {
+  protocol.handle('weibai-note', async (request) => {
+    let noteId: string
+    let file: string
+    let thumbWidth: number | null
+    try {
+      const url = new URL(request.url)
+      if (url.host !== 'note') return new Response('Not Found', { status: 404 })
+      const parts = url.pathname.replace(/^\//, '').split('/')
+      if (parts.length < 2) return new Response('Not Found', { status: 404 })
+      const notePart = parts[0]
+      if (!notePart) return new Response('Not Found', { status: 404 })
+      noteId = decodeURIComponent(notePart)
+      file = parts.slice(1).join('/')
+      thumbWidth = parseThumbWidth(url)
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+    try {
+      const absolute = await vault.assetPath(noteId, file)
+      if (thumbWidth !== null) {
+        const thumbnail = renderNoteThumbnail(absolute, thumbWidth)
+        if (!thumbnail) return new Response('Not Found', { status: 404 })
+        return new Response(new Uint8Array(thumbnail.body), {
+          headers: { 'Content-Type': thumbnail.type, 'Cache-Control': 'no-cache' }
+        })
+      }
+      const body = await readFile(absolute)
+      const type = ATTACHMENT_MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream'
+      return new Response(new Uint8Array(body), {
+        headers: { 'Content-Type': type, 'Cache-Control': 'no-cache' }
+      })
+    } catch {
+      return new Response('Not Found', { status: 404 })
+    }
+  })
+}
+
+// portable 版每次启动解压到新的临时目录，AI 客户端配置必须引用随数据目录的稳定路径。
+async function prepareBridgePath(dataDir: string): Promise<string> {
+  if (!app.isPackaged) {
+    return join(app.getAppPath(), 'bin', 'mcp-stdio.mjs')
+  }
+  const source = join(process.resourcesPath, 'bin', 'mcp-stdio.mjs')
+  const target = join(dataDir, 'bin', 'mcp-stdio.mjs')
+  try {
+    await mkdir(dirname(target), { recursive: true })
+    await copyFile(source, target)
+    return target
+  } catch (err) {
+    console.error('[main] 无法准备 stdio 桥接脚本，将使用资源目录路径', err)
+    return source
+  }
+}
+
+app.on('before-quit', () => {
+  shell?.prepareQuit()
+  mcpIpc?.dispose()
+  prefsIpc?.dispose()
+  todoIpc?.dispose()
+  noteIpc?.dispose()
+  appIpc?.dispose()
+  viewerIpc?.dispose()
+  void noteVault?.dispose()
+  void mcp?.dispose()
+})
+
+app.on('window-all-closed', () => {
+  app.quit()
+})
+
+void bootstrap().catch((err: unknown) => {
+  console.error('[main] 启动失败', err)
+  app.exit(1)
+})

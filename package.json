@@ -1,0 +1,81 @@
+{
+  "name": "weibai",
+  "productName": "未白",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地待办桌面小工具",
+  "type": "module",
+  "main": "./out/main/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "icon": "electron scripts/make-icon.mjs",
+    "shot": "electron-vite build && node scripts/shot.mjs",
+    "mcp:smoke": "electron-vite build && node scripts/mcp-smoke.mjs",
+    "mcp:e2e": "electron-vite build && node scripts/mcp-e2e.mjs",
+    "mcp:notes": "electron-vite build && node scripts/mcp-notes.mjs",
+    "dist": "electron-vite build && node scripts/build-bridge.mjs && electron-builder --win portable",
+    "dist:local": "node scripts/package-local.mjs"
+  },
+  "dependencies": {
+    "@milkdown/kit": "^7.25.0",
+    "@milkdown/react": "^7.25.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dayjs": "^1.11.23",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "com.weibai.app",
+    "productName": "未白",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "!out/bin/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "out/bin",
+        "to": "bin"
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "portable": {
+      "artifactName": "未白-${version}-portable.exe"
+    }
+  }
+}

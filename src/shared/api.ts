@@ -1,0 +1,106 @@
+import type {
+  CreateTodoInput,
+  Todo,
+  TodoChangesEvent,
+  TodoDayPayload,
+  TodoRangePayload,
+  TodoSearchPayload,
+  TodoStatus
+} from './todo'
+import type {
+  NoteChangesEvent,
+  NoteCreateInput,
+  NoteFolderNode,
+  NoteImageResult,
+  NoteListPayload,
+  NoteRecord,
+  NoteSearchPayload,
+  NoteTrashItem,
+  NoteUpdateInput,
+  NoteVaultState,
+  NotesManagerRequest
+} from './notes'
+import type {
+  AppInfo,
+  AppPrefs,
+  DockEdge,
+  DragPoint,
+  McpCalledEvent,
+  McpConfigPreviewResult,
+  McpCopyResult,
+  McpServiceError,
+  McpState,
+  McpTransport,
+  PrefsPatch,
+  ScreenArea,
+  ShellState,
+  Theme,
+  TileDockTarget,
+  TileDragSpace
+} from './types'
+
+export interface ImageViewerRequest {
+  images: string[]
+  index: number
+  title: string
+}
+
+export interface AppApi {
+  readonly initialTheme: Theme
+  readonly viewerRequest: ImageViewerRequest | null
+  openImageViewer(request: ImageViewerRequest): void
+  closeImageViewer(): void
+  openNotesManager(request: NotesManagerRequest): void
+  closeNotesManager(): void
+  getNotes(): Promise<NoteListPayload>
+  getNote(id: string): Promise<NoteRecord | null>
+  createNote(input: NoteCreateInput): Promise<NoteRecord>
+  updateNote(input: NoteUpdateInput): Promise<NoteRecord>
+  deleteNote(id: string): Promise<boolean>
+  moveNote(id: string, folder: string): Promise<NoteRecord>
+  createNoteFolder(folder: string): Promise<NoteFolderNode[]>
+  searchNotes(query: string): Promise<NoteSearchPayload>
+  listNoteTrash(): Promise<NoteTrashItem[]>
+  restoreNote(id: string): Promise<boolean>
+  purgeNote(id: string): Promise<boolean>
+  saveNoteImage(id: string, data: Uint8Array, ext: string): Promise<NoteImageResult>
+  pickNoteImage(id: string): Promise<NoteImageResult | null>
+  getNoteVaultState(): Promise<NoteVaultState>
+  chooseNoteVault(): Promise<NoteVaultState | null>
+  onNotesChanged(listener: (event: NoteChangesEvent) => void): () => void
+  onNotesManagerRequest(listener: (request: NotesManagerRequest) => void): () => void
+  onNotesManagerClosed(listener: () => void): () => void
+  onNotesManagerBeforeClose(listener: () => void): () => void
+  getPrefs(): Promise<AppPrefs>
+  setPrefs(patch: PrefsPatch): Promise<AppPrefs>
+  getMcpState(): Promise<McpState>
+  getMcpConfigPreview(transport: McpTransport): Promise<McpConfigPreviewResult>
+  copyMcpConfig(transport: McpTransport): Promise<McpCopyResult>
+  resetMcpKey(): Promise<McpState>
+  retryMcp(): Promise<McpState>
+  setMcpWaiting(): Promise<McpState>
+  onMcpServiceReady(listener: (payload: { port: number }) => void): () => void
+  onMcpCalled(listener: (event: McpCalledEvent) => void): () => void
+  onMcpError(listener: (error: McpServiceError) => void): () => void
+  onMcpKeyReset(listener: () => void): () => void
+  getAppInfo(): Promise<AppInfo>
+  quitApp(): void
+  getShellState(): Promise<ShellState>
+  expandShell(): void
+  collapseShell(): void
+  notifyShellLayoutReady(): void
+  beginTileDrag(): Promise<TileDragSpace>
+  moveTileDragSpace(point: DragPoint): Promise<ScreenArea>
+  finishTileDrag(target: TileDockTarget): Promise<ShellState>
+  cancelTileDrag(): Promise<ShellState>
+  setTileEdge(edge: DockEdge): Promise<ShellState>
+  nudgeTileVertical(delta: number): Promise<ShellState>
+  getDay(day: string): Promise<TodoDayPayload>
+  getMonth(year: number, month: number): Promise<TodoRangePayload>
+  searchTodos(query: string): Promise<TodoSearchPayload>
+  createTodo(input: CreateTodoInput): Promise<Todo>
+  setTodoStatus(id: string, status: TodoStatus): Promise<Todo>
+  onShellMode(listener: (state: ShellState) => void): () => void
+  onShellCollapseStart(listener: () => void): () => void
+  onTodosChanged(listener: (event: TodoChangesEvent) => void): () => void
+}

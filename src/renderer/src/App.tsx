@@ -1,0 +1,925 @@
+import { useEffect, useRef, useState } from 'react'
+import dayjs from 'dayjs'
+import type {
+  CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent
+} from 'react'
+import { calcProgress, groupDayTodos } from '../../shared/derive'
+import { mcpStatusText } from '../../shared/mcp-presentation'
+import type { Todo } from '../../shared/todo'
+import type { HomeView, ShellState, Skin } from '../../shared/types'
+import AppMenu from './AppMenu'
+import DayEmpty from './DayEmpty'
+import DayList from './DayList'
+import McpOverlay, { type McpView } from './McpOverlay'
+import MiniCalendar from './MiniCalendar'
+import MonthView from './MonthView'
+import NotesView from './NotesView'
+import SearchPanel from './SearchPanel'
+import TodoComposer from './TodoComposer'
+import ViewToolbar from './ViewToolbar'
+import WeekStrip from './WeekStrip'
+import {
+  BrandMark,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  MoonIcon,
+  MoreIcon,
+  PlusIcon,
+  SunIcon
+} from './icons'
+import { useDayTodos } from './useDayTodos'
+import { useMcpState } from './useMcpState'
+import { useMonthTodos } from './useMonthTodos'
+import { useTheme } from './useTheme'
+import { useTileDrag } from './useTileDrag'
+
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const DEFAULT_SHELL: ShellState = { mode: 'collapsed', edge: 'right', offsetRatio: 0.35 }
+const EXPAND_ANIMATION_MS = 440
+const PANEL_DRAG_LIMIT = 220
+const PANEL_DISMISS_OFFSET = 100
+const BRAND_CLICK_SLOP = 4
+
+interface FlashMessage {
+  text: string
+  tone: 'ready' | 'error'
+}
+
+export default function App({ initialShell = null }: { initialShell?: ShellState | null }) {
+  const [shell, setShell] = useState<ShellState>(() => initialShell ?? DEFAULT_SHELL)
+  const [collapsing, setCollapsing] = useState(false)
+  const [settling, setSettling] = useState(false)
+  const [entering, setEntering] = useState(false)
+  const [panelDrag, setPanelDrag] = useState(0)
+  const [panelDragging, setPanelDragging] = useState(false)
+  const [now, setNow] = useState(() => dayjs())
+  const [selectedDay, setSelectedDay] = useState(() => dayjs().format('YYYY-MM-DD'))
+  const [calendarOpen, setCalendarOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [mcpView, setMcpView] = useState<McpView | null>(null)
+  const [mcpEntry, setMcpEntry] = useState<'menu' | 'status'>('status')
+  const [flash, setFlash] = useState<FlashMessage | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  const [view, setView] = useState<HomeView>('day')
+  const [viewMonth, setViewMonth] = useState(() => dayjs().format('YYYY-MM'))
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const { theme, skin, toggleTheme, setSkin } = useTheme()
+  const mcp = useMcpState()
+  const tile = useTileDrag({
+    edge: shell.edge,
+    expanded: shell.mode === 'expanded',
+    onDocked: (state, edge) => {
+      setShell(state)
+      announce(edge === 'left' ? '已吸附到屏幕左侧' : '已吸附到屏幕右侧')
+    },
+    onCancelled: (state) => {
+      setShell(state)
+    }
+  })
+  const panelGesture = useRef<number | null>(null)
+  const panelDragStart = useRef<number | null>(null)
+  const brandGesture = useRef(false)
+  const lastTodoView = useRef<'day' | 'month'>('day')
+  const stripRef = useRef<HTMLButtonElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const moreRef = useRef<HTMLButtonElement | null>(null)
+  const statusRef = useRef<HTMLButtonElement | null>(null)
+  const searchButtonRef = useRef<HTMLButtonElement | null>(null)
+  const dateTitleRef = useRef<HTMLButtonElement | null>(null)
+  const createButtonRef = useRef<HTMLButtonElement | null>(null)
+  const focusPanelOnOpen = useRef(false)
+  const wasExpandedRef = useRef((initialShell ?? DEFAULT_SHELL).mode === 'expanded')
+  const prevExpandedRef = useRef((initialShell ?? DEFAULT_SHELL).mode === 'expanded')
+  const skipInitialExpandRef = useRef((initialShell ?? DEFAULT_SHELL).mode === 'expanded')
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    document.title = '未白'
+    const first = window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => window.api.notifyShellLayoutReady())
+    })
+    return () => window.cancelAnimationFrame(first)
+  }, [])
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(dayjs()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void window.api
+      .getPrefs()
+      .then((prefs) => {
+        if (!active) return
+        if (prefs.view !== 'notes') lastTodoView.current = prefs.view
+        setView(prefs.view)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void window.api.getShellState().then((state) => {
+      if (!active) return
+      wasExpandedRef.current = state.mode === 'expanded'
+      setShell(state)
+    })
+    const offMode = window.api.onShellMode((state) => {
+      const wasExpanded = wasExpandedRef.current
+      wasExpandedRef.current = state.mode === 'expanded'
+      setShell(state)
+      setCollapsing(false)
+      setPanelDrag(0)
+      setPanelDragging(false)
+      if (!wasExpanded && state.mode === 'expanded') {
+        // 展开布局完成一帧绘制后，通知主进程恢复窗口显示，避免跳变时闪旧画面。
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => window.api.notifyShellLayoutReady())
+        })
+      }
+      if (wasExpanded && state.mode === 'collapsed') {
+        window.requestAnimationFrame(() => stripRef.current?.focus({ preventScroll: true }))
+      }
+    })
+    const offCollapse = window.api.onShellCollapseStart(() => {
+      setCollapsing(true)
+    })
+    return () => {
+      active = false
+      offMode()
+      offCollapse()
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (tile.phase === 'lifting' || tile.phase === 'dragging' || tile.phase === 'snapping' || tile.phase === 'docking') {
+        tile.cancel()
+        return
+      }
+      if (composerOpen) {
+        closeComposer(true)
+        return
+      }
+      if (searchOpen) {
+        closeSearch(true)
+        return
+      }
+      if (mcpView) {
+        closeMcpView()
+        return
+      }
+      if (menuOpen) {
+        closeMenu(true)
+        return
+      }
+      if (calendarOpen) {
+        setCalendarOpen(false)
+        return
+      }
+      window.api.collapseShell()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [calendarOpen, composerOpen, menuOpen, mcpView, mcpEntry, searchOpen, tile.phase, tile.cancel])
+
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 })
+  }, [selectedDay, view, searchOpen, viewMonth])
+
+  const expanded = shell.mode === 'expanded'
+  const open = expanded && !collapsing
+  const notesView = view === 'notes'
+  const todayDay = now.format('YYYY-MM-DD')
+  const selectedDate = dayjs(selectedDay)
+  const isToday = selectedDay === todayDay
+  const { todos, loaded, error, refresh } = useDayTodos(selectedDay, expanded)
+  const { todos: todayTodos, refresh: refreshToday } = useDayTodos(todayDay, true)
+  const monthTodos = useMonthTodos(viewMonth, expanded && view === 'month')
+  const progress = calcProgress(todos)
+  const todayProgress = calcProgress(todayTodos)
+  const monthProgress = calcProgress(monthTodos.todos)
+  const groups = groupDayTodos(todos, now.valueOf())
+  const complete = progress.total > 0 && progress.done === progress.total
+  const monthComplete = monthProgress.total > 0 && monthProgress.done === monthProgress.total
+  const shownProgress = view === 'month' ? monthProgress : progress
+  const shownComplete = view === 'month' ? monthComplete : complete
+  const mcpState = mcp.state
+  const statusText = flash?.text ?? (
+    mcpState ? mcpStatusText(mcpState.status, mcpState.lastSyncAt, now.valueOf()) : 'MCP 正在读取状态…'
+  )
+  const statusTone = flash?.tone ?? mcpState?.status ?? 'waiting'
+
+  useEffect(() => {
+    if (!expanded) {
+      setCalendarOpen(false)
+      setMenuOpen(false)
+      setMcpView(null)
+      setComposerOpen(false)
+    }
+  }, [expanded])
+
+  useEffect(() => {
+    const was = prevExpandedRef.current
+    prevExpandedRef.current = expanded
+    if (skipInitialExpandRef.current) {
+      skipInitialExpandRef.current = false
+      return
+    }
+    if (!expanded || collapsing) {
+      setSettling(false)
+      setEntering(false)
+      return
+    }
+    // 展开中：面板先不可交互；只有从收起态进入才播放内容分层淡入，反向重开不再重播。
+    setSettling(true)
+    if (!was) setEntering(true)
+    const timer = setTimeout(() => {
+      setSettling(false)
+      setEntering(false)
+      if (focusPanelOnOpen.current) {
+        focusPanelOnOpen.current = false
+        dateTitleRef.current?.focus({ preventScroll: true })
+      }
+    }, EXPAND_ANIMATION_MS)
+    return () => clearTimeout(timer)
+  }, [expanded, collapsing])
+
+  function announce(text: string): void {
+    setAnnouncement('')
+    window.requestAnimationFrame(() => setAnnouncement(text))
+  }
+
+  function onStripKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      if (shell.mode === 'expanded') {
+        window.api.collapseShell()
+      } else {
+        focusPanelOnOpen.current = true
+        window.api.expandShell()
+      }
+      return
+    }
+    if (!event.shiftKey) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const edge = event.key === 'ArrowLeft' ? 'left' : 'right'
+      void window.api.setTileEdge(edge).then(setShell)
+      return
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowUp' ? -1 : 1
+      void window.api.nudgeTileVertical(delta).then(setShell)
+    }
+  }
+
+  function shiftDay(offset: number): void {
+    const next = dayjs(selectedDay).add(offset, 'day')
+    setSelectedDay(next.format('YYYY-MM-DD'))
+    if (view === 'month') setViewMonth(next.format('YYYY-MM'))
+  }
+
+  function selectDay(day: string): void {
+    setSelectedDay(day)
+    setCalendarOpen(false)
+    if (view === 'month') setViewMonth(day.slice(0, 7))
+  }
+
+  function persistView(next: HomeView): void {
+    void window.api.setPrefs({ view: next }).catch(() => undefined)
+  }
+
+  function selectView(next: HomeView): void {
+    setSearchOpen(false)
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setComposerOpen(false)
+    if (next !== 'notes') lastTodoView.current = next
+    setView(next)
+    if (next === 'month') setViewMonth(selectedDay.slice(0, 7))
+    persistView(next)
+  }
+
+  function toggleDomain(): void {
+    const next: HomeView = view === 'notes' ? lastTodoView.current : 'notes'
+    selectView(next)
+    announce(next === 'notes' ? '已切换到笔记' : '已切换到待办')
+  }
+
+  function onBrandKeyDown(event: ReactKeyboardEvent<HTMLSpanElement>): void {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    event.stopPropagation()
+    toggleDomain()
+  }
+
+  function shiftMonth(delta: number): void {
+    setViewMonth((month) => dayjs(`${month}-01`).add(delta, 'month').format('YYYY-MM'))
+  }
+
+  function openDayFromView(day: string): void {
+    setSelectedDay(day)
+    lastTodoView.current = 'day'
+    setView('day')
+    setSearchOpen(false)
+    persistView('day')
+  }
+
+  function toggleSearch(): void {
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setSearchOpen((value) => !value)
+  }
+
+  function closeSearch(focusTrigger: boolean): void {
+    setSearchOpen(false)
+    if (focusTrigger) {
+      window.requestAnimationFrame(() => searchButtonRef.current?.focus())
+    }
+  }
+
+  function showFlash(message: FlashMessage): void {
+    if (flashTimer.current) clearTimeout(flashTimer.current)
+    setFlash(message)
+    flashTimer.current = setTimeout(() => setFlash(null), 2000)
+  }
+
+  function toggleTodoStatus(todo: Todo): void {
+    const next = todo.status === 'pending' ? 'done' : 'pending'
+    void window.api.setTodoStatus(todo.id, next).catch((err: unknown) => {
+      showFlash({
+        text: err instanceof Error ? err.message : '更新状态失败，请重试',
+        tone: 'error'
+      })
+    })
+  }
+
+  function openComposer(): void {
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setComposerOpen(true)
+  }
+
+  function closeComposer(focusTrigger: boolean): void {
+    setComposerOpen(false)
+    if (focusTrigger) {
+      window.requestAnimationFrame(() => createButtonRef.current?.focus())
+    }
+  }
+
+  function handleTodoCreated(todo: Todo): void {
+    const createdDay = dayjs(
+      todo.kind === 'event' ? todo.startAt : todo.dueAt
+    ).format('YYYY-MM-DD')
+    setComposerOpen(false)
+    setSearchOpen(false)
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setSelectedDay(createdDay)
+    setViewMonth(createdDay.slice(0, 7))
+    lastTodoView.current = 'day'
+    setView('day')
+    persistView('day')
+    showFlash({ text: '已创建待办', tone: 'ready' })
+    window.requestAnimationFrame(() => createButtonRef.current?.focus())
+  }
+
+  function closeMenu(focusTrigger: boolean): void {
+    setMenuOpen(false)
+    if (focusTrigger) moreRef.current?.focus()
+  }
+
+  function selectSkin(next: Skin): void {
+    if (next === skin) {
+      closeMenu(true)
+      return
+    }
+    setSkin(next)
+    window.setTimeout(() => closeMenu(true), 120)
+  }
+
+  function closeMcpView(): void {
+    const entry = mcpEntry
+    setMcpView(null)
+    window.requestAnimationFrame(() => {
+      if (entry === 'menu') {
+        moreRef.current?.focus()
+      } else {
+        statusRef.current?.focus()
+      }
+    })
+  }
+
+  function openGuide(): void {
+    setMenuOpen(false)
+    setCalendarOpen(false)
+    setMcpEntry('menu')
+    setMcpView('guide')
+  }
+
+  function openDetails(): void {
+    setMenuOpen(false)
+    setCalendarOpen(false)
+    setMcpEntry('status')
+    setMcpView('detail')
+  }
+
+  async function refreshData(): Promise<void> {
+    closeMenu(false)
+    const tasks = [refresh(), refreshToday()]
+    if (view === 'month') tasks.push(monthTodos.refresh())
+    const results = await Promise.all(tasks)
+    const ok = results.every(Boolean)
+    showFlash(
+      ok
+        ? { text: '数据已刷新 · 刚刚', tone: 'ready' }
+        : { text: '刷新失败，请重试', tone: 'error' }
+    )
+  }
+
+  function quitApp(): void {
+    closeMenu(false)
+    window.api.quitApp()
+  }
+
+  function onPanelHandlePointerDown(event: ReactPointerEvent<HTMLElement>): void {
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement
+    const onBrand = Boolean(target.closest('.brand--toggle'))
+    brandGesture.current = onBrand
+    if (target.closest('button, .icon-btn')) return
+    panelGesture.current = event.pointerId
+    panelDragStart.current = event.screenX
+    setPanelDragging(true)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // 合成指针事件没有活动指针，捕获失败不影响拖动。
+    }
+  }
+
+  function onPanelHandlePointerMove(event: ReactPointerEvent<HTMLElement>): void {
+    if (panelGesture.current !== event.pointerId || panelDragStart.current === null) return
+    const delta =
+      shell.edge === 'right'
+        ? event.screenX - panelDragStart.current
+        : panelDragStart.current - event.screenX
+    setPanelDrag(Math.min(PANEL_DRAG_LIMIT, Math.max(0, delta)))
+  }
+
+  function onPanelHandlePointerUp(event: ReactPointerEvent<HTMLElement>): void {
+    if (panelGesture.current !== event.pointerId) return
+    panelGesture.current = null
+    const startX = panelDragStart.current
+    panelDragStart.current = null
+    const wasBrand = brandGesture.current
+    brandGesture.current = false
+    setPanelDragging(false)
+    // 用坐标直接判定，避免 pointermove 的 state 更新尚未提交时误判为未拖动。
+    const delta =
+      startX === null ? 0 : shell.edge === 'right' ? event.screenX - startX : startX - event.screenX
+    const dismiss = delta >= PANEL_DISMISS_OFFSET
+    setPanelDrag(0)
+    if (wasBrand && delta < BRAND_CLICK_SLOP) {
+      toggleDomain()
+      return
+    }
+    if (dismiss) window.api.collapseShell()
+  }
+
+  function onPanelHandlePointerCancel(event: ReactPointerEvent<HTMLElement>): void {
+    if (panelGesture.current !== event.pointerId) return
+    panelGesture.current = null
+    panelDragStart.current = null
+    brandGesture.current = false
+    setPanelDragging(false)
+    setPanelDrag(0)
+  }
+
+  const tileActive = tile.phase !== 'idle' && tile.phase !== 'pressing'
+  const railsVisible = tile.phase === 'dragging' || tile.phase === 'snapping'
+  // 窗口撑满虚拟桌面后坐标才可用，之前不画悬浮磁贴，避免先按旧坐标闪一帧。
+  const floatingVisible =
+    tile.phase === 'dragging' || tile.phase === 'snapping' || tile.phase === 'docking'
+
+  return (
+    <div
+      className={`shell shell--${shell.edge} ${expanded ? 'is-expanded' : 'is-collapsed'} ${
+        open ? 'is-open' : ''
+      } ${settling ? 'is-opening' : ''} ${entering ? 'is-entering' : ''} ${
+        panelDragging ? 'is-panel-dragging' : ''
+      } ${tileActive ? 'is-tile-dragging' : ''}`}
+      style={{ '--offset-ratio': shell.offsetRatio } as CSSProperties}
+    >
+      <button
+        type="button"
+        className="panel-scrim"
+        aria-label="收起待办面板"
+        tabIndex={-1}
+        onClick={() => window.api.collapseShell()}
+      />
+
+      <div
+        className="dock"
+        style={
+          panelDrag || panelDragging
+            ? {
+                transform: `translate3d(${
+                  shell.edge === 'right' ? panelDrag : -panelDrag
+                }px, 0, 0)`
+              }
+            : undefined
+        }
+      >
+        <div className="panel-shadow" aria-hidden="true" />
+        <button
+          type="button"
+          ref={stripRef}
+          className="strip"
+          aria-label="点击展开未白待办；拖动可选择吸附边缘"
+          aria-expanded={expanded}
+          aria-controls="main-dock-panel"
+          title="点击展开，拖动可切换吸附边"
+          onPointerDown={tile.onPointerDown}
+          onKeyDown={onStripKeyDown}
+        >
+          <span className="strip__today">TODAY</span>
+          <span className="strip__date">
+            {now.format('MM')} · {now.format('DD')}
+          </span>
+          <span className="strip__meter" aria-hidden="true">
+            <span className="strip__meter-fill" style={{ height: `${todayProgress.percent}%` }} />
+          </span>
+          <span className="strip__count">
+            {todayProgress.done}/{todayProgress.total}
+          </span>
+        </button>
+
+      <section
+        id="main-dock-panel"
+        className="panel"
+        aria-label={notesView ? '未白笔记面板' : '未白待办面板'}
+        aria-hidden={!expanded || collapsing}
+      >
+        <div
+          className="panel__view"
+          inert={mcpView !== null || composerOpen}
+          aria-hidden={mcpView !== null || composerOpen ? true : undefined}
+        >
+          <header
+            className="panel__brand"
+            onPointerDown={onPanelHandlePointerDown}
+            onPointerMove={onPanelHandlePointerMove}
+            onPointerUp={onPanelHandlePointerUp}
+            onPointerCancel={onPanelHandlePointerCancel}
+          >
+            <span
+              className="brand brand--toggle"
+              role="button"
+              tabIndex={0}
+              aria-label={notesView ? '切换到待办' : '切换到笔记'}
+              title={notesView ? '切换到待办' : '切换到笔记'}
+              onKeyDown={onBrandKeyDown}
+            >
+              <BrandMark variant={notesView ? 'notes' : 'todo'} />
+              <span className="brand-copy">
+                <strong className="brand-name">未白</strong>
+                <span className="brand-separator" aria-hidden="true">
+                  —
+                </span>
+                <span className="brand-section">{notesView ? '笔记' : '待办'}</span>
+              </span>
+            </span>
+            <span className="brand__tools">
+              <button
+                type="button"
+                className="icon-btn theme-toggle"
+                aria-label={theme === 'day' ? '切换到夜间' : '切换到白天'}
+                title={theme === 'day' ? '切换到夜间' : '切换到白天'}
+                onClick={toggleTheme}
+              >
+                {theme === 'day' ? <MoonIcon /> : <SunIcon />}
+              </button>
+              <button
+                type="button"
+                ref={moreRef}
+                className={`icon-btn more-toggle${menuOpen ? ' is-open' : ''}`}
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="更多"
+                onClick={() => {
+                  setCalendarOpen(false)
+                  setMenuOpen((value) => !value)
+                }}
+              >
+                <MoreIcon />
+              </button>
+            </span>
+          </header>
+
+        {calendarOpen && (
+          <div className="popover-backdrop" onPointerDown={() => setCalendarOpen(false)} />
+        )}
+
+        {!notesView && (
+          <div className="panel__date-wrap">
+            <div className="panel__date">
+              <button
+                type="button"
+                ref={dateTitleRef}
+                className="date-title"
+                aria-haspopup="dialog"
+                aria-expanded={calendarOpen}
+                aria-label={`${selectedDate.format('YYYY年M月D日')}，打开日历`}
+                onClick={() => setCalendarOpen((value) => !value)}
+              >
+                <span className="date-title__main">
+                  {selectedDate.format('M月D日')}
+                  <ChevronDownIcon />
+                </span>
+                <span className="date-title__sub">
+                  {WEEKDAYS[selectedDate.day()] ?? ''} · {selectedDate.format('YYYY')}
+                </span>
+              </button>
+              <div className="date-nav">
+                <button
+                  type="button"
+                  className="date-nav__btn date-nav__btn--prev"
+                  aria-label="前一天"
+                  title="前一天"
+                  onClick={() => shiftDay(-1)}
+                >
+                  <ChevronLeftIcon />
+                </button>
+                <button
+                  type="button"
+                  className="date-nav__btn date-nav__btn--today"
+                  onClick={() => selectDay(todayDay)}
+                >
+                  今天
+                </button>
+                <button
+                  type="button"
+                  className="date-nav__btn date-nav__btn--next"
+                  aria-label="后一天"
+                  title="后一天"
+                  onClick={() => shiftDay(1)}
+                >
+                  <ChevronRightIcon />
+                </button>
+              </div>
+            </div>
+            {calendarOpen && (
+              <MiniCalendar
+                selectedDay={selectedDay}
+                todayDay={todayDay}
+                onSelect={selectDay}
+              />
+            )}
+          </div>
+        )}
+
+        {!notesView && (
+          <div className={`progress${shownComplete ? ' progress--complete' : ''}`}>
+            <span className="progress__summary">
+              {view === 'month' ? (
+                monthComplete ? (
+                  <span>全部完成 · 100%</span>
+                ) : (
+                  <>
+                    <span>本月完成</span>
+                    <strong>
+                      {monthProgress.done}/{monthProgress.total}
+                    </strong>
+                    <i>·</i>
+                    <span>{monthProgress.percent}%</span>
+                  </>
+                )
+              ) : complete ? (
+                <span>全部完成 · 100%</span>
+              ) : (
+                <>
+                  <strong>
+                    {progress.done}/{progress.total}
+                  </strong>
+                  <span>完成</span>
+                  <i>·</i>
+                  <span>{progress.percent}%</span>
+                </>
+              )}
+            </span>
+            <span className="progress__track">
+              <i style={{ width: `${shownProgress.percent}%` }} />
+            </span>
+          </div>
+        )}
+
+        {!notesView && (
+          <ViewToolbar
+            view={view}
+            searchOpen={searchOpen}
+            searchButtonRef={searchButtonRef}
+            onSelectView={selectView}
+            onToggleSearch={toggleSearch}
+          />
+        )}
+
+        {view === 'day' && (
+          <WeekStrip selectedDay={selectedDay} todayDay={todayDay} onSelect={selectDay} />
+        )}
+
+        <div
+          ref={bodyRef}
+          className={`panel__body${
+            notesView || searchOpen || view === 'month'
+              ? ' panel__body--fixed'
+              : loaded
+                ? ' panel__body--list'
+                : ''
+          }`}
+          aria-busy={
+            notesView ? false : searchOpen ? false : view === 'month' ? !monthTodos.loaded : !loaded
+          }
+        >
+          {notesView ? (
+            <NotesView
+              active={expanded}
+              onOpenNote={(noteId) => window.api.openNotesManager({ noteId, create: false })}
+              onCreate={() => window.api.openNotesManager({ noteId: null, create: true })}
+            />
+          ) : searchOpen ? (
+            <SearchPanel onClose={() => closeSearch(true)} onPick={openDayFromView} />
+          ) : view === 'month' ? (
+            <MonthView
+              month={viewMonth}
+              selectedDay={selectedDay}
+              todayDay={todayDay}
+              todos={monthTodos.todos}
+              loaded={monthTodos.loaded}
+              error={monthTodos.error}
+              onShiftMonth={shiftMonth}
+              onSelectDay={openDayFromView}
+            />
+          ) : error ? (
+            <>
+              <p className="empty__title">读取失败</p>
+              <p className="empty__hint">{error}</p>
+            </>
+          ) : !loaded ? (
+            <p className="empty__hint">正在读取数据…</p>
+          ) : todos.length > 0 ? (
+            <DayList
+              day={selectedDay}
+              groups={groups}
+              now={now.valueOf()}
+              today={isToday}
+              complete={complete}
+              onToggleStatus={toggleTodoStatus}
+            />
+          ) : (
+            <DayEmpty today={isToday} />
+          )}
+        </div>
+
+        <footer className="panel__footer">
+          <button
+            type="button"
+            ref={statusRef}
+            className={`mcp-status mcp-status--${statusTone}`}
+            aria-label={`${statusText}，打开连接详情`}
+            title="MCP 连接详情"
+            onClick={openDetails}
+          >
+            <i className="mcp-status__dot" aria-hidden="true" />
+            <span className="mcp-status__text">{statusText}</span>
+          </button>
+          <button
+            type="button"
+            ref={createButtonRef}
+            className="create"
+            title={notesView ? '在笔记管理窗口中新建' : '新建待办'}
+            onClick={
+              notesView
+                ? () => window.api.openNotesManager({ noteId: null, create: true })
+                : openComposer
+            }
+          >
+            <PlusIcon />
+            {notesView ? '新建笔记' : '新建待办'}
+          </button>
+        </footer>
+        </div>
+
+        {composerOpen && (
+          <TodoComposer
+            initialDate={selectedDay}
+            onCancel={() => closeComposer(true)}
+            onCreated={handleTodoCreated}
+          />
+        )}
+
+        {menuOpen && (
+          <AppMenu
+            hasEverConnected={mcpState?.hasEverConnected ?? false}
+            skin={skin}
+            onClose={closeMenu}
+            onSelectSkin={selectSkin}
+            onOpenGuide={openGuide}
+            onRefresh={() => void refreshData()}
+            onQuit={quitApp}
+          />
+        )}
+
+        {mcpView && (
+          <McpOverlay
+            view={mcpView}
+            state={mcpState}
+            now={now.valueOf()}
+            onClose={closeMcpView}
+            onRetry={mcp.retry}
+            onReset={mcp.reset}
+            onBeginWaiting={mcp.beginWaiting}
+          />
+        )}
+      </section>
+      </div>
+
+      <div className="tile-announcement" aria-live="polite">
+        {announcement}
+      </div>
+
+      {tileActive && (
+        <div className="tile-drag-layer" aria-hidden="true">
+          {railsVisible && (
+            <>
+              <span
+                className={`edge-drop-zone edge-drop-zone--left${
+                  tile.targetSide === 'left' ? ' is-active' : ''
+                }`}
+              >
+                <i className="edge-drop-zone__line" />
+              </span>
+              <span
+                className={`edge-drop-zone edge-drop-zone--right${
+                  tile.targetSide === 'right' ? ' is-active' : ''
+                }`}
+              >
+                <i className="edge-drop-zone__line" />
+              </span>
+            </>
+          )}
+          {floatingVisible && (
+            <div
+              ref={tile.floatingRef}
+              className="tile-floating"
+              data-phase={tile.phase}
+              data-side={tile.targetSide}
+            >
+              <span className="tile-floating__summary">
+                <span className="strip__today">TODAY</span>
+                <span className="strip__date">
+                  {now.format('MM')} · {now.format('DD')}
+                </span>
+                <span className="strip__meter">
+                  <span
+                    className="strip__meter-fill"
+                    style={{ height: `${todayProgress.percent}%` }}
+                  />
+                </span>
+                <span className="strip__count">
+                  {todayProgress.done}/{todayProgress.total}
+                </span>
+              </span>
+              <span className="tile-floating__grip">
+                <i />
+                <i />
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

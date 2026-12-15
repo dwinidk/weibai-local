@@ -1,0 +1,263 @@
+import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { extname } from 'node:path'
+import type {
+  NoteCreateInput,
+  NoteFolderNode,
+  NoteImageResult,
+  NoteListPayload,
+  NoteRecord,
+  NoteSearchPayload,
+  NoteTrashItem,
+  NoteUpdateInput,
+  NoteVaultState,
+  NotesManagerRequest
+} from '../shared/notes'
+import type { NoteVault } from './data/note-vault'
+
+export interface NoteIpcHandle {
+  dispose(): void
+}
+
+interface NoteIpcOptions {
+  vault: NoteVault
+  getShellWindow: () => BrowserWindow | null
+  openNotesManager: (request: NotesManagerRequest) => void
+  closeNotesManager: () => void
+}
+
+export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
+  const { vault } = options
+
+  // 外壳与笔记管理共用同一渲染进程，仅接受外壳窗口的请求。
+  const assertAllowed = (sender: Electron.WebContents): void => {
+    const shellWin = options.getShellWindow()
+    if (!shellWin || shellWin.isDestroyed() || sender !== shellWin.webContents) {
+      throw new Error('未授权的笔记请求')
+    }
+  }
+
+  const assertShell = (sender: Electron.WebContents): void => {
+    assertAllowed(sender)
+  }
+
+  const state = (): NoteVaultState => ({
+    vaultPath: vault.vaultPath(),
+    error: vault.lastError()
+  })
+
+  ipcMain.handle('notes:list', (event): NoteListPayload => {
+    assertAllowed(event.sender)
+    return vault.getListPayload()
+  })
+
+  ipcMain.handle('notes:get', (event, id: unknown): NoteRecord | null => {
+    assertAllowed(event.sender)
+    return vault.get(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:create', (event, input: unknown): Promise<NoteRecord> => {
+    assertAllowed(event.sender)
+    return vault.create(parseCreateInput(input))
+  })
+
+  ipcMain.handle('notes:update', (event, input: unknown): Promise<NoteRecord> => {
+    assertAllowed(event.sender)
+    return vault.update(parseUpdateInput(input))
+  })
+
+  ipcMain.handle('notes:delete', (event, id: unknown): Promise<boolean> => {
+    assertAllowed(event.sender)
+    return vault.remove(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:move', (event, args: unknown): Promise<NoteRecord> => {
+    assertAllowed(event.sender)
+    const record = requireRecord(args, '移动参数不正确')
+    return vault.move(
+      requireString(record.id, '笔记编号不正确'),
+      requireString(record.folder, '目标文件夹不正确')
+    )
+  })
+
+  ipcMain.handle('notes:folder-create', (event, folder: unknown): Promise<NoteFolderNode[]> => {
+    assertAllowed(event.sender)
+    return vault.createFolder(requireString(folder, '文件夹名称不正确'))
+  })
+
+  ipcMain.handle('notes:search', (event, query: unknown): NoteSearchPayload => {
+    assertAllowed(event.sender)
+    const keyword = typeof query === 'string' ? query.trim() : ''
+    return {
+      query: keyword,
+      hits: keyword ? vault.search(keyword) : []
+    }
+  })
+
+  ipcMain.handle('notes:trash-list', (event): Promise<NoteTrashItem[]> => {
+    assertAllowed(event.sender)
+    return vault.readTrash()
+  })
+
+  ipcMain.handle('notes:trash-restore', (event, id: unknown): Promise<boolean> => {
+    assertAllowed(event.sender)
+    return vault.restoreTrash(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:trash-purge', (event, id: unknown): Promise<boolean> => {
+    assertAllowed(event.sender)
+    return vault.purgeTrash(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:image-save', (event, args: unknown): Promise<NoteImageResult> => {
+    assertAllowed(event.sender)
+    const record = requireRecord(args, '图片参数不正确')
+    const id = requireString(record.id, '笔记编号不正确')
+    const ext = requireString(record.ext, '图片格式不正确')
+    const data = toBuffer(record.data)
+    if (!data) throw new Error('图片数据不正确')
+    return vault.saveImage(id, data, ext)
+  })
+
+  ipcMain.handle('notes:image-pick', async (event, id: unknown): Promise<NoteImageResult | null> => {
+    assertAllowed(event.sender)
+    const noteId = requireString(id, '笔记编号不正确')
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    const result = owner
+      ? await dialog.showOpenDialog(owner, imageDialogOptions())
+      : await dialog.showOpenDialog(imageDialogOptions())
+    if (result.canceled || result.filePaths.length === 0) return null
+    const file = result.filePaths[0]
+    if (!file) return null
+    if (!isImageFile(file)) throw new Error('只支持 PNG、JPG 图片')
+    return vault.chooseImageFromPath(noteId, file)
+  })
+
+  ipcMain.handle('notes:vault-state', (event): NoteVaultState => {
+    assertAllowed(event.sender)
+    return state()
+  })
+
+  ipcMain.handle('notes:vault-choose', async (event): Promise<NoteVaultState | null> => {
+    assertAllowed(event.sender)
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    const result = owner
+      ? await dialog.showOpenDialog(owner, {
+          title: '选择笔记保存位置',
+          properties: ['openDirectory', 'createDirectory']
+        })
+      : await dialog.showOpenDialog({
+          title: '选择笔记保存位置',
+          properties: ['openDirectory', 'createDirectory']
+        })
+    if (result.canceled || result.filePaths.length === 0) return null
+    const root = result.filePaths[0]
+    if (!root) return null
+    await vault.setRoot(root)
+    return state()
+  })
+
+  ipcMain.on('notes:open-manager', (event, payload: unknown) => {
+    assertShell(event.sender)
+    const request = sanitizeManagerRequest(payload)
+    if (!request) throw new Error('笔记窗口参数不正确')
+    options.openNotesManager(request)
+  })
+
+  ipcMain.on('notes:close-manager', (event) => {
+    assertAllowed(event.sender)
+    options.closeNotesManager()
+  })
+
+  const unsubscribe = vault.subscribe((revision) => {
+    const shellWin = options.getShellWindow()
+    if (shellWin && !shellWin.isDestroyed()) {
+      shellWin.webContents.send('notes:changed', { revision })
+    }
+  })
+
+  return {
+    dispose() {
+      unsubscribe()
+      ipcMain.removeHandler('notes:list')
+      ipcMain.removeHandler('notes:get')
+      ipcMain.removeHandler('notes:create')
+      ipcMain.removeHandler('notes:update')
+      ipcMain.removeHandler('notes:delete')
+      ipcMain.removeHandler('notes:move')
+      ipcMain.removeHandler('notes:folder-create')
+      ipcMain.removeHandler('notes:search')
+      ipcMain.removeHandler('notes:trash-list')
+      ipcMain.removeHandler('notes:trash-restore')
+      ipcMain.removeHandler('notes:trash-purge')
+      ipcMain.removeHandler('notes:image-save')
+      ipcMain.removeHandler('notes:image-pick')
+      ipcMain.removeHandler('notes:vault-state')
+      ipcMain.removeHandler('notes:vault-choose')
+      ipcMain.removeAllListeners('notes:open-manager')
+      ipcMain.removeAllListeners('notes:close-manager')
+    }
+  }
+}
+
+function parseCreateInput(value: unknown): NoteCreateInput {
+  if (typeof value !== 'object' || value === null) return {}
+  const record = value as Record<string, unknown>
+  return {
+    title: typeof record.title === 'string' ? record.title : undefined,
+    content: typeof record.content === 'string' ? record.content : undefined,
+    folder: typeof record.folder === 'string' ? record.folder : undefined
+  }
+}
+
+function parseUpdateInput(value: unknown): NoteUpdateInput {
+  const record = requireRecord(value, '笔记更新参数不正确')
+  return {
+    id: requireString(record.id, '笔记编号不正确'),
+    title: typeof record.title === 'string' ? record.title : undefined,
+    content: typeof record.content === 'string' ? record.content : undefined,
+    baseUpdatedAt:
+      typeof record.baseUpdatedAt === 'number' && Number.isFinite(record.baseUpdatedAt)
+        ? record.baseUpdatedAt
+        : undefined
+  }
+}
+
+function sanitizeManagerRequest(value: unknown): NotesManagerRequest | null {
+  if (typeof value !== 'object' || value === null) return null
+  const record = value as Record<string, unknown>
+  if (record.noteId !== null && typeof record.noteId !== 'string') return null
+  if (typeof record.create !== 'boolean') return null
+  if (record.noteId !== null && (record.noteId as string).length > 80) return null
+  return { noteId: record.noteId as string | null, create: record.create }
+}
+
+function requireString(value: unknown, message: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) {
+    throw new Error(message)
+  }
+  return value
+}
+
+function requireRecord(value: unknown, message: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) throw new Error(message)
+  return value as Record<string, unknown>
+}
+
+function toBuffer(value: unknown): Buffer | null {
+  if (value instanceof Uint8Array) return Buffer.from(value)
+  if (value instanceof ArrayBuffer) return Buffer.from(new Uint8Array(value))
+  return null
+}
+
+function imageDialogOptions(): Electron.OpenDialogOptions {
+  return {
+    title: '插入图片',
+    properties: ['openFile'],
+    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg'] }]
+  }
+}
+
+function isImageFile(file: string): boolean {
+  const ext = extname(file).toLowerCase()
+  return ext === '.png' || ext === '.jpg' || ext === '.jpeg'
+}

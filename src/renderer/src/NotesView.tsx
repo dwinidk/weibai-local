@@ -1,0 +1,134 @@
+import { useMemo, useRef, useState } from 'react'
+import dayjs from 'dayjs'
+import { CloseIcon, NoteIcon, PlusIcon, SearchIcon } from './icons'
+import { useNotes } from './useNotes'
+
+interface NotesViewProps {
+  active: boolean
+  onOpenNote(noteId: string): void
+  onCreate(): void
+}
+
+export default function NotesView({ active, onOpenNote, onCreate }: NotesViewProps) {
+  const { data, loading, error } = useNotes(active)
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const notes = data?.notes ?? []
+  const keyword = query.trim().toLowerCase()
+  const filtered = useMemo(() => {
+    if (!keyword) return notes
+    return notes.filter((note) =>
+      `${note.title}\n${note.excerpt}\n${note.folder}`.toLowerCase().includes(keyword)
+    )
+  }, [keyword, notes])
+
+  return (
+    <div className="notes-view">
+      <div className="notes-view__head">
+        <span className="notes-view__label">全部笔记</span>
+        <span className="notes-view__count">{notes.length}</span>
+      </div>
+
+      <div className="notes-view__search">
+        <SearchIcon />
+        <input
+          ref={searchRef}
+          type="search"
+          value={query}
+          placeholder="搜索标题、摘要或文件夹"
+          aria-label="搜索笔记"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        {query ? (
+          <button
+            type="button"
+            className="notes-view__clear"
+            aria-label="清除搜索"
+            onClick={() => {
+              setQuery('')
+              searchRef.current?.focus()
+            }}
+          >
+            <CloseIcon />
+          </button>
+        ) : null}
+      </div>
+
+      <div className="notes-view__scroll">
+        {error ? (
+          <>
+            <p className="empty__title">笔记读取失败</p>
+            <p className="empty__hint">无法读取本机笔记目录。具体原因：{error}</p>
+          </>
+        ) : loading && notes.length === 0 ? (
+          <p className="empty__hint">正在读取笔记…</p>
+        ) : notes.length === 0 ? (
+          <div className="notes-empty">
+            <NoteIcon />
+            <p className="empty__title">还没有笔记</p>
+            <p className="empty__hint">
+              笔记保存在本机 Markdown 文件中，也可以被已连接的 AI 检索。
+            </p>
+            <button type="button" className="notes-empty__action" onClick={onCreate}>
+              <PlusIcon />
+              写第一篇
+            </button>
+          </div>
+        ) : filtered.length === 0 ? (
+          <p className="empty__hint">没有匹配的笔记</p>
+        ) : (
+          <ul className="note-cards">
+            {filtered.map((note) => (
+              <li key={note.id}>
+                <button
+                  type="button"
+                  className="note-card"
+                  onClick={() => onOpenNote(note.id)}
+                  aria-label={`打开笔记：${note.title}`}
+                >
+                  <span className="note-card__body">
+                    <span className="note-card__title">{note.title}</span>
+                    <span className="note-card__excerpt">
+                      {note.excerpt || '空白笔记'}
+                    </span>
+                    <span className="note-card__meta">
+                      {note.folder ? (
+                        <>
+                          <i>{note.folder}</i>
+                          <span className="note-card__meta-sep" aria-hidden="true">
+                            ·
+                          </span>
+                        </>
+                      ) : null}
+                      <time dateTime={new Date(note.updatedAt).toISOString()}>
+                        {formatNoteTime(note.updatedAt)}
+                      </time>
+                    </span>
+                  </span>
+                  {note.thumbnailUrl ? (
+                    <span className="note-card__thumb">
+                      <img src={note.thumbnailUrl} alt="" loading="lazy" decoding="async" />
+                    </span>
+                  ) : note.hasImage ? (
+                    <span className="note-card__thumb note-card__thumb--empty" aria-hidden="true">
+                      <NoteIcon />
+                    </span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function formatNoteTime(value: number): string {
+  const date = dayjs(value)
+  const now = dayjs()
+  if (date.isSame(now, 'day')) return date.format('HH:mm')
+  if (date.isSame(now.subtract(1, 'day'), 'day')) return `昨天 ${date.format('HH:mm')}`
+  if (date.isSame(now, 'year')) return date.format('M月D日')
+  return date.format('YYYY年M月D日')
+}

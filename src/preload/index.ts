@@ -1,0 +1,237 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { AppApi, ImageViewerRequest } from '../shared/api'
+import type {
+  NoteChangesEvent,
+  NoteCreateInput,
+  NoteFolderNode,
+  NoteImageResult,
+  NoteListPayload,
+  NoteRecord,
+  NoteSearchPayload,
+  NoteTrashItem,
+  NoteUpdateInput,
+  NoteVaultState,
+  NotesManagerRequest
+} from '../shared/notes'
+import type {
+  CreateTodoInput,
+  Todo,
+  TodoChangesEvent,
+  TodoDayPayload,
+  TodoRangePayload,
+  TodoSearchPayload,
+  TodoStatus
+} from '../shared/todo'
+import type {
+  AppInfo,
+  AppPrefs,
+  DockEdge,
+  DragPoint,
+  McpCalledEvent,
+  McpConfigPreviewResult,
+  McpCopyResult,
+  McpServiceError,
+  McpState,
+  McpTransport,
+  PrefsPatch,
+  ScreenArea,
+  ShellState,
+  Theme,
+  TileDockTarget,
+  TileDragSpace
+} from '../shared/types'
+
+const THEME_ARG_PREFIX = '--weibai-theme='
+const VIEWER_ARG_PREFIX = '--weibai-viewer='
+
+function readInitialTheme(): Theme {
+  const arg = process.argv.find((value) => value.startsWith(THEME_ARG_PREFIX))
+  return arg?.slice(THEME_ARG_PREFIX.length) === 'night' ? 'night' : 'day'
+}
+
+function readViewerRequest(): ImageViewerRequest | null {
+  const arg = process.argv.find((value) => value.startsWith(VIEWER_ARG_PREFIX))
+  if (!arg) return null
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(arg.slice(VIEWER_ARG_PREFIX.length)))
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const record = parsed as Record<string, unknown>
+    if (!Array.isArray(record.images) || record.images.length === 0) return null
+    if (!record.images.every((item) => typeof item === 'string')) return null
+    if (typeof record.index !== 'number' || !Number.isInteger(record.index)) return null
+    return {
+      images: record.images as string[],
+      index: record.index,
+      title: typeof record.title === 'string' ? record.title : ''
+    }
+  } catch {
+    return null
+  }
+}
+
+const api: AppApi = {
+  initialTheme: readInitialTheme(),
+  viewerRequest: readViewerRequest(),
+  openImageViewer: (request: ImageViewerRequest) => {
+    ipcRenderer.send('viewer:open', request)
+  },
+  closeImageViewer: () => {
+    ipcRenderer.send('viewer:close')
+  },
+  openNotesManager: (request: NotesManagerRequest) => {
+    ipcRenderer.send('notes:open-manager', request)
+  },
+  closeNotesManager: () => {
+    ipcRenderer.send('notes:close-manager')
+  },
+  getNotes: () => ipcRenderer.invoke('notes:list') as Promise<NoteListPayload>,
+  getNote: (id: string) => ipcRenderer.invoke('notes:get', id) as Promise<NoteRecord | null>,
+  createNote: (input: NoteCreateInput) =>
+    ipcRenderer.invoke('notes:create', input) as Promise<NoteRecord>,
+  updateNote: (input: NoteUpdateInput) =>
+    ipcRenderer.invoke('notes:update', input) as Promise<NoteRecord>,
+  deleteNote: (id: string) => ipcRenderer.invoke('notes:delete', id) as Promise<boolean>,
+  moveNote: (id: string, folder: string) =>
+    ipcRenderer.invoke('notes:move', { id, folder }) as Promise<NoteRecord>,
+  createNoteFolder: (folder: string) =>
+    ipcRenderer.invoke('notes:folder-create', folder) as Promise<NoteFolderNode[]>,
+  searchNotes: (query: string) =>
+    ipcRenderer.invoke('notes:search', query) as Promise<NoteSearchPayload>,
+  listNoteTrash: () => ipcRenderer.invoke('notes:trash-list') as Promise<NoteTrashItem[]>,
+  restoreNote: (id: string) => ipcRenderer.invoke('notes:trash-restore', id) as Promise<boolean>,
+  purgeNote: (id: string) => ipcRenderer.invoke('notes:trash-purge', id) as Promise<boolean>,
+  saveNoteImage: (id: string, data: Uint8Array, ext: string) =>
+    ipcRenderer.invoke('notes:image-save', { id, data, ext }) as Promise<NoteImageResult>,
+  pickNoteImage: (id: string) =>
+    ipcRenderer.invoke('notes:image-pick', id) as Promise<NoteImageResult | null>,
+  getNoteVaultState: () => ipcRenderer.invoke('notes:vault-state') as Promise<NoteVaultState>,
+  chooseNoteVault: () => ipcRenderer.invoke('notes:vault-choose') as Promise<NoteVaultState | null>,
+  onNotesChanged: (listener: (event: NoteChangesEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: NoteChangesEvent): void =>
+      listener(payload)
+    ipcRenderer.on('notes:changed', handler)
+    return () => {
+      ipcRenderer.off('notes:changed', handler)
+    }
+  },
+  onNotesManagerRequest: (listener: (request: NotesManagerRequest) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: NotesManagerRequest): void =>
+      listener(payload)
+    ipcRenderer.on('notes:manager-request', handler)
+    return () => {
+      ipcRenderer.off('notes:manager-request', handler)
+    }
+  },
+  onNotesManagerClosed: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('notes:manager-closed', handler)
+    return () => {
+      ipcRenderer.off('notes:manager-closed', handler)
+    }
+  },
+  onNotesManagerBeforeClose: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('notes:manager-before-close', handler)
+    return () => {
+      ipcRenderer.off('notes:manager-before-close', handler)
+    }
+  },
+  getPrefs: () => ipcRenderer.invoke('prefs:get') as Promise<AppPrefs>,
+  setPrefs: (patch: PrefsPatch) => ipcRenderer.invoke('prefs:set', patch) as Promise<AppPrefs>,
+  getAppInfo: () => ipcRenderer.invoke('app:get-info') as Promise<AppInfo>,
+  quitApp: () => {
+    ipcRenderer.send('app:quit')
+  },
+  getMcpState: () => ipcRenderer.invoke('mcp:get-state') as Promise<McpState>,
+  getMcpConfigPreview: (transport: McpTransport) =>
+    ipcRenderer.invoke('mcp:get-config-preview', transport) as Promise<McpConfigPreviewResult>,
+  copyMcpConfig: (transport: McpTransport) =>
+    ipcRenderer.invoke('mcp:copy-config', transport) as Promise<McpCopyResult>,
+  resetMcpKey: () => ipcRenderer.invoke('mcp:reset-key') as Promise<McpState>,
+  retryMcp: () => ipcRenderer.invoke('mcp:retry') as Promise<McpState>,
+  setMcpWaiting: () => ipcRenderer.invoke('mcp:set-waiting') as Promise<McpState>,
+  onMcpServiceReady: (listener: (payload: { port: number }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { port: number }): void =>
+      listener(payload)
+    ipcRenderer.on('mcp:service-ready', handler)
+    return () => {
+      ipcRenderer.off('mcp:service-ready', handler)
+    }
+  },
+  onMcpCalled: (listener: (event: McpCalledEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: McpCalledEvent): void =>
+      listener(payload)
+    ipcRenderer.on('mcp:called', handler)
+    return () => {
+      ipcRenderer.off('mcp:called', handler)
+    }
+  },
+  onMcpError: (listener: (error: McpServiceError) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: McpServiceError): void =>
+      listener(payload)
+    ipcRenderer.on('mcp:error', handler)
+    return () => {
+      ipcRenderer.off('mcp:error', handler)
+    }
+  },
+  onMcpKeyReset: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('mcp:key-reset', handler)
+    return () => {
+      ipcRenderer.off('mcp:key-reset', handler)
+    }
+  },
+  getShellState: () => ipcRenderer.invoke('shell:get-state') as Promise<ShellState>,
+  expandShell: () => {
+    ipcRenderer.send('shell:expand')
+  },
+  collapseShell: () => {
+    ipcRenderer.send('shell:collapse')
+  },
+  notifyShellLayoutReady: () => {
+    ipcRenderer.send('shell:layout-ready')
+  },
+  beginTileDrag: () => ipcRenderer.invoke('tile:drag-start') as Promise<TileDragSpace>,
+  moveTileDragSpace: (point: DragPoint) =>
+    ipcRenderer.invoke('tile:drag-space', point) as Promise<ScreenArea>,
+  finishTileDrag: (target: TileDockTarget) =>
+    ipcRenderer.invoke('tile:drag-finish', target) as Promise<ShellState>,
+  cancelTileDrag: () => ipcRenderer.invoke('tile:drag-cancel') as Promise<ShellState>,
+  setTileEdge: (edge: DockEdge) =>
+    ipcRenderer.invoke('tile:set-edge', edge) as Promise<ShellState>,
+  nudgeTileVertical: (delta: number) =>
+    ipcRenderer.invoke('tile:nudge', delta) as Promise<ShellState>,
+  getDay: (day: string) => ipcRenderer.invoke('todos:get-day', day) as Promise<TodoDayPayload>,
+  getMonth: (year: number, month: number) =>
+    ipcRenderer.invoke('todos:get-month', { year, month }) as Promise<TodoRangePayload>,
+  searchTodos: (query: string) =>
+    ipcRenderer.invoke('todos:search', query) as Promise<TodoSearchPayload>,
+  createTodo: (input: CreateTodoInput) =>
+    ipcRenderer.invoke('todos:create', input) as Promise<Todo>,
+  setTodoStatus: (id: string, status: TodoStatus) =>
+    ipcRenderer.invoke('todos:set-status', { id, status }) as Promise<Todo>,
+  onShellMode: (listener: (state: ShellState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: ShellState): void => listener(state)
+    ipcRenderer.on('shell:mode', handler)
+    return () => {
+      ipcRenderer.off('shell:mode', handler)
+    }
+  },
+  onShellCollapseStart: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('shell:collapse-start', handler)
+    return () => {
+      ipcRenderer.off('shell:collapse-start', handler)
+    }
+  },
+  onTodosChanged: (listener: (event: TodoChangesEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: TodoChangesEvent): void =>
+      listener(payload)
+    ipcRenderer.on('todos:changed', handler)
+    return () => {
+      ipcRenderer.off('todos:changed', handler)
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('api', api)
