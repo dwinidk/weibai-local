@@ -3,6 +3,11 @@
   "productName": "未白",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dwinidk/weibai-local.git"
+  },
   "description": "本地待办桌面小工具",
   "type": "module",
   "main": "./out/main/index.js",

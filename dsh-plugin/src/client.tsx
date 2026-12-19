@@ -19,6 +19,19 @@ import {
 import WeibaiMilkdownEditor from './milkdown-editor'
 import { clearSavedNoteDraft, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
 import { WEIBAI_CSS } from './styles'
+import { TodoTimebar } from './todo-timebar'
+import {
+  countTodosByDay,
+  filterTodosByDay,
+  formatDayHeading,
+  formatTodayLabel,
+  relativeDayLabel,
+  shiftDayKey,
+  todoCreatePayload,
+  todayKey,
+  type TodoDayCounts,
+  type TodoTimeScope
+} from './todo-time'
 
 type WbTab = 'todos' | 'notes'
 type WbTheme = 'light' | 'dark'
@@ -332,6 +345,10 @@ function TodoCard({
 }
 
 const TodoView = memo(function TodoView({
+  scope,
+  selectedDay,
+  todayDay,
+  countsByDay,
   pendingTodos,
   historyTodos,
   pendingCount,
@@ -345,11 +362,19 @@ const TodoView = memo(function TodoView({
   onAddTodo,
   onToggleTodo,
   onRemoveTodo,
+  onSelectScope,
+  onSelectDay,
+  onShiftDay,
+  onToday,
   busy,
   loading,
   hasOverview,
   dateLabel
 }: {
+  scope: TodoTimeScope
+  selectedDay: string
+  todayDay: string
+  countsByDay: ReadonlyMap<string, TodoDayCounts>
   pendingTodos: readonly WeibaiTodo[]
   historyTodos: readonly WeibaiTodo[]
   pendingCount: number
@@ -363,11 +388,35 @@ const TodoView = memo(function TodoView({
   onAddTodo: () => void
   onToggleTodo: (todo: WeibaiTodo) => void
   onRemoveTodo: (todo: WeibaiTodo) => void
+  onSelectScope: (scope: TodoTimeScope) => void
+  onSelectDay: (day: string) => void
+  onShiftDay: (delta: number) => void
+  onToday: () => void
   busy: boolean
   loading: boolean
   hasOverview: boolean
   dateLabel: string
 }): ReactElement {
+  const isDayScope = scope === 'day'
+  const dayHeading = useMemo(() => formatDayHeading(selectedDay), [selectedDay])
+  const relative = isDayScope ? relativeDayLabel(selectedDay, todayDay) : ''
+  const dayPrefix = relative || `${dayHeading.monthDay} ${dayHeading.weekday}`
+  const scopedTotal = pendingTodos.length + historyTodos.length
+  const subtitle = isDayScope
+    ? pendingCount > 0
+      ? `${dayPrefix} · 还有 ${pendingCount} 项待处理`
+      : scopedTotal > 0
+        ? `${dayPrefix} · 待处理事项已清空`
+        : `${dayPrefix} · 还没有待办`
+    : pendingCount > 0
+      ? `还有 ${pendingCount} 项待处理`
+      : '当前没有待处理的待办'
+  const placeholder = isDayScope
+    ? `为 ${dayHeading.monthDay} 写下一条待办，按 Enter 保存`
+    : '写下一条待办，按 Enter 保存'
+  const dayEmpty = isDayScope && scopedTotal === 0
+  const summaryScope = isDayScope ? `${dayHeading.monthDay} · ${dayHeading.weekday}` : '全部待办'
+
   return (
     <div className="wb-todos-view">
       <div className="wb-todos-inner">
@@ -375,10 +424,22 @@ const TodoView = memo(function TodoView({
           <div>
             <div className="wb-kicker">Personal Todos</div>
             <h1 className="wb-todos-title">待办</h1>
-            <div className="wb-todos-head-sub">{pendingCount > 0 ? '还有 ' + pendingCount + ' 项待处理' : '当前没有待处理的待办'}</div>
+            <div className="wb-todos-head-sub">{subtitle}</div>
           </div>
           <div className="wb-kicker wb-todos-date">{dateLabel}</div>
         </div>
+
+        <TodoTimebar
+          scope={scope}
+          selectedDay={selectedDay}
+          todayDay={todayDay}
+          countsByDay={countsByDay}
+          onSelectScope={onSelectScope}
+          onSelectDay={onSelectDay}
+          onShiftDay={onShiftDay}
+          onToday={onToday}
+        />
+
         <div className="wb-todos-body">
           <div className="wb-todos-main">
             <form className="wb-todo-form" onSubmit={(event) => { event.preventDefault(); onAddTodo() }}>
@@ -386,19 +447,25 @@ const TodoView = memo(function TodoView({
                 className="wb-todo-input"
                 value={newTodo}
                 onChange={(event) => onNewTodoChange(event.target.value)}
-                placeholder="写下一条待办，按 Enter 保存"
-                aria-label="新待办标题"
+                placeholder={placeholder}
+                aria-label={isDayScope ? `为 ${dayHeading.monthDay} 添加待办标题` : '新待办标题'}
               />
               <button type="submit" className="wb-btn-primary" disabled={busy || !newTodo.trim()}>添加待办</button>
             </form>
             {loading && !hasOverview ? (
               <div className="wb-empty">正在读取本机未白数据…</div>
+            ) : dayEmpty ? (
+              <div className="wb-todo-empty">
+                <p className="wb-todo-empty-title">{relative === '今天' ? '今天还没有待办' : '这一天没有待办'}</p>
+                <p className="wb-todo-empty-hint">在上方为这一天写一条，或切换到其他日期。</p>
+                <button type="button" className="wb-empty-action" onClick={() => onSelectScope('all')}>查看全部待办</button>
+              </div>
             ) : (
               <>
                 <section className="wb-todos-section" aria-label="待处理">
                   <div className="wb-todos-section-head"><span>待处理 · {pendingTodos.length}</span></div>
                   {pendingTodos.length === 0
-                    ? <div className="wb-empty">没有待处理的待办</div>
+                    ? <div className="wb-empty">{isDayScope ? '这一天的待处理事项已清空' : '没有待处理的待办'}</div>
                     : pendingTodos.map((todo) => <TodoCard key={todo.id} todo={todo} busy={busy} onToggle={onToggleTodo} onRemove={onRemoveTodo} />)}
                 </section>
                 {historyTodos.length > 0 && (
@@ -413,8 +480,9 @@ const TodoView = memo(function TodoView({
           <aside className="wb-todo-side" aria-label="待办概览">
             <div className="wb-summary-card">
               <div className="wb-summary-title">完成进度</div>
+              <div className="wb-summary-scope">{summaryScope}</div>
               <div className="wb-progress-head"><span>已完成 / 全部</span><span className="wb-progress-percent">{percent}%</span></div>
-              <div className="wb-progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="待办完成进度">
+              <div className="wb-progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label={summaryScope + '待办完成进度'}>
                 <div className="wb-progress-fill" style={{ width: percent + '%' }} />
               </div>
               <div className="wb-stat-row"><span>待处理</span><strong>{pendingCount}</strong></div>
@@ -432,7 +500,6 @@ const TodoView = memo(function TodoView({
     </div>
   )
 })
-
 export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const [tab, setTab] = useState<WbTab>(props.defaultTab ?? 'todos')
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -441,6 +508,10 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [newTodo, setNewTodo] = useState('')
+  const [todoScope, setTodoScope] = useState<TodoTimeScope>('all')
+  const [selectedDay, setSelectedDay] = useState(() => todayKey())
+  const [todayDay, setTodayDay] = useState(() => todayKey())
+  const previousTodayRef = useRef(todayDay)
   const [query, setQuery] = useState('')
   const [folderFilter, setFolderFilter] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -537,6 +608,24 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
 
   useEffect(() => { void refresh() }, [refresh])
 
+  // Keep today accurate when the harness stays open across midnight.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = todayKey()
+      setTodayDay((current) => (current === next ? current : next))
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    if (previousTodayRef.current === todayDay) return
+    const previous = previousTodayRef.current
+    previousTodayRef.current = todayDay
+    if (todoScope === 'all') {
+      setSelectedDay((day) => (day === previous ? todayDay : day))
+    }
+  }, [todayDay, todoScope])
+
   // `main` panels unmount when another global panel is selected. Keep an unsaved
   // note draft in this browser tab so returning restores the editor. Writes are
   // debounced and flushed from the live ref on unmount, not on every keystroke.
@@ -611,19 +700,25 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const notes = useMemo(() => overview?.notes ?? EMPTY_NOTES, [overview])
   const allTodos = useMemo(() => overview?.todos ?? EMPTY_TODOS, [overview])
   const notesCount = notes.length
+  const countsByDay = useMemo(() => countTodosByDay(allTodos), [allTodos])
+  const scopedTodos = useMemo(
+    () => (todoScope === 'all' ? allTodos : filterTodosByDay(allTodos, selectedDay)),
+    [allTodos, todoScope, selectedDay]
+  )
   const pendingTodos = useMemo(
-    () => allTodos.filter((todo) => todo.status === 'pending').sort((a, b) => (a.dueAt ?? a.startAt ?? 0) - (b.dueAt ?? b.startAt ?? 0)),
-    [allTodos]
+    () => scopedTodos.filter((todo) => todo.status === 'pending').sort((a, b) => (a.dueAt ?? a.startAt ?? 0) - (b.dueAt ?? b.startAt ?? 0)),
+    [scopedTodos]
   )
   const historyTodos = useMemo(
-    () => allTodos.filter((todo) => todo.status !== 'pending').sort((a, b) => (b.dueAt ?? b.startAt ?? 0) - (a.dueAt ?? a.startAt ?? 0)),
-    [allTodos]
+    () => scopedTodos.filter((todo) => todo.status !== 'pending').sort((a, b) => (b.dueAt ?? b.startAt ?? 0) - (a.dueAt ?? a.startAt ?? 0)),
+    [scopedTodos]
   )
   const pendingCount = pendingTodos.length
-  const doneCount = allTodos.filter((todo) => todo.status === 'done').length
-  const cancelledCount = allTodos.filter((todo) => todo.status === 'cancelled').length
-  const totalTodos = allTodos.length
+  const doneCount = scopedTodos.filter((todo) => todo.status === 'done').length
+  const cancelledCount = scopedTodos.filter((todo) => todo.status === 'cancelled').length
+  const totalTodos = scopedTodos.length
   const percent = totalTodos > 0 ? Math.round((doneCount / totalTodos) * 100) : 0
+  const allPendingCount = useMemo(() => allTodos.filter((todo) => todo.status === 'pending').length, [allTodos])
 
   const folderCounts = useMemo((): Array<[string, number]> => {
     const counts = new Map<string, number>()
@@ -641,10 +736,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   }, [notes, query, folderFilter])
 
   const selectedNoteMeta = useMemo(() => notes.find((note) => note.id === selectedId), [notes, selectedId])
-  const dateLabel = useMemo(
-    () => new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }),
-    []
-  )
+  const dateLabel = useMemo(() => formatTodayLabel(todayDay), [todayDay])
   const saveText = noteLoading ? '读取中…' : busy && dirty ? '正在保存…' : dirty ? '未保存' : '已同步'
   const topbarStatus = tab === 'notes' ? '本地保存 · ' + saveText : loading ? '读取中…' : '本机数据 · 已同步'
 
@@ -654,16 +746,16 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     setBusy(true)
     setError('')
     try {
-      await api('/todos', { title })
+      await api('/todos', todoCreatePayload(title, todoScope, selectedDay))
       setNewTodo('')
       await refresh()
-      showNotice('已添加待办')
+      showNotice(todoScope === 'day' ? '已添加到 ' + formatDayHeading(selectedDay).monthDay : '已添加待办')
     } catch (err) {
       setError(errorText(err))
     } finally {
       setBusy(false)
     }
-  }, [newTodo, busy, refresh, showNotice])
+  }, [newTodo, busy, todoScope, selectedDay, refresh, showNotice])
 
   const toggleTodo = useCallback(async (todo: WeibaiTodo): Promise<void> => {
     if (busy) return
@@ -692,6 +784,25 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
       setBusy(false)
     }
   }, [busy, refresh])
+
+  const selectTodoScope = useCallback((next: TodoTimeScope): void => {
+    setTodoScope(next)
+  }, [])
+
+  const selectTodoDay = useCallback((day: string): void => {
+    setSelectedDay(day)
+    setTodoScope('day')
+  }, [])
+
+  const shiftTodoDay = useCallback((delta: number): void => {
+    setSelectedDay((current) => shiftDayKey(current, delta))
+    setTodoScope('day')
+  }, [])
+
+  const goTodoToday = useCallback((): void => {
+    setSelectedDay(todayDay)
+    setTodoScope('day')
+  }, [todayDay])
 
   const confirmDiscard = useCallback((): boolean => !dirty || window.confirm('放弃未保存的修改？'), [dirty])
 
@@ -944,7 +1055,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
           >
             <TodoIcon className="wb-switch-icon" />
             <span>待办</span>
-            <span className="wb-switch-count">{pendingCount}</span>
+            <span className="wb-switch-count">{allPendingCount}</span>
           </button>
           <button
             type="button"
@@ -1041,6 +1152,10 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
       <main className="wb-main">
         {tab === 'todos' ? (
           <TodoView
+            scope={todoScope}
+            selectedDay={selectedDay}
+            todayDay={todayDay}
+            countsByDay={countsByDay}
             pendingTodos={pendingTodos}
             historyTodos={historyTodos}
             pendingCount={pendingCount}
@@ -1054,6 +1169,10 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
             onAddTodo={addTodoAction}
             onToggleTodo={toggleTodoAction}
             onRemoveTodo={removeTodoAction}
+            onSelectScope={selectTodoScope}
+            onSelectDay={selectTodoDay}
+            onShiftDay={shiftTodoDay}
+            onToday={goTodoToday}
             busy={busy}
             loading={loading}
             hasOverview={overview !== null}

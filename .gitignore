@@ -12,3 +12,11 @@ release/
 !.env.example
 dsh-plugin/.client-build/
 *.tsbuildinfo
+
+# Local credentials and private data must never be committed
+.secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.tgz

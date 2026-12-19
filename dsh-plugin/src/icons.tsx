@@ -131,3 +131,27 @@ export function BackIcon({ className }: IconProps): ReactElement {
     </svg>
   )
 }
+
+export function ChevronLeftIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M9.8 3.2 5 8l4.8 4.8" />
+    </svg>
+  )
+}
+
+export function ChevronRightIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M6.2 3.2 11 8l-4.8 4.8" />
+    </svg>
+  )
+}
+
+export function ChevronDownIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="m3.6 5.8 4.4 4.4 4.4-4.4" />
+    </svg>
+  )
+}

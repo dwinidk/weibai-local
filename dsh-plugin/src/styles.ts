@@ -1458,11 +1458,335 @@ export const WEIBAI_CSS = `
   line-height: 1.6;
 }
 .wb-todos-date { flex: none; padding-bottom: 4px; }
+
+/* ── Todo time switch: local Weibai date header + WeekStrip + MiniCalendar ── */
+.wb-todo-timebar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-top: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wb-separator);
+}
+.wb-time-tabs {
+  flex: none;
+  order: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--wb-switch-gap);
+  height: 34px;
+  padding: var(--wb-switch-pad);
+  border: 1px solid var(--wb-switch-border);
+  border-radius: var(--wb-switch-tab-radius);
+  background: var(--wb-switch-bg);
+}
+.wb-time-tabs .wb-switch-tab {
+  height: auto;
+  align-self: stretch;
+}
+.wb-app[data-wb-skin='fluorite'] .wb-time-tabs { height: 36px; }
+.wb-week-strip {
+  order: 2;
+  flex: 1 1 280px;
+  max-width: 460px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0 auto;
+}
+.wb-week-day {
+  position: relative;
+  height: 46px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: var(--wb-nav-radius);
+  background: transparent;
+  color: var(--wb-text-secondary);
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+.wb-week-day:hover {
+  background: var(--wb-elevated);
+  color: var(--wb-ink);
+}
+.wb-week-day.is-selected {
+  background: var(--wb-green-soft);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-current-inset);
+}
+.wb-week-day__weekday {
+  font-family: var(--wb-mono);
+  font-size: 9px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--wb-text-tertiary);
+}
+.wb-week-day.is-selected .wb-week-day__weekday { color: var(--wb-text-secondary); }
+.wb-week-day__date {
+  color: var(--wb-ink);
+  font-family: var(--wb-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.wb-week-day.is-today:not(.is-selected) .wb-week-day__date {
+  color: var(--wb-green);
+  font-weight: 600;
+}
+.wb-week-day.is-selected .wb-week-day__date { font-weight: 600; }
+.wb-week-day__dot {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  border-radius: 50%;
+  background: var(--wb-green);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.wb-week-day.has-pending .wb-week-day__dot,
+.wb-week-day.is-today .wb-week-day__dot { opacity: 1; }
+.wb-week-day.has-history:not(.has-pending):not(.is-today) .wb-week-day__dot {
+  background: var(--wb-text-tertiary);
+  opacity: 0.7;
+}
+.wb-date-nav {
+  position: relative;
+  order: 3;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.wb-date-nav__btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--wb-nav-radius);
+  background: transparent;
+  color: var(--wb-text-secondary);
+  font-family: var(--wb-mono);
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.wb-date-nav__btn:hover {
+  background: var(--wb-elevated);
+  color: var(--wb-ink);
+}
+.wb-date-nav__btn .wb-icon { width: 15px; height: 15px; display: block; }
+.wb-date-nav__btn--today {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--wb-border);
+  color: var(--wb-ink);
+  font-size: 10.5px;
+}
+.wb-date-nav__btn--today:hover {
+  background: var(--wb-elevated);
+  border-color: var(--wb-green);
+}
+.wb-date-nav__btn--today.is-current {
+  border-color: transparent;
+  background: var(--wb-nav-bg);
+  color: var(--wb-nav-text);
+  box-shadow: var(--wb-nav-inset);
+}
+.wb-date-title {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--wb-nav-radius);
+  background: transparent;
+  color: var(--wb-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+.wb-date-title:hover,
+.wb-date-title.is-open { background: var(--wb-elevated); }
+.wb-date-title__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--wb-ink);
+  font-family: var(--wb-serif);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.wb-date-title__relative {
+  margin-left: 2px;
+  color: var(--wb-green);
+  font-family: var(--wb-mono);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.wb-date-chevron {
+  width: 13px;
+  height: 13px;
+  margin-left: 1px;
+  color: var(--wb-text-tertiary);
+  transition: transform 160ms ease;
+}
+.wb-date-title.is-open .wb-date-chevron { transform: rotate(180deg); }
+.wb-date-title__sub {
+  color: var(--wb-text-tertiary);
+  font-family: var(--wb-mono);
+  font-size: 8.5px;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+}
+.wb-date-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: 292px;
+  max-width: calc(100cqw - 32px);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-card-radius);
+  background: var(--wb-popover-bg);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-popover-shadow);
+  -webkit-backdrop-filter: var(--wb-popover-backdrop);
+  backdrop-filter: var(--wb-popover-backdrop);
+  animation: wb-popover-in 160ms ease both;
+}
+@keyframes wb-popover-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.wb-mini-calendar { padding: 12px 12px 10px; }
+.wb-mini-calendar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 8px;
+}
+.wb-mini-calendar__title {
+  color: var(--wb-text-secondary);
+  font-family: var(--wb-mono);
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.08em;
+}
+.wb-mini-calendar__nav {
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wb-nav-radius);
+  background: transparent;
+  color: var(--wb-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.wb-mini-calendar__nav:hover {
+  background: var(--wb-elevated);
+  color: var(--wb-ink);
+}
+.wb-mini-calendar__nav .wb-icon { width: 14px; height: 14px; display: block; }
+.wb-mini-calendar__grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+.wb-mini-calendar__weekday {
+  padding: 3px 0 4px;
+  text-align: center;
+  color: var(--wb-text-tertiary);
+  font-family: var(--wb-mono);
+  font-size: 8px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+.wb-mini-calendar__blank { height: 32px; }
+.wb-mini-calendar__day {
+  position: relative;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wb-nav-radius);
+  background: transparent;
+  color: var(--wb-ink);
+  font-family: var(--wb-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.wb-mini-calendar__day:hover { background: var(--wb-elevated); }
+.wb-mini-calendar__day.is-selected {
+  background: var(--wb-green-soft);
+  color: var(--wb-ink);
+  font-weight: 600;
+  box-shadow: var(--wb-current-inset);
+}
+.wb-mini-calendar__day.is-today:not(.is-selected) {
+  color: var(--wb-green);
+  font-weight: 600;
+}
+.wb-mini-calendar__day.is-today:not(.is-selected)::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  border-radius: 50%;
+  background: var(--wb-green);
+}
+.wb-mini-calendar__num { position: relative; z-index: 1; }
+.wb-mini-calendar__dot {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  border-radius: 50%;
+  background: var(--wb-green);
+}
+.wb-mini-calendar__dot.is-history {
+  background: var(--wb-text-tertiary);
+  opacity: 0.75;
+}
 .wb-todos-body {
   display: flex;
   align-items: flex-start;
   gap: 32px;
-  padding-top: 22px;
+  padding-top: 18px;
 }
 .wb-todos-main { flex: 1; min-width: 0; }
 .wb-todo-form {
@@ -1625,6 +1949,14 @@ export const WEIBAI_CSS = `
   font-size: 14px;
   font-weight: 700;
 }
+.wb-summary-scope {
+  margin: -7px 0 12px;
+  color: var(--wb-text-tertiary);
+  font-family: var(--wb-mono);
+  font-size: 8.5px;
+  line-height: 1.3;
+  letter-spacing: 0.08em;
+}
 .wb-progress-head {
   display: flex;
   align-items: baseline;
@@ -1667,6 +1999,31 @@ export const WEIBAI_CSS = `
   font-size: 11px;
   line-height: 1.7;
   text-align: center;
+}
+.wb-todo-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  padding: 36px 20px;
+  text-align: center;
+}
+.wb-todo-empty-title {
+  margin: 0;
+  color: var(--wb-ink);
+  font-family: var(--wb-serif);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.wb-todo-empty-hint {
+  max-width: 320px;
+  margin: 0;
+  color: var(--wb-text-tertiary);
+  font-size: 11px;
+  line-height: 1.7;
 }
 .wb-error-banner {
   flex: none;
@@ -1761,6 +2118,11 @@ export const WEIBAI_CSS = `
   .wb-todo-side { display: none; }
   .wb-todos-inner { max-width: 920px; }
 }
+@container wb (max-width: 880px) {
+  .wb-todo-timebar { gap: 10px 12px; }
+  .wb-date-nav { order: 2; }
+  .wb-week-strip { order: 3; flex-basis: 100%; max-width: none; margin: 0; }
+}
 @container wb (max-width: 899px) {
   .wb-notes-layout { --wb-folder-w: 0px; --wb-index-w: 240px; }
   .wb-folders { visibility: hidden; opacity: 0; border-right-color: transparent; pointer-events: none; }
@@ -1783,6 +2145,12 @@ export const WEIBAI_CSS = `
   .wb-todos-title { font-size: 24px; }
   .wb-todos-body { padding-top: 16px; }
   .wb-todo-form { flex-wrap: wrap; }
+  .wb-todo-timebar { margin-top: 12px; gap: 8px; }
+  .wb-date-title { padding: 2px 6px; }
+  .wb-date-title__main { font-size: 16px; }
+  .wb-date-nav__btn { min-width: 28px; height: 28px; }
+  .wb-date-nav__btn--today { height: 26px; padding: 0 8px; }
+  .wb-week-day { height: 44px; }
 }
 @container wb (max-width: 619px) {
   .wb-notes-layout { grid-template-columns: minmax(0, 1fr) !important; --wb-outline-w: 0px; }
