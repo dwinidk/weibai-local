@@ -1,6 +1,9 @@
+import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dayKey, dayRange } from '../../src/shared/time'
+import { NoteVaultError } from '../../src/core/note-vault'
 import type { TodoStatus } from '../../src/core/schema'
+import { TodoNotFoundError, TodoValidationError } from '../../src/core/errors'
 import type { WeibaiRuntime } from './runtime'
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024
@@ -24,13 +27,16 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body)
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buffer.length
-    if (total > MAX_BODY_BYTES) throw new HttpError(413, '请求内容过大')
+    if (total > maxBytes) throw new HttpError(413, '请求内容过大')
     chunks.push(buffer)
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim()
@@ -143,6 +149,55 @@ export function createWeibaiApiHandler(
         sendJson(res, 200, { deleted: true })
         return
       }
+      if (
+        method === 'GET' &&
+        segments.length === 4 &&
+        segments[0] === 'notes' &&
+        segments[2] === 'assets'
+      ) {
+        const vault = await runtime.getVault()
+        const file = segments[3]!
+        if (!/\.(png|jpe?g)$/i.test(file)) throw new HttpError(404, '不支持的图片类型')
+        const absolute = await vault.assetPath(segments[1]!, encodeURIComponent(file))
+        const data = await readFile(absolute)
+        res.writeHead(200, {
+          'content-type': /\.png$/i.test(file) ? 'image/png' : 'image/jpeg',
+          'content-length': data.length,
+          'cache-control': 'private, max-age=60',
+          'x-content-type-options': 'nosniff'
+        })
+        res.end(data)
+        return
+      }
+
+      if (
+        method === 'POST' &&
+        segments.length === 3 &&
+        segments[0] === 'notes' &&
+        segments[2] === 'image'
+      ) {
+        const body = await readJson(req, 32 * 1024 * 1024)
+        if (typeof body.dataBase64 !== 'string' || !body.dataBase64) {
+          throw new HttpError(400, '缺少图片数据')
+        }
+        const ext = typeof body.ext === 'string' ? body.ext.toLowerCase() : 'png'
+        if (ext !== 'png' && ext !== 'jpg' && ext !== 'jpeg') {
+          throw new HttpError(400, '只支持 PNG、JPG 图片')
+        }
+        const buffer = Buffer.from(body.dataBase64, 'base64')
+        const vault = await runtime.getVault()
+        const saved = await vault.saveImage(segments[1]!, buffer, ext)
+        const relativeUrl = /\]\(([^)]+)\)/.exec(saved.markdown)?.[1] ?? `./${saved.file}`
+        const apiUrl = `/weibai-api/notes/${encodeURIComponent(segments[1]!)}/assets/${encodeURIComponent(saved.file)}`
+        sendJson(res, 201, {
+          file: saved.file,
+          url: apiUrl,
+          relativeUrl,
+          markdown: saved.markdown
+        })
+        return
+      }
+
       if (method === 'POST' && segments.length === 1 && segments[0] === 'notes') {
         const body = await readJson(req)
         const title = requiredTitle(body.title)
@@ -177,8 +232,13 @@ export function createWeibaiApiHandler(
 
       throw new HttpError(404, '未找到接口')
     } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500
       const message = err instanceof Error ? err.message : String(err)
+      let status = err instanceof HttpError ? err.status : 500
+      if (!(err instanceof HttpError)) {
+        if (err instanceof NoteVaultError) status = /不存在/.test(message) ? 404 : 400
+        else if (err instanceof TodoNotFoundError) status = 404
+        else if (err instanceof TodoValidationError) status = 400
+      }
       if (!res.headersSent) sendJson(res, status, { error: message })
       else res.end()
     }

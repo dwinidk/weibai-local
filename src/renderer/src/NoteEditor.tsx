@@ -24,8 +24,7 @@ import {
 } from '@milkdown/kit/prose/view'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
-import { looksLikeMarkdownSource, shouldPreferRenderedHtml } from './note-paste'
-import { convertRtfToSemanticHtml } from './rtf-paste'
+import { createMilkdownClipboardHandlers } from './milkdown-clipboard'
 
 interface NoteEditorProps {
   noteId: string
@@ -68,7 +67,15 @@ function EditorSurface({
   const syncBaselineRef = useRef<string | null>(null)
 
   const { loading, get } = useEditor((root) => {
-    let richPasteInProgress = false
+    const clipboardHandlers = createMilkdownClipboardHandlers({
+      getNoteId: () => noteIdRef.current,
+      saveImage: async (noteId, file) => {
+        const data = new Uint8Array(await file.arrayBuffer())
+        const ext = file.type === 'image/png' ? 'png' : 'jpg'
+        return window.api.saveNoteImage(noteId, data, ext)
+      },
+      onError: (message) => onErrorRef.current(message)
+    })
     return Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, root)
@@ -81,51 +88,8 @@ function EditorSurface({
             ...prev.nodeViews,
             image: (node, view) => createLazyImageView(node, view)
           },
-          handlePaste: (view, event) => {
-            if (richPasteInProgress) return false
-            const data = event.clipboardData
-            const file = firstImageFile(data)
-            if (file) {
-              event.preventDefault()
-              void insertImage(view, file, noteIdRef.current, onErrorRef.current)
-              return true
-            }
-            if (data) {
-              let htmlToPaste = ''
-              if (
-                shouldPreferRenderedHtml({
-                  html: data.getData('text/html'),
-                  vscodeEditorData: data.getData('vscode-editor-data')
-                })
-              ) {
-                htmlToPaste = data.getData('text/html')
-              } else if (!looksLikeMarkdownSource(data.getData('text/plain'))) {
-                // Windows 上 VS Code 预览复制可能不带 text/html，只给出已渲染纯文本 + RTF 富文本。
-                const rendered = convertRtfToSemanticHtml(data.getData('text/rtf'))
-                if (rendered?.semantic && rendered.html) htmlToPaste = rendered.html
-              }
-              if (htmlToPaste) {
-                richPasteInProgress = true
-                try {
-                  // 预览复制的 text/plain 已无 Markdown 标记，必须按富文本解析才能保住标题/粗体/列表。
-                  if (view.pasteHTML(htmlToPaste)) {
-                    event.preventDefault()
-                    return true
-                  }
-                } finally {
-                  richPasteInProgress = false
-                }
-              }
-            }
-            return false
-          },
-          handleDrop: (view, event) => {
-            const file = firstImageFile(event.dataTransfer)
-            if (!file) return false
-            event.preventDefault()
-            void insertImage(view, file, noteIdRef.current, onErrorRef.current)
-            return true
-          }
+          handlePaste: clipboardHandlers.handlePaste,
+          handleDrop: clipboardHandlers.handleDrop
         }))
       })
       .use(commonmark)
@@ -333,32 +297,3 @@ const placeholderPlugin = $prose(
       }
     })
 )
-
-async function insertImage(
-  view: EditorView,
-  file: File,
-  noteId: string,
-  onError: (message: string) => void
-): Promise<void> {
-  try {
-    const data = new Uint8Array(await file.arrayBuffer())
-    const ext = file.type === 'image/png' ? 'png' : 'jpg'
-    const result = await window.api.saveNoteImage(noteId, data, ext)
-    if (view.isDestroyed) return
-    const imageType = view.state.schema.nodes.image
-    if (!imageType) return
-    const node = imageType.create({ src: result.url, alt: '图片' })
-    view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView())
-    view.focus()
-  } catch (err) {
-    onError(err instanceof Error ? err.message : '插入图片失败')
-  }
-}
-
-function firstImageFile(data: DataTransfer | null): File | null {
-  if (!data) return null
-  for (const file of Array.from(data.files)) {
-    if (file.type === 'image/png' || file.type === 'image/jpeg') return file
-  }
-  return null
-}

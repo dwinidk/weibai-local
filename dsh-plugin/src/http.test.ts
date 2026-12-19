@@ -94,4 +94,46 @@ describe('weibai api for DSH sidebar', () => {
     const missing = await requestJson(`${base}/weibai-api/notes/not-exists`)
     expect(missing.status).toBe(404)
   })
+
+  it('支持在 DSH 侧栏上传图片并通过受控接口读取资源', async () => {
+    const base = await startApi()
+    const created = await requestJson(`${base}/weibai-api/notes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '带图笔记', content: '初始正文' })
+    })
+    const noteId = created.data.note.id as string
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2O9sAAAAASUVORK5CYII='
+    const uploaded = await requestJson(`${base}/weibai-api/notes/${noteId}/image`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataBase64: pngBase64, ext: 'png' })
+    })
+    expect(uploaded.status).toBe(201)
+    expect(uploaded.data.url).toBe(`/weibai-api/notes/${noteId}/assets/${uploaded.data.file}`)
+    expect(uploaded.data.relativeUrl).toMatch(/^\.\/.+\.assets\/.*\.png$/)
+
+    const saved = await requestJson(`${base}/weibai-api/notes/${noteId}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: `# 带图\n\n![图片](${uploaded.data.relativeUrl})` })
+    })
+    expect(saved.data.note.content).toContain(uploaded.data.relativeUrl)
+
+    const asset = await fetch(`${base}${uploaded.data.url}`)
+    expect(asset.status).toBe(200)
+    expect(asset.headers.get('content-type')).toBe('image/png')
+    expect(asset.headers.get('x-content-type-options')).toBe('nosniff')
+    const bytes = Buffer.from(await asset.arrayBuffer())
+    expect(bytes.equals(Buffer.from(pngBase64, 'base64'))).toBe(true)
+
+    const rejected = await requestJson(`${base}/weibai-api/notes/${noteId}/image`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataBase64: pngBase64, ext: 'exe' })
+    })
+    expect(rejected.status).toBe(400)
+    const traversal = await requestJson(`${base}/weibai-api/notes/${noteId}/assets/..%2F..%2Ftodos.json`)
+    expect([400, 404]).toContain(traversal.status)
+  })
 })

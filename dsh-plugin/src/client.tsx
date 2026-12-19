@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react'
+import { api } from './client-api'
+import WeibaiMilkdownEditor from './milkdown-editor'
 
 type Tab = 'todos' | 'notes'
 type TodoStatus = 'pending' | 'done' | 'cancelled'
@@ -49,17 +51,6 @@ interface ClientContext {
 const TAB_ID = 'weibai-dsh-plugin'
 const TAB_KIND = 'weibai'
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/weibai-api${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body)
-  })
-  const data = (await response.json().catch(() => ({}))) as { error?: string }
-  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`)
-  return data as T
-}
 
 function formatTime(value: number | undefined): string {
   if (!value) return ''
@@ -497,15 +488,15 @@ export function WeibaiPanel(): ReactElement {
                 />
               </div>
               <div style={{ marginTop: 6 }}>
-                <textarea
-                  value={draftContent}
-                  onChange={(event) => {
-                    setDraftContent(event.target.value)
+                <WeibaiMilkdownEditor
+                  key={selectedId}
+                  noteId={selectedId}
+                  initialMarkdown={draftContent}
+                  onChange={(markdown) => {
+                    setDraftContent(markdown)
                     setDirty(true)
                   }}
-                  placeholder="Markdown 正文"
-                  style={styles.textarea}
-                  spellCheck={false}
+                  onError={(message) => setError(message)}
                 />
               </div>
             </>
