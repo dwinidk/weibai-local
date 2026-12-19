@@ -5,7 +5,8 @@ import type {
   TodoDayPayload,
   TodoRangePayload,
   TodoSearchPayload,
-  TodoStatus
+  TodoStatus,
+  UpdateTodoPatch
 } from './todo'
 import type {
   NoteChangesEvent,
@@ -43,6 +44,11 @@ export interface ImageViewerRequest {
   images: string[]
   index: number
   title: string
+}
+
+export interface TodoAttachmentUpload {
+  name: string
+  data: Uint8Array
 }
 
 export interface AppApi {
@@ -98,7 +104,9 @@ export interface AppApi {
   getDay(day: string): Promise<TodoDayPayload>
   getMonth(year: number, month: number): Promise<TodoRangePayload>
   searchTodos(query: string): Promise<TodoSearchPayload>
-  createTodo(input: CreateTodoInput): Promise<Todo>
+  createTodo(input: CreateTodoInput, uploads?: TodoAttachmentUpload[]): Promise<Todo>
+  updateTodo(id: string, patch: UpdateTodoPatch, uploads?: TodoAttachmentUpload[]): Promise<Todo>
+  deleteTodo(id: string): Promise<boolean>
   setTodoStatus(id: string, status: TodoStatus): Promise<Todo>
   onShellMode(listener: (state: ShellState) => void): () => void
   onShellCollapseStart(listener: () => void): () => void

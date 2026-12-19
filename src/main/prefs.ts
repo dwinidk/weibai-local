@@ -24,18 +24,21 @@ export class PrefsStore {
   }
 
   async set(patch: PrefsPatch): Promise<AppPrefs> {
-    if (patch.theme !== undefined) {
-      if (!isThemeMode(patch.theme)) throw new Error('主题设置不合法')
-      this.prefs = { ...this.prefs, theme: patch.theme }
+    // 先整体校验再提交，避免一个非法字段让前面的合法字段已经改掉内存状态。
+    if (patch.theme !== undefined && !isThemeMode(patch.theme)) {
+      throw new Error('主题设置不合法')
     }
-    if (patch.view !== undefined) {
-      if (!isHomeView(patch.view)) throw new Error('视图设置不合法')
-      this.prefs = { ...this.prefs, view: patch.view }
+    if (patch.view !== undefined && !isHomeView(patch.view)) {
+      throw new Error('视图设置不合法')
     }
-    if (patch.skin !== undefined) {
-      if (!isSkin(patch.skin)) throw new Error('皮肤设置不合法')
-      this.prefs = { ...this.prefs, skin: patch.skin }
+    if (patch.skin !== undefined && !isSkin(patch.skin)) {
+      throw new Error('皮肤设置不合法')
     }
+    const next = { ...this.prefs }
+    if (patch.theme !== undefined) next.theme = patch.theme
+    if (patch.view !== undefined) next.view = patch.view
+    if (patch.skin !== undefined) next.skin = patch.skin
+    this.prefs = next
     const snapshot = this.get()
     this.writeChain = this.writeChain
       .then(() => atomicWriteJson(this.filePath, { version: 1, ...snapshot }))

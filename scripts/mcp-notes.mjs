@@ -97,6 +97,22 @@ try {
   const grepped = await call('grep_notes', { pattern: 'console\\.log\\(\\d+\\)', limit: 10 })
   check(grepped.json.hits.some((hit) => hit.note.id === noteId), 'grep_notes 正则命中')
 
+  // 3.1 高危回溯正则必须限时中止，且不能拖垮主进程
+  const stress = await call('create_note', {
+    title: '正则回溯压力',
+    content: `${'a'.repeat(32)}!`
+  })
+  const stressId = stress.json.note?.id
+  const regexStartedAt = Date.now()
+  const stressed = await call('grep_notes', { pattern: '(a+)+$', limit: 5 })
+  check(
+    stressed.isError && /复杂|超时/.test(stressed.text) && Date.now() - regexStartedAt < 1500,
+    `高危正则被限时终止（耗时 ${Date.now() - regexStartedAt}ms）`
+  )
+  const alive = await call('list_note_books', {})
+  check(!alive.isError, '正则超时后本地服务仍可响应')
+  if (stressId) await call('delete_note', { id: stressId })
+
   // 4. 更新笔记并核对磁盘文件
   const updatedContent = `${NOTES_MARK}\n补充一段：已同步。\n`
   const updated = await call('update_note', { id: noteId, content: updatedContent })

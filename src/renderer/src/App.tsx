@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import type {
   CSSProperties,
@@ -7,7 +7,7 @@ import type {
 } from 'react'
 import { calcProgress, groupDayTodos } from '../../shared/derive'
 import { mcpStatusText } from '../../shared/mcp-presentation'
-import type { Todo } from '../../shared/todo'
+import type { Todo, TodoStatus } from '../../shared/todo'
 import type { HomeView, ShellState, Skin } from '../../shared/types'
 import AppMenu from './AppMenu'
 import DayEmpty from './DayEmpty'
@@ -53,7 +53,6 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [collapsing, setCollapsing] = useState(false)
   const [settling, setSettling] = useState(false)
   const [entering, setEntering] = useState(false)
-  const [panelDrag, setPanelDrag] = useState(0)
   const [panelDragging, setPanelDragging] = useState(false)
   const [now, setNow] = useState(() => dayjs())
   const [selectedDay, setSelectedDay] = useState(() => dayjs().format('YYYY-MM-DD'))
@@ -67,6 +66,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [viewMonth, setViewMonth] = useState(() => dayjs().format('YYYY-MM'))
   const [searchOpen, setSearchOpen] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
   const { theme, skin, toggleTheme, setSkin } = useTheme()
   const mcp = useMcpState()
   const tile = useTileDrag({
@@ -82,6 +82,10 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   })
   const panelGesture = useRef<number | null>(null)
   const panelDragStart = useRef<number | null>(null)
+  const panelDragOffset = useRef(0)
+  const panelDragFrame = useRef<number | null>(null)
+  const panelGestureEdge = useRef<'left' | 'right'>('right')
+  const dockRef = useRef<HTMLDivElement | null>(null)
   const brandGesture = useRef(false)
   const lastTodoView = useRef<'day' | 'month'>('day')
   const stripRef = useRef<HTMLButtonElement | null>(null)
@@ -97,9 +101,46 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const skipInitialExpandRef = useRef((initialShell ?? DEFAULT_SHELL).mode === 'expanded')
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  function clearPanelDragFrame(): void {
+    if (panelDragFrame.current !== null) {
+      window.cancelAnimationFrame(panelDragFrame.current)
+      panelDragFrame.current = null
+    }
+  }
+
+  function paintPanelDrag(offset: number): void {
+    const clamped = Math.min(PANEL_DRAG_LIMIT, Math.max(0, offset))
+    panelDragOffset.current = clamped
+    const dock = dockRef.current
+    if (!dock) return
+    if (clamped <= 0) {
+      dock.style.removeProperty('transform')
+      return
+    }
+    const signed = panelGestureEdge.current === 'right' ? clamped : -clamped
+    dock.style.transform = `translate3d(${signed}px, 0, 0)`
+  }
+
+  function resetPanelDragVisual(): void {
+    clearPanelDragFrame()
+    panelDragOffset.current = 0
+    dockRef.current?.style.removeProperty('transform')
+  }
+
+  function settlePanelDragVisual(): void {
+    clearPanelDragFrame()
+    panelDragOffset.current = 0
+    // 等 React 先撤掉 is-panel-dragging 恢复过渡，再清掉内联偏移，面板会平滑回弹而不是瞬移。
+    panelDragFrame.current = window.requestAnimationFrame(() => {
+      panelDragFrame.current = null
+      dockRef.current?.style.removeProperty('transform')
+    })
+  }
+
   useEffect(() => {
     return () => {
       if (flashTimer.current) clearTimeout(flashTimer.current)
+      if (panelDragFrame.current !== null) window.cancelAnimationFrame(panelDragFrame.current)
     }
   }, [])
 
@@ -143,7 +184,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
       wasExpandedRef.current = state.mode === 'expanded'
       setShell(state)
       setCollapsing(false)
-      setPanelDrag(0)
+      resetPanelDragVisual()
       setPanelDragging(false)
       if (!wasExpanded && state.mode === 'expanded') {
         // 展开布局完成一帧绘制后，通知主进程恢复窗口显示，避免跳变时闪旧画面。
@@ -211,10 +252,11 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const { todos, loaded, error, refresh } = useDayTodos(selectedDay, expanded)
   const { todos: todayTodos, refresh: refreshToday } = useDayTodos(todayDay, true)
   const monthTodos = useMonthTodos(viewMonth, expanded && view === 'month')
-  const progress = calcProgress(todos)
-  const todayProgress = calcProgress(todayTodos)
-  const monthProgress = calcProgress(monthTodos.todos)
-  const groups = groupDayTodos(todos, now.valueOf())
+  const nowMs = now.valueOf()
+  const progress = useMemo(() => calcProgress(todos), [todos])
+  const todayProgress = useMemo(() => calcProgress(todayTodos), [todayTodos])
+  const monthProgress = useMemo(() => calcProgress(monthTodos.todos), [monthTodos.todos])
+  const groups = useMemo(() => groupDayTodos(todos, nowMs), [todos, nowMs])
   const complete = progress.total > 0 && progress.done === progress.total
   const monthComplete = monthProgress.total > 0 && monthProgress.done === monthProgress.total
   const shownProgress = view === 'month' ? monthProgress : progress
@@ -231,6 +273,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
       setMenuOpen(false)
       setMcpView(null)
       setComposerOpen(false)
+      setEditingTodo(null)
     }
   }, [expanded])
 
@@ -355,49 +398,73 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     }
   }
 
-  function showFlash(message: FlashMessage): void {
+  const showFlash = useCallback((message: FlashMessage): void => {
     if (flashTimer.current) clearTimeout(flashTimer.current)
     setFlash(message)
     flashTimer.current = setTimeout(() => setFlash(null), 2000)
-  }
+  }, [])
 
-  function toggleTodoStatus(todo: Todo): void {
-    const next = todo.status === 'pending' ? 'done' : 'pending'
-    void window.api.setTodoStatus(todo.id, next).catch((err: unknown) => {
-      showFlash({
-        text: err instanceof Error ? err.message : '更新状态失败，请重试',
-        tone: 'error'
+  const changeTodoStatus = useCallback(
+    (todo: Todo, status: TodoStatus): void => {
+      void window.api.setTodoStatus(todo.id, status).catch((err: unknown) => {
+        showFlash({
+          text: err instanceof Error ? err.message : '更新状态失败，请重试',
+          tone: 'error'
+        })
       })
-    })
-  }
+    },
+    [showFlash]
+  )
+
+  const deleteTodo = useCallback(
+    (todo: Todo): void => {
+      void window.api.deleteTodo(todo.id).catch((err: unknown) => {
+        showFlash({
+          text: err instanceof Error ? err.message : '删除失败，请重试',
+          tone: 'error'
+        })
+      })
+    },
+    [showFlash]
+  )
 
   function openComposer(): void {
     setCalendarOpen(false)
     setMenuOpen(false)
+    setEditingTodo(null)
     setComposerOpen(true)
   }
 
+  const openEditComposer = useCallback((todo: Todo): void => {
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setEditingTodo(todo)
+    setComposerOpen(true)
+  }, [])
+
   function closeComposer(focusTrigger: boolean): void {
     setComposerOpen(false)
+    setEditingTodo(null)
     if (focusTrigger) {
       window.requestAnimationFrame(() => createButtonRef.current?.focus())
     }
   }
 
-  function handleTodoCreated(todo: Todo): void {
-    const createdDay = dayjs(
+  function handleTodoSaved(todo: Todo, mode: 'create' | 'edit'): void {
+    const anchorDay = dayjs(
       todo.kind === 'event' ? todo.startAt : todo.dueAt
     ).format('YYYY-MM-DD')
     setComposerOpen(false)
+    setEditingTodo(null)
     setSearchOpen(false)
     setCalendarOpen(false)
     setMenuOpen(false)
-    setSelectedDay(createdDay)
-    setViewMonth(createdDay.slice(0, 7))
+    setSelectedDay(anchorDay)
+    setViewMonth(anchorDay.slice(0, 7))
     lastTodoView.current = 'day'
     setView('day')
     persistView('day')
-    showFlash({ text: '已创建待办', tone: 'ready' })
+    showFlash({ text: mode === 'edit' ? '已保存待办' : '已创建待办', tone: 'ready' })
     window.requestAnimationFrame(() => createButtonRef.current?.focus())
   }
 
@@ -465,8 +532,12 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     const onBrand = Boolean(target.closest('.brand--toggle'))
     brandGesture.current = onBrand
     if (target.closest('button, .icon-btn')) return
+    clearPanelDragFrame()
     panelGesture.current = event.pointerId
+    panelGestureEdge.current = shell.edge
     panelDragStart.current = event.screenX
+    panelDragOffset.current = 0
+    dockRef.current?.style.removeProperty('transform')
     setPanelDragging(true)
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
@@ -478,10 +549,16 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   function onPanelHandlePointerMove(event: ReactPointerEvent<HTMLElement>): void {
     if (panelGesture.current !== event.pointerId || panelDragStart.current === null) return
     const delta =
-      shell.edge === 'right'
+      panelGestureEdge.current === 'right'
         ? event.screenX - panelDragStart.current
         : panelDragStart.current - event.screenX
-    setPanelDrag(Math.min(PANEL_DRAG_LIMIT, Math.max(0, delta)))
+    panelDragOffset.current = Math.min(PANEL_DRAG_LIMIT, Math.max(0, delta))
+    if (panelDragFrame.current !== null) return
+    // 指针频率可能高于刷新率：一帧只直接改一次 dock 的 transform，不触发整棵 App 重渲染。
+    panelDragFrame.current = window.requestAnimationFrame(() => {
+      panelDragFrame.current = null
+      if (panelGesture.current !== null) paintPanelDrag(panelDragOffset.current)
+    })
   }
 
   function onPanelHandlePointerUp(event: ReactPointerEvent<HTMLElement>): void {
@@ -492,11 +569,14 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     const wasBrand = brandGesture.current
     brandGesture.current = false
     setPanelDragging(false)
-    // 用坐标直接判定，避免 pointermove 的 state 更新尚未提交时误判为未拖动。
+    settlePanelDragVisual()
     const delta =
-      startX === null ? 0 : shell.edge === 'right' ? event.screenX - startX : startX - event.screenX
+      startX === null
+        ? 0
+        : panelGestureEdge.current === 'right'
+          ? event.screenX - startX
+          : startX - event.screenX
     const dismiss = delta >= PANEL_DISMISS_OFFSET
-    setPanelDrag(0)
     if (wasBrand && delta < BRAND_CLICK_SLOP) {
       toggleDomain()
       return
@@ -510,7 +590,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     panelDragStart.current = null
     brandGesture.current = false
     setPanelDragging(false)
-    setPanelDrag(0)
+    settlePanelDragVisual()
   }
 
   const tileActive = tile.phase !== 'idle' && tile.phase !== 'pressing'
@@ -536,18 +616,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
         onClick={() => window.api.collapseShell()}
       />
 
-      <div
-        className="dock"
-        style={
-          panelDrag || panelDragging
-            ? {
-                transform: `translate3d(${
-                  shell.edge === 'right' ? panelDrag : -panelDrag
-                }px, 0, 0)`
-              }
-            : undefined
-        }
-      >
+      <div className="dock" ref={dockRef}>
         <div className="panel-shadow" aria-hidden="true" />
         <button
           type="button"
@@ -789,10 +858,15 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             <DayList
               day={selectedDay}
               groups={groups}
-              now={now.valueOf()}
+              now={nowMs}
               today={isToday}
               complete={complete}
-              onToggleStatus={toggleTodoStatus}
+              escapeSuspended={
+                calendarOpen || composerOpen || menuOpen || mcpView !== null
+              }
+              onChangeStatus={changeTodoStatus}
+              onDelete={deleteTodo}
+              onEdit={openEditComposer}
             />
           ) : (
             <DayEmpty today={isToday} />
@@ -830,9 +904,11 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
         {composerOpen && (
           <TodoComposer
+            key={editingTodo?.id ?? 'new'}
             initialDate={selectedDay}
+            editingTodo={editingTodo}
             onCancel={() => closeComposer(true)}
-            onCreated={handleTodoCreated}
+            onSaved={handleTodoSaved}
           />
         )}
 

@@ -21,7 +21,7 @@ if (!key) {
 }
 
 const host = values.host ?? '127.0.0.1'
-const port = values.port ?? '3197'
+const port = values.port ?? '47825'
 const endpoint = new URL(values.url ?? `http://${host}:${port}/mcp`)
 endpoint.searchParams.set('key', key)
 

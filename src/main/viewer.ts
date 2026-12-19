@@ -87,12 +87,14 @@ function openImageViewer(shellWin: BrowserWindow, request: ImageViewerRequest, t
   win.removeMenu()
   win.setAlwaysOnTop(true, 'screen-saver')
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    // 仅把常规外链交给系统浏览器，拒绝 file:/javascript: 等危险协议。
+    if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devOrigin = devUrl ? safeOrigin(devUrl) : null
   win.webContents.on('will-navigate', (event, url) => {
-    const allowed = url.startsWith('file://') || (devUrl !== undefined && url.startsWith(devUrl))
+    const allowed = devOrigin !== null ? safeOrigin(url) === devOrigin : url.startsWith('file://')
     if (!allowed) {
       event.preventDefault()
     }
@@ -134,4 +136,12 @@ function sanitizeRequest(value: unknown): ImageViewerRequest | null {
   }
   const title = typeof record.title === 'string' ? record.title.slice(0, 120) : ''
   return { images: list, index, title }
+}
+
+function safeOrigin(value: string): string | null {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
 }

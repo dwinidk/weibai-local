@@ -194,9 +194,9 @@ export function registerNoteTools(server: McpServer, vault: NoteVault, hooks: To
       inputSchema: grepNotesInput,
       annotations: { readOnlyHint: true }
     },
-    (args) => {
+    async (args) => {
       try {
-        const hits = vault.grep(args.pattern, args.limit)
+        const hits = await vault.grep(args.pattern, args.limit)
         hooks.onActivity({ at: hooks.now(), action: 'list', title: `检索：${args.pattern}` })
         return ok({
           pattern: args.pattern,

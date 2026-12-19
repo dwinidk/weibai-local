@@ -24,7 +24,8 @@ import { registerTodoTools } from './tools'
 
 const HOST = '127.0.0.1'
 const ENDPOINT_PATH = '/mcp'
-const DEFAULT_PORT = 3197
+export const DEFAULT_MCP_PORT = 47825
+const LEGACY_MCP_PORT = 3197
 const PORT_ATTEMPTS = 20
 const ACTIVITY_LIMIT = 50
 const VISIBLE_ACTIVITIES = 5
@@ -46,6 +47,8 @@ export interface McpServiceOptions {
   emit: (event: McpServiceEvent) => void
   preferredPort?: number
   portAttempts?: number
+  /** 兼容旧版已复制配置的额外监听端口；默认仅在未指定 preferredPort 时启用。 */
+  legacyPort?: number | null
 }
 
 export class McpConfigError extends Error {
@@ -75,12 +78,20 @@ export class McpService {
   private readonly connectionPath: string
   private readonly startedAt = new Date().toISOString()
   private httpServer: http.Server | null = null
+  private legacyHttpServer: http.Server | null = null
+  private readonly legacyPort: number | null
   private persistChain: Promise<void> = Promise.resolve()
   private disposed = false
 
   private constructor(private readonly options: McpServiceOptions) {
     this.statePath = join(options.dataDir, 'mcp-state.json')
     this.connectionPath = join(options.dataDir, 'mcp-connection.json')
+    this.legacyPort =
+      options.legacyPort !== undefined
+        ? options.legacyPort
+        : options.preferredPort === undefined
+          ? LEGACY_MCP_PORT
+          : null
   }
 
   static async create(options: McpServiceOptions): Promise<McpService> {
@@ -102,12 +113,20 @@ export class McpService {
 
   async start(): Promise<McpState> {
     if (this.httpServer !== null || this.disposed) return this.state()
+    // 启动前清掉上一次进程可能遗留的连接描述，避免启动失败时仍留下过期端口。
+    await removeFile(this.connectionPath)
     try {
       await this.startHttp()
+      if (this.disposed) {
+        await this.stopHttp()
+        await removeFile(this.connectionPath)
+        return this.state()
+      }
       this.status = 'ready'
       this.error = null
       this.options.emit({ type: 'service-ready', port: this.port ?? 0 })
     } catch (err) {
+      await this.stopHttp().catch(() => undefined)
       this.status = 'error'
       this.port = null
       this.error = mapStartError(err)
@@ -164,18 +183,30 @@ export class McpService {
     await removeFile(this.connectionPath)
   }
 
-  private async startHttp(): Promise<void> {
-    const server = http.createServer((req, res) => {
-      void this.handleRequest(req, res)
+  private createHttpServer(): http.Server {
+    return http.createServer((req, res) => {
+      void this.handleRequest(req, res).catch((err: unknown) => {
+        console.error(`[mcp] 请求处理异常: ${errorLabel(err)}`)
+        if (!res.headersSent) {
+          writeRpcError(res, 500, 'internal error', -32603)
+        } else if (!res.writableEnded) {
+          res.end()
+        }
+      })
     })
+  }
+
+  private async startHttp(): Promise<void> {
+    const server = this.createHttpServer()
     this.httpServer = server
-    const preferred = this.options.preferredPort ?? DEFAULT_PORT
+    const preferred = this.options.preferredPort ?? DEFAULT_MCP_PORT
     const attempts = this.options.portAttempts ?? PORT_ATTEMPTS
     const port = await listenOnFreePort(server, preferred, attempts)
     this.port = port
     server.on('error', (err) => {
       console.error(`[mcp] HTTP 服务错误: ${errorLabel(err)}`)
     })
+    await this.startLegacyListener(port)
     await atomicWriteJson(this.connectionPath, {
       url: `http://${HOST}:${port}${ENDPOINT_PATH}`,
       host: HOST,
@@ -187,13 +218,39 @@ export class McpService {
     })
   }
 
+  private async startLegacyListener(primaryPort: number): Promise<void> {
+    const port = this.legacyPort
+    if (port === null || port === primaryPort) return
+    const server = this.createHttpServer()
+    try {
+      await listenOnFreePort(server, port, 0)
+      this.legacyHttpServer = server
+      server.on('error', (err) => {
+        console.error(`[mcp] 兼容端口服务错误: ${errorLabel(err)}`)
+      })
+    } catch {
+      // 旧端口被其他程序占用时忽略，不影响规范端口正常启动。
+    }
+  }
+
   private async stopHttp(): Promise<void> {
-    const server = this.httpServer
+    const servers = [this.httpServer, this.legacyHttpServer].filter(
+      (server): server is http.Server => server !== null
+    )
     this.httpServer = null
+    this.legacyHttpServer = null
     this.port = null
-    if (!server) return
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await Promise.all(
+      servers.map(async (server) => {
+        try {
+          server.closeAllConnections()
+        } catch {
+          // 端口尚未监听成功时没有连接可关闭。
+        }
+        if (!server.listening) return
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+    )
   }
 
   private async handleRequest(

@@ -205,7 +205,11 @@ function parseCreateInput(value: unknown): NoteCreateInput {
   return {
     title: typeof record.title === 'string' ? record.title : undefined,
     content: typeof record.content === 'string' ? record.content : undefined,
-    folder: typeof record.folder === 'string' ? record.folder : undefined
+    folder: typeof record.folder === 'string' ? record.folder : undefined,
+    copyAssetsFrom:
+      typeof record.copyAssetsFrom === 'string' && record.copyAssetsFrom.length > 0
+        ? record.copyAssetsFrom.slice(0, 80)
+        : undefined
   }
 }
 

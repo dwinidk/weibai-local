@@ -1,10 +1,14 @@
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { CreateTodoInput, Todo, TodoStatus, UpdateTodoPatch } from '../../shared/todo'
+import type { Attachment, CreateTodoInput, Todo, TodoStatus, UpdateTodoPatch } from '../../shared/todo'
 import type { McpActivity, McpActivityAction } from '../../shared/types'
 import { dayRange } from '../../shared/time'
-import { AttachmentError, importAttachments } from '../data/attachments'
+import {
+  AttachmentError,
+  importAttachments,
+  removeImportedAttachments
+} from '../data/attachments'
 import { TodoNotFoundError, TodoValidationError } from '../data/errors'
 import type { TodoStore } from '../data/store'
 import { formatLocalIso, parseDayArg, parseZonedIso } from './time-args'
@@ -170,9 +174,11 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
     },
 
     async createTodo(args) {
+      let imported: Attachment[] | undefined
+      let committed = false
       try {
         const now = hooks.now()
-        const attachments =
+        imported =
           args.attachments !== undefined && args.attachments.length > 0
             ? await importAttachments(store, args.attachments, now)
             : undefined
@@ -185,7 +191,7 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
                 description,
                 startAt: parseZonedIso(args.startAt ?? '', 'startAt'),
                 endAt: parseZonedIso(args.endAt ?? '', 'endAt'),
-                attachments,
+                attachments: imported,
                 source: 'mcp'
               }
             : {
@@ -193,18 +199,22 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
                 title: args.title,
                 description,
                 dueAt: parseZonedIso(args.dueAt ?? '', 'dueAt'),
-                attachments,
+                attachments: imported,
                 source: 'mcp'
               }
         const todo = await store.create(input)
+        committed = true
         hooks.onActivity({ at: now, action: 'create', title: todo.title })
         return ok({ todo: toPublicTodo(todo) })
       } catch (err) {
+        if (!committed && imported) await removeImportedAttachments(store, imported)
         return fail(describeError(err))
       }
     },
 
     async updateTodo(args) {
+      let imported: Attachment[] | undefined
+      let committed = false
       try {
         const now = hooks.now()
         const patch: UpdateTodoPatch = {}
@@ -215,12 +225,15 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
         if (args.endAt !== undefined) patch.endAt = parseZonedIso(args.endAt, 'endAt')
         if (args.dueAt !== undefined) patch.dueAt = parseZonedIso(args.dueAt, 'dueAt')
         if (args.attachments !== undefined) {
-          patch.attachments = await importAttachments(store, args.attachments, now)
+          imported = await importAttachments(store, args.attachments, now)
+          patch.attachments = imported
         }
         const todo = await store.update(args.id, patch)
+        committed = true
         hooks.onActivity({ at: now, action: 'update', title: todo.title })
         return ok({ todo: toPublicTodo(todo) })
       } catch (err) {
+        if (!committed && imported) await removeImportedAttachments(store, imported)
         return fail(describeError(err))
       }
     },

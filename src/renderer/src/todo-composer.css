@@ -561,3 +561,115 @@
 .composer-btn:disabled {
   opacity: 0.42;
 }
+
+.composer__attachments {
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--paper) 62%, transparent);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.composer__attachments.is-dragging,
+.composer.is-dragging-files .composer__attachments {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.composer__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.composer__image {
+  position: relative;
+  width: 58px;
+  height: 46px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--paper-deep);
+}
+
+.composer__image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer__image button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(20 28 25 / 76%);
+  color: #fff;
+  cursor: pointer;
+}
+
+.composer__image button:hover {
+  background: var(--red);
+}
+
+.composer__image button .icon {
+  width: 10px;
+  height: 10px;
+}
+
+.composer__image-add {
+  width: 58px;
+  height: 46px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 9px;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.composer__image-add:hover {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green-dark);
+}
+
+.composer__image-add .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.composer__file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.composer__hint {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}

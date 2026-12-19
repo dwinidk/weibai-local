@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import {
   anchorTime,
@@ -6,15 +6,13 @@ import {
   getDisplayState,
   type DayGroups
 } from '../../shared/derive'
-import type { Attachment, Todo } from '../../shared/todo'
-import { ClockIcon } from './icons'
+import type { Attachment, Todo, TodoStatus } from '../../shared/todo'
+import { ClockIcon, MoreIcon } from './icons'
 
+// 展开时长与 styles.css 中 .row__detail-wrapper 的过渡时长保持一致。
 const DETAIL_OPEN_MS = 300
-const DETAIL_CLOSE_DELAY_MS = 30
-const DETAIL_CLOSE_MS = 220
-const DETAIL_REFLOW_MS = 180
-const CLOSING_STATE_MS = 320
 const SWITCH_STAGGER_MS = 60
+const SWITCH_SETTLE_MS = 320
 
 function timeText(todo: Todo): string {
   if (todo.kind === 'event') {
@@ -66,10 +64,17 @@ interface RowProps {
   tone?: 'overdue' | 'ongoing'
   archived?: boolean
   expanded: boolean
-  closing: boolean
+  menuOpen: boolean
+  confirmingDelete: boolean
   failed: ReadonlySet<string>
   onToggleExpanded(todo: Todo): void
-  onToggleStatus(todo: Todo): void
+  onOpenMenu(todo: Todo): void
+  onCloseMenu(): void
+  onRequestDelete(todo: Todo): void
+  onConfirmDelete(todo: Todo): void
+  onCancelDelete(): void
+  onChangeStatus(todo: Todo, status: TodoStatus): void
+  onEdit(todo: Todo): void
   onOpenImage(todo: Todo, index: number): void
   onAttachmentError(id: string): void
 }
@@ -80,10 +85,17 @@ function TodoRow({
   tone,
   archived = false,
   expanded,
-  closing,
+  menuOpen,
+  confirmingDelete,
   failed,
   onToggleExpanded,
-  onToggleStatus,
+  onOpenMenu,
+  onCloseMenu,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+  onChangeStatus,
+  onEdit,
   onOpenImage,
   onAttachmentError
 }: RowProps) {
@@ -107,169 +119,11 @@ function TodoRow({
         ? ' row__status-value--ongoing'
         : ''
 
-  const reduceMotion = useReducedMotion()
-  const outerRef = useRef<HTMLDivElement>(null)
-  const innerRef = useRef<HTMLDivElement>(null)
-  const heightAnimRef = useRef<Animation | null>(null)
-  const closeTimerRef = useRef<number | null>(null)
   const attachmentIdsRef = useRef<ReadonlySet<string>>(
     new Set(todo.attachments.map((attachment) => attachment.id))
   )
   const firstAttachmentsRef = useRef(true)
   const [freshAttachmentIds, setFreshAttachmentIds] = useState<ReadonlySet<string>>(() => new Set())
-
-  useEffect(() => {
-    const outer = outerRef.current
-    const inner = innerRef.current
-    if (!outer || !inner) return
-
-    const currentHeight = outer.getBoundingClientRect().height
-    heightAnimRef.current?.cancel()
-    heightAnimRef.current = null
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current)
-      closeTimerRef.current = null
-    }
-    outer.style.height = `${currentHeight}px`
-
-    if (!expanded) {
-      if (!closing) {
-        outer.style.height = '0px'
-        outer.style.visibility = 'hidden'
-        return
-      }
-      outer.style.visibility = 'visible'
-      if (reduceMotion) {
-        outer.style.height = '0px'
-        outer.style.visibility = 'hidden'
-        return
-      }
-      closeTimerRef.current = window.setTimeout(() => {
-        closeTimerRef.current = null
-        const from = outer.getBoundingClientRect().height
-        outer.style.height = `${from}px`
-        const animation = outer.animate(
-          [
-            { height: `${from}px` },
-            { height: '0px' }
-          ],
-          {
-            duration: DETAIL_CLOSE_MS,
-            easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
-            fill: 'forwards'
-          }
-        )
-        heightAnimRef.current = animation
-        animation.onfinish = () => {
-          if (heightAnimRef.current !== animation) return
-          heightAnimRef.current = null
-          outer.style.height = '0px'
-          outer.style.visibility = 'hidden'
-        }
-      }, DETAIL_CLOSE_DELAY_MS)
-      return
-    }
-
-    outer.style.visibility = 'visible'
-    const target = inner.scrollHeight
-    if (reduceMotion) {
-      outer.style.height = 'auto'
-      return
-    }
-    const from = outer.getBoundingClientRect().height
-    if (Math.abs(target - from) < 1) {
-      outer.style.height = 'auto'
-      return
-    }
-    const animation = outer.animate(
-      [
-        { height: `${from}px` },
-        { height: `${target}px` }
-      ],
-      {
-        duration: DETAIL_OPEN_MS,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-        fill: 'forwards'
-      }
-    )
-    heightAnimRef.current = animation
-    animation.onfinish = () => {
-      if (heightAnimRef.current !== animation) return
-      heightAnimRef.current = null
-      const next = inner.scrollHeight
-      const settled = outer.getBoundingClientRect().height
-      if (Math.abs(next - settled) < 1) {
-        outer.style.height = 'auto'
-        return
-      }
-      outer.style.height = `${settled}px`
-      const adjust = outer.animate(
-        [
-          { height: `${settled}px` },
-          { height: `${next}px` }
-        ],
-        {
-          duration: DETAIL_REFLOW_MS,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'forwards'
-        }
-      )
-      heightAnimRef.current = adjust
-      adjust.onfinish = () => {
-        if (heightAnimRef.current !== adjust) return
-        heightAnimRef.current = null
-        outer.style.height = 'auto'
-      }
-    }
-  }, [closing, expanded, reduceMotion])
-
-  useEffect(() => {
-    if (!expanded || closing) return
-    const outer = outerRef.current
-    const inner = innerRef.current
-    if (!outer || !inner) return
-    let frame = 0
-    const observer = new ResizeObserver(() => {
-      if (heightAnimRef.current) return
-      const target = inner.scrollHeight
-      const current = outer.getBoundingClientRect().height
-      if (Math.abs(target - current) < 1) return
-      if (reduceMotion) {
-        outer.style.height = 'auto'
-        return
-      }
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        if (heightAnimRef.current) return
-        const from = outer.getBoundingClientRect().height
-        const to = inner.scrollHeight
-        if (Math.abs(to - from) < 1) return
-        outer.style.height = `${from}px`
-        const animation = outer.animate(
-          [
-            { height: `${from}px` },
-            { height: `${to}px` }
-          ],
-          {
-            duration: DETAIL_REFLOW_MS,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-            fill: 'forwards'
-          }
-        )
-        heightAnimRef.current = animation
-        animation.onfinish = () => {
-          if (heightAnimRef.current !== animation) return
-          heightAnimRef.current = null
-          outer.style.height = 'auto'
-        }
-      })
-    })
-    observer.observe(inner)
-    return () => {
-      observer.disconnect()
-      cancelAnimationFrame(frame)
-    }
-  }, [closing, expanded, reduceMotion])
 
   useEffect(() => {
     const nextIds = new Set(todo.attachments.map((attachment) => attachment.id))
@@ -286,19 +140,10 @@ function TodoRow({
     return () => window.clearTimeout(timer)
   }, [todo.attachments])
 
-  useEffect(() => {
-    return () => {
-      heightAnimRef.current?.cancel()
-      heightAnimRef.current = null
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current)
-    }
-  }, [])
-
   return (
     <li
       className={classes.join(' ')}
       data-expanded={expanded}
-      data-closing={closing}
       data-row-id={todo.id}
     >
       <div className="row__main">
@@ -307,7 +152,7 @@ function TodoRow({
           className={checkClasses.join(' ')}
           aria-label={done ? `将“${todo.title}”重新设为待办` : `完成“${todo.title}”`}
           title={done ? '重新打开' : '标记完成'}
-          onClick={() => onToggleStatus(todo)}
+          onClick={() => onChangeStatus(todo, todo.status === 'pending' ? 'done' : 'pending')}
         />
         <button
           type="button"
@@ -333,11 +178,143 @@ function TodoRow({
             </span>
           )}
         </button>
+        <button
+          type="button"
+          className={`row__more${menuOpen ? ' is-open' : ''}`}
+          aria-label={`更多操作：${todo.title}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="更多操作"
+          onClick={() => onOpenMenu(todo)}
+        >
+          <MoreIcon />
+        </button>
       </div>
+
+      {todo.attachments.length > 0 && (
+        <div className="row__thumbs" aria-label={`附件 ${todo.attachments.length} 张`}>
+          {todo.attachments.slice(0, 3).map((attachment, index) =>
+            failed.has(attachment.id) ? (
+              <span
+                key={attachment.id}
+                className="row__thumb row__thumb--failed"
+                aria-label="附件无法加载"
+              >
+                !
+              </span>
+            ) : (
+              <button
+                key={attachment.id}
+                type="button"
+                className="row__thumb"
+                aria-label={`查看附件 ${index + 1}，共 ${todo.attachments.length} 张`}
+                onClick={() => onOpenImage(todo, index)}
+              >
+                <img
+                  src={attachmentUrl(attachment.file)}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => onAttachmentError(attachment.id)}
+                />
+              </button>
+            )
+          )}
+          {todo.attachments.length > 3 && (
+            <button
+              type="button"
+              className="row__thumb row__thumb--more"
+              aria-label={`查看其余 ${todo.attachments.length - 3} 张附件`}
+              onClick={() => onOpenImage(todo, 3)}
+            >
+              +{todo.attachments.length - 3}
+            </button>
+          )}
+        </div>
+      )}
+
+      {menuOpen && (
+        <div className="row__menu" role="menu" aria-label={`${todo.title}的操作`}>
+          {confirmingDelete ? (
+            <div className="row__confirm">
+              <span>删除这条待办？</span>
+              <div className="row__confirm-actions">
+                <button type="button" onClick={onCancelDelete}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="is-danger"
+                  onClick={() => onConfirmDelete(todo)}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {todo.status === 'pending' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseMenu()
+                    onChangeStatus(todo, 'cancelled')
+                  }}
+                >
+                  取消待办
+                </button>
+              )}
+              {todo.status === 'pending' && todo.kind === 'event' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseMenu()
+                    onChangeStatus(todo, 'done')
+                  }}
+                >
+                  提前结束
+                </button>
+              )}
+              {todo.status !== 'pending' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseMenu()
+                    onChangeStatus(todo, 'pending')
+                  }}
+                >
+                  重新打开
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onCloseMenu()
+                  onEdit(todo)
+                }}
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="is-danger"
+                onClick={() => onRequestDelete(todo)}
+              >
+                删除…
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       <div
         id={`todo-detail-${todo.id}`}
-        ref={outerRef}
         className="row__detail-wrapper"
         role="region"
         aria-label={`${todo.title}的详情`}
@@ -345,7 +322,7 @@ function TodoRow({
         inert={!expanded}
         data-open={expanded}
       >
-        <div className="row__detail-inner" ref={innerRef}>
+        <div className="row__detail-inner">
           <div className="row__detail">
             <span className="row__divider" aria-hidden="true" />
             {todo.description && (
@@ -446,19 +423,27 @@ interface DayListProps {
   now: number
   today: boolean
   complete: boolean
-  onToggleStatus(todo: Todo): void
+  /** 新建、菜单、接入页或日历浮层打开时，Esc 应优先关闭浮层而不是条目详情。 */
+  escapeSuspended?: boolean
+  onChangeStatus(todo: Todo, status: TodoStatus): void
+  onDelete(todo: Todo): void
+  onEdit(todo: Todo): void
 }
 
-export default function DayList({
+function DayList({
   day,
   groups,
   now,
   today,
   complete,
-  onToggleStatus
+  escapeSuspended = false,
+  onChangeStatus,
+  onDelete,
+  onEdit
 }: DayListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [closingId, setClosingId] = useState<string | null>(null)
+  const [menuId, setMenuId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
   const [heldDone, setHeldDone] = useState<ReadonlyMap<string, HeldDone>>(() => new Map())
   const listRef = useRef<HTMLDivElement>(null)
@@ -512,7 +497,12 @@ export default function DayList({
   const displayUpcoming = [
     ...groups.upcoming.filter((todo) => !heldIds.has(todo.id)),
     ...heldUpcoming
-  ].sort((a, b) => anchorTime(a) - anchorTime(b))
+  ].sort(
+    (a, b) =>
+      anchorTime(a) - anchorTime(b) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id)
+  )
   const upcomingInsert = today
     ? displayUpcoming.findIndex((todo) => anchorTime(todo) > now)
     : -1
@@ -620,24 +610,16 @@ export default function DayList({
     const id = todo.id
     clearTransitionTimers()
 
+    // 收起由 CSS 过渡完成；再次点击同一行时直接重新展开，过渡会从当前高度平滑折返。
     if (expandedId === id) {
       setExpandedId(null)
-      setClosingId(id)
-      schedule(() => setClosingId((current) => (current === id ? null : current)), CLOSING_STATE_MS)
       return
     }
 
-    if (closingId === id) setClosingId(null)
-
     if (expandedId) {
-      const previous = expandedId
+      // 切换行：先让上一行收起，下一行错开一帧节奏展开，同时固定列表视口位置。
       setExpandedId(null)
-      setClosingId(previous)
-      schedule(
-        () => setClosingId((current) => (current === previous ? null : current)),
-        CLOSING_STATE_MS
-      )
-      pinRow(id, CLOSING_STATE_MS)
+      pinRow(id, SWITCH_SETTLE_MS)
       openTimerRef.current = window.setTimeout(() => {
         openTimerRef.current = null
         setExpandedId(id)
@@ -650,8 +632,8 @@ export default function DayList({
     ensureDetailVisible(id, DETAIL_OPEN_MS + 20)
   }
 
-  function toggleStatus(todo: Todo): void {
-    if (todo.status === 'pending') {
+  function changeStatus(todo: Todo, status: TodoStatus): void {
+    if (todo.status === 'pending' && status === 'done') {
       const group: ActiveGroup = groups.overdue.some((item) => item.id === todo.id)
         ? 'overdue'
         : groups.ongoing.some((item) => item.id === todo.id)
@@ -671,12 +653,33 @@ export default function DayList({
     } else {
       releaseHeld(todo.id)
     }
-    onToggleStatus(todo)
+    onChangeStatus(todo, status)
+  }
+
+  function openRowMenu(todo: Todo): void {
+    setMenuId((current) => (current === todo.id ? null : todo.id))
+    setConfirmDeleteId(null)
+  }
+
+  function closeRowMenu(): void {
+    setMenuId(null)
+    setConfirmDeleteId(null)
+  }
+
+  function confirmDelete(todo: Todo): void {
+    closeRowMenu()
+    onDelete(todo)
+  }
+
+  function editRow(todo: Todo): void {
+    closeRowMenu()
+    onEdit(todo)
   }
 
   useEffect(() => {
     setExpandedId(null)
-    setClosingId(null)
+    setMenuId(null)
+    setConfirmDeleteId(null)
     clearTransitionTimers()
     setHeldDone(new Map())
     for (const timer of holdTimersRef.current.values()) clearTimeout(timer)
@@ -685,8 +688,11 @@ export default function DayList({
 
   useEffect(() => {
     if (expandedId && !allIds.has(expandedId)) setExpandedId(null)
-    if (closingId && !allIds.has(closingId)) setClosingId(null)
-  }, [allIds, closingId, expandedId])
+    if (menuId && !allIds.has(menuId)) {
+      setMenuId(null)
+      setConfirmDeleteId(null)
+    }
+  }, [allIds, expandedId, menuId])
 
   const openImage = useCallback((todo: Todo, index: number) => {
     window.api.openImageViewer({
@@ -706,16 +712,37 @@ export default function DayList({
   }, [])
 
   useEffect(() => {
+    if (!menuId && (escapeSuspended || !expandedId)) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || !expandedId) return
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (menuId) {
+        event.preventDefault()
+        event.stopPropagation()
+        setMenuId(null)
+        setConfirmDeleteId(null)
+        return
+      }
+      if (escapeSuspended || !expandedId) return
       event.preventDefault()
       event.stopPropagation()
-      const todo = allTodos.find((item) => item.id === expandedId)
-      if (todo) toggleExpanded(todo)
+      clearTransitionTimers()
+      setExpandedId(null)
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [allTodos, expandedId])
+  }, [clearTransitionTimers, escapeSuspended, expandedId, menuId])
+
+  useEffect(() => {
+    if (!menuId) return
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.row__menu, .row__more')) return
+      setMenuId(null)
+      setConfirmDeleteId(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [menuId])
 
   function renderRow(todo: Todo, options: { tone?: 'overdue' | 'ongoing'; archived?: boolean } = {}) {
     return (
@@ -726,10 +753,17 @@ export default function DayList({
         tone={options.tone}
         archived={options.archived}
         expanded={expandedId === todo.id}
-        closing={closingId === todo.id}
+        menuOpen={menuId === todo.id}
+        confirmingDelete={confirmDeleteId === todo.id}
         failed={failed}
         onToggleExpanded={toggleExpanded}
-        onToggleStatus={toggleStatus}
+        onOpenMenu={openRowMenu}
+        onCloseMenu={closeRowMenu}
+        onRequestDelete={(item) => setConfirmDeleteId(item.id)}
+        onConfirmDelete={confirmDelete}
+        onCancelDelete={() => setConfirmDeleteId(null)}
+        onChangeStatus={changeStatus}
+        onEdit={editRow}
         onOpenImage={openImage}
         onAttachmentError={markFailed}
       />
@@ -788,3 +822,5 @@ export default function DayList({
     </div>
   )
 }
+
+export default memo(DayList)

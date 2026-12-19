@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import dayjs from 'dayjs'
 import { anchorTime } from '../../shared/derive'
 import { dayKey } from '../../shared/time'
@@ -50,6 +50,7 @@ export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
       setError(null)
       return
     }
+    setResults([])
     setStatus('loading')
     const timer = setTimeout(() => {
       void run(keyword)
@@ -125,9 +126,11 @@ export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
               >
                 <span className="search-result__date">{dayjs(day).format('M月D日')}</span>
                 <span className="search-result__body">
-                  <span className="search-result__title">{todo.title}</span>
+                  <span className="search-result__title">{highlightMatch(todo.title, keyword)}</span>
                   {todo.description && (
-                    <span className="search-result__desc">{todo.description}</span>
+                    <span className="search-result__desc">
+                      {highlightMatch(todo.description, keyword)}
+                    </span>
                   )}
                 </span>
                 <span className="search-result__arrow">
@@ -140,4 +143,28 @@ export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
       </div>
     </div>
   )
+}
+
+function highlightMatch(text: string, keyword: string): ReactNode {
+  if (!keyword) return text
+  const lowerText = text.toLowerCase()
+  const lowerKeyword = keyword.toLowerCase()
+  if (!lowerKeyword) return text
+  const parts: ReactNode[] = []
+  let cursor = 0
+  let match = lowerText.indexOf(lowerKeyword, cursor)
+  let key = 0
+  while (match !== -1) {
+    if (match > cursor) parts.push(text.slice(cursor, match))
+    parts.push(
+      <mark key={key} className="search-result__mark">
+        {text.slice(match, match + keyword.length)}
+      </mark>
+    )
+    key += 1
+    cursor = match + keyword.length
+    match = lowerText.indexOf(lowerKeyword, cursor)
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor))
+  return parts
 }

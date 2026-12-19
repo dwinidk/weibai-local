@@ -89,6 +89,8 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
   const positionRef = useRef<Point>({ x: 0, y: 0 })
   const floatingRef = useRef<HTMLDivElement | null>(null)
   const bindingsRef = useRef<PointerBindings | null>(null)
+  const captureRef = useRef<{ target: HTMLElement; pointerId: number } | null>(null)
+  const frameRef = useRef<number | null>(null)
   const cancelRef = useRef<() => void>(() => {})
   const callbacksRef = useRef(options)
   callbacksRef.current = options
@@ -105,12 +107,61 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     setTargetSide(next)
   }
 
+  function cancelFrame(): void {
+    if (frameRef.current !== null) {
+      window.cancelAnimationFrame(frameRef.current)
+      frameRef.current = null
+    }
+  }
+
   function applyPosition(x: number, y: number): void {
     positionRef.current = { x, y }
     const node = floatingRef.current
     if (!node) return
-    node.style.setProperty('--tile-x', `${x}px`)
-    node.style.setProperty('--tile-y', `${y}px`)
+    // 直接写 transform，避免每帧修改两个自定义属性触发额外的样式计算与继承失效。
+    node.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`
+  }
+
+  function framePosition(gesture: TileGesture): void {
+    if (frameRef.current !== null) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null
+      if (gestureRef.current !== gesture) return
+      const current = phaseRef.current
+      if (current !== 'lifting' && current !== 'dragging') return
+      const origin = originRef.current
+      const space = spaceRef.current
+      if (!origin || !space) return
+      const display = displayWorkAreaAt(space.displays, gesture.lastScreenX, gesture.lastScreenY)
+      if (display) {
+        displayRef.current = display
+        setTarget(
+          tileSideForPointer(
+            display.width,
+            gesture.lastScreenX - display.x,
+            targetRef.current
+          )
+        )
+      }
+      const bounds = displayBoundsAt(space.displays, gesture.lastScreenX, gesture.lastScreenY)
+      if (bounds && !sameArea(bounds, origin) && !spacePendingRef.current) {
+        void moveSpace(gesture)
+      }
+      applyPosition(gesture.lastScreenX - origin.x, gesture.lastScreenY - origin.y)
+    })
+  }
+
+  function releasePointerCapture(): void {
+    const capture = captureRef.current
+    if (!capture) return
+    captureRef.current = null
+    try {
+      if (capture.target.hasPointerCapture(capture.pointerId)) {
+        capture.target.releasePointerCapture(capture.pointerId)
+      }
+    } catch {
+      // 指针已释放或窗口切换后忽略。
+    }
   }
 
   function detachPointerBindings(): void {
@@ -120,9 +171,11 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     window.removeEventListener('pointerup', bindings.up, true)
     window.removeEventListener('pointercancel', bindings.cancel, true)
     bindingsRef.current = null
+    releasePointerCapture()
   }
 
   function resetGesture(): void {
+    cancelFrame()
     detachPointerBindings()
     spaceTokenRef.current += 1
     spacePendingRef.current = false
@@ -197,9 +250,18 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     return () => window.removeEventListener('blur', onBlur)
   }, [phase])
 
-  useEffect(() => detachPointerBindings, [])
+  useEffect(() => {
+    return () => {
+      cancelFrame()
+      detachPointerBindings()
+    }
+  }, [])
 
   function snapGesture(gesture: TileGesture, cancel: boolean): void {
+    cancelFrame()
+    // 让仍在途中的跨屏迁移失效，否则它返回后会覆盖吸附坐标。
+    spaceTokenRef.current += 1
+    spacePendingRef.current = false
     const origin = originRef.current
     const space = spaceRef.current
     if (!origin || !space) {
@@ -236,12 +298,14 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
         screenY: gesture.lastScreenY
       })
       if (token !== spaceTokenRef.current || gestureRef.current !== gesture) return
+      const current = phaseRef.current
+      if (current !== 'lifting' && current !== 'dragging') return
       originRef.current = origin
       applyPosition(gesture.lastScreenX - origin.x, gesture.lastScreenY - origin.y)
     } catch (err) {
       console.error('[tile] 切换拖动屏幕失败', err)
     } finally {
-      spacePendingRef.current = false
+      if (token === spaceTokenRef.current) spacePendingRef.current = false
     }
   }
 
@@ -252,10 +316,11 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
       const space = await window.api.beginTileDrag()
       spaceRef.current = space
       originRef.current = space.origin
-      const x = gesture.originScreenX - space.origin.x
-      const y = gesture.originScreenY - space.origin.y
-      applyPosition(x, y)
-      const display = displayWorkAreaAt(space.displays, gesture.originScreenX, gesture.originScreenY)
+      // 主进程撑开窗口需要时间；期间指针可能已继续移动，直接按最新位置绘制，避免回跳一帧。
+      const anchorX = gesture.started ? gesture.lastScreenX : gesture.originScreenX
+      const anchorY = gesture.started ? gesture.lastScreenY : gesture.originScreenY
+      applyPosition(anchorX - space.origin.x, anchorY - space.origin.y)
+      const display = displayWorkAreaAt(space.displays, anchorX, anchorY)
       if (display) displayRef.current = display
       if (gesture.cancelled || gesture.released) {
         snapGesture(gesture, gesture.cancelled)
@@ -288,23 +353,8 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     if (!origin || !space) return
     const current = phaseRef.current
     if (current !== 'lifting' && current !== 'dragging') return
-
-    const display = displayWorkAreaAt(space.displays, gesture.lastScreenX, gesture.lastScreenY)
-    if (display) {
-      displayRef.current = display
-      setTarget(
-        tileSideForPointer(
-          display.width,
-          gesture.lastScreenX - display.x,
-          targetRef.current
-        )
-      )
-    }
-    const bounds = displayBoundsAt(space.displays, gesture.lastScreenX, gesture.lastScreenY)
-    if (bounds && !sameArea(bounds, origin) && !spacePendingRef.current) {
-      void moveSpace(gesture)
-    }
-    applyPosition(gesture.lastScreenX - origin.x, gesture.lastScreenY - origin.y)
+    // 高频指针事件只记录最新坐标，一帧最多做一次位置 / 换边 / 跨屏计算。
+    framePosition(gesture)
   }
 
   function handlePointerUp(gesture: TileGesture, clientX: number, clientY: number): void {
@@ -312,6 +362,7 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     gesture.lastScreenY = window.screenY + clientY
     gesture.released = true
     detachPointerBindings()
+    cancelFrame()
 
     if (!gesture.started) {
       gestureRef.current = null
@@ -323,6 +374,8 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
 
     const current = phaseRef.current
     if ((current === 'lifting' || current === 'dragging') && originRef.current) {
+      const origin = originRef.current
+      applyPosition(gesture.lastScreenX - origin.x, gesture.lastScreenY - origin.y)
       snapGesture(gesture, false)
     }
   }
@@ -359,7 +412,8 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     }
     gestureRef.current = gesture
     positionRef.current = { x: centerX, y: centerY }
-    updatePhase('pressing')
+    // pressing 只用于内部手势判定，界面不依赖它；直接写 ref，避免按下瞬间整棵 App 重渲染。
+    phaseRef.current = 'pressing'
 
     const bindings: PointerBindings = {
       move: (native) => {
@@ -379,6 +433,14 @@ export function useTileDrag(options: TileDragOptions): TileDragApi {
     window.addEventListener('pointermove', bindings.move, true)
     window.addEventListener('pointerup', bindings.up, true)
     window.addEventListener('pointercancel', bindings.cancel, true)
+    // 收起态窗口只有 36px 宽，主进程撑开工作区前指针就可能离开窗口；
+    // 显式捕获可保证拖动期间持续收到 move/up 事件，避免中途断拖。
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      captureRef.current = { target: event.currentTarget, pointerId: event.pointerId }
+    } catch {
+      // 合成事件或已释放的指针不支持捕获。
+    }
   }
 
   return {

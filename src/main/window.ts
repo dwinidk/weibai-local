@@ -30,6 +30,9 @@ export function createShellWindow(bounds: LayoutRect, initialTheme: Theme): Brow
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // 置顶磁贴需要持续流畅的拖动与吸附动画；关闭后台节流，避免窗口失焦或
+      // 被系统误判为被遮挡时 rAF 被降频。
+      backgroundThrottling: false,
       additionalArguments: [`--weibai-theme=${initialTheme}`]
     }
   })
@@ -39,12 +42,14 @@ export function createShellWindow(bounds: LayoutRect, initialTheme: Theme): Brow
   win.setSkipTaskbar(true)
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    // 仅把常规外链交给系统浏览器，拒绝 file:/javascript: 等危险协议。
+    if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devOrigin = devUrl ? safeOrigin(devUrl) : null
   win.webContents.on('will-navigate', (event, url) => {
-    const allowed = url.startsWith('file://') || (devUrl !== undefined && url.startsWith(devUrl))
+    const allowed = devOrigin !== null ? safeOrigin(url) === devOrigin : url.startsWith('file://')
     if (!allowed) {
       event.preventDefault()
     }
@@ -61,4 +66,12 @@ export function createShellWindow(bounds: LayoutRect, initialTheme: Theme): Brow
   }
 
   return win
+}
+
+function safeOrigin(value: string): string | null {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
 }

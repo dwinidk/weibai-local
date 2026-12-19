@@ -48,6 +48,14 @@ describe('PrefsStore', () => {
     await expect(store.set({ view: 'week' as never })).rejects.toThrow('视图设置不合法')
   })
 
+  it('混合补丁含非法字段时整体不生效', async () => {
+    const store = await PrefsStore.create(await tempDir())
+    await expect(
+      store.set({ theme: 'night', view: 'week' as never })
+    ).rejects.toThrow('视图设置不合法')
+    expect(store.get().theme).toBe('system')
+  })
+
   it('非法主题被拒绝', async () => {
     const store = await PrefsStore.create(await tempDir())
     await expect(store.set({ theme: 'dusk' as never })).rejects.toThrow('主题设置不合法')

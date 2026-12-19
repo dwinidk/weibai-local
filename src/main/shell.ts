@@ -99,6 +99,8 @@ export class ShellController {
       if (this.notesMode) return
       // 图片查看窗口自身置顶，外壳停止抢占层级即可。
       if (isImageViewerOpen()) return
+      // 拖动磁贴期间不要周期性重申置顶层级，避免 moveTop 打断拖动合成。
+      if (this.tileDragBackup) return
       this.win.moveTop()
       this.win.setAlwaysOnTop(true, 'screen-saver')
     }, TOPMOST_REFRESH_MS)
@@ -186,6 +188,10 @@ export class ShellController {
     this.notesMode = false
     this.notesBackup = null
     this.clearAnimTimers()
+  }
+
+  async flush(): Promise<void> {
+    await this.saveChain
   }
 
   private clearAnimTimers(): void {

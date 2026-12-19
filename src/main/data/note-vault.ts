@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
-import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import type {
   NoteBook,
   NoteChunk,
@@ -16,7 +17,7 @@ import type {
   NoteTrashItem,
   NoteUpdateInput
 } from '../../shared/notes'
-import { atomicWriteJson, atomicWriteText } from './atomic'
+import { atomicWriteFile, atomicWriteJson, atomicWriteText } from './atomic'
 
 const META_DIR = '.weibai'
 const DEFAULT_FOLDER = '未分类'
@@ -77,6 +78,7 @@ export class NoteVault {
   private error: string | null = null
   private watcher: FSWatcher | null = null
   private watchTimer: NodeJS.Timeout | null = null
+  private queue: Promise<unknown> = Promise.resolve()
   private readonly listeners = new Set<(revision: number) => void>()
 
   constructor(dataDir: string) {
@@ -90,13 +92,16 @@ export class NoteVault {
     if (configured) {
       try {
         await this.openRoot(configured)
+        this.error = null
         return
       } catch (err) {
-        this.error = `无法打开笔记库：${describeFsError(err)}`
+        // 回退成功后不应继续报告笔记库不可用，否则界面与日志会误判。
+        console.warn(`[notes] 无法打开已配置的笔记库，回退到默认目录: ${describeFsError(err)}`)
       }
     }
     try {
       await this.openRoot(fallback)
+      this.error = null
     } catch (err) {
       this.error = `无法创建笔记库：${describeFsError(err)}`
     }
@@ -123,10 +128,11 @@ export class NoteVault {
 
   async setRoot(nextRoot: string): Promise<void> {
     const target = resolve(nextRoot)
-    if (target === this.root) return
-    await this.openRoot(target)
-    this.error = null
-    await atomicWriteJson(this.configPath, { version: 1, root: target } satisfies VaultConfig)
+    await this.enqueue(async () => {
+      if (target !== this.root) await this.openRoot(target)
+      this.error = null
+      await atomicWriteJson(this.configPath, { version: 1, root: target } satisfies VaultConfig)
+    })
   }
 
   getListPayload(): NoteListPayload {
@@ -152,117 +158,197 @@ export class NoteVault {
   }
 
   async create(input: NoteCreateInput): Promise<NoteRecord> {
-    const title = sanitizeTitle(input.title)
-    const folder = sanitizeFolder(input.folder ?? DEFAULT_FOLDER)
-    const folderAbs = this.resolveFolder(folder)
-    await mkdir(folderAbs, { recursive: true })
-    const now = Date.now()
-    const id = this.nextId()
-    const file = `${dateKey(now)}-${id.slice(3, 11)}.md`
-    const absolute = join(folderAbs, file)
-    const content = normalizeContent(input.content ?? '')
-    const parsed: ParsedFile = { id, title, createdAt: now, updatedAt: now, content }
-    await atomicWriteText(absolute, renderNote(parsed))
-    const info = await stat(absolute)
-    parsed.updatedAt = info.mtimeMs
-    const relFile = toPosix(relative(this.root, absolute))
-    const meta = this.metaFor(parsed, relFile)
-    this.entries.set(id, { meta, content })
-    this.touchFolders(folder)
-    this.bumpRevision()
-    return { ...meta, content }
+    return this.enqueue(async () => {
+      const title = sanitizeTitle(input.title)
+      const folder = sanitizeFolder(input.folder ?? DEFAULT_FOLDER)
+      const source = input.copyAssetsFrom ? this.entries.get(input.copyAssetsFrom) : null
+      if (input.copyAssetsFrom && !source) throw new NoteVaultError('源笔记不存在')
+      const folderAbs = this.resolveFolder(folder)
+      await mkdir(folderAbs, { recursive: true })
+      const now = Date.now()
+      const id = this.nextId()
+      const file = `${dateKey(now)}-${id.slice(3, 11)}.md`
+      const absolute = join(folderAbs, file)
+      const targetBase = basename(file, extname(file))
+      let content = normalizeContent(input.content ?? '')
+      if (source) {
+        const sourceBase = basename(source.meta.file, extname(source.meta.file))
+        content = retargetAssetLinks(content, sourceBase, targetBase)
+      }
+      const targetAssets = join(folderAbs, `${targetBase}.assets`)
+      let assetsTouched = false
+      let meta: NoteMeta
+      try {
+        if (source) {
+          const sourceAssets = this.assetsDir(source)
+          const sourceInfo = await lstat(sourceAssets).catch(() => null)
+          if (sourceInfo?.isDirectory()) {
+            assetsTouched = true
+            await cp(sourceAssets, targetAssets, {
+              recursive: true,
+              force: false,
+              errorOnExist: true
+            })
+          }
+        }
+        const parsed: ParsedFile = { id, title, createdAt: now, updatedAt: now, content }
+        await atomicWriteText(absolute, renderNote(parsed))
+        const info = await stat(absolute)
+        parsed.updatedAt = Math.max(now, info.mtimeMs)
+        const relFile = toPosix(relative(this.root, absolute))
+        meta = this.metaFor(parsed, relFile)
+        this.entries.set(id, { meta, content })
+      } catch (err) {
+        await rm(absolute, { force: true }).catch(() => undefined)
+        if (assetsTouched) {
+          await rm(targetAssets, { recursive: true, force: true }).catch(() => undefined)
+        }
+        throw err
+      }
+      this.touchFolders(folder)
+      this.bumpRevision()
+      return { ...meta, content }
+    })
   }
 
   async update(input: NoteUpdateInput): Promise<NoteRecord> {
-    const entry = this.entries.get(input.id)
-    if (!entry) throw new NoteVaultError('笔记不存在')
-    if (input.baseUpdatedAt !== undefined && input.baseUpdatedAt !== entry.meta.updatedAt) {
-      throw new NoteConflictError()
-    }
-    const absolute = join(this.root, entry.meta.file)
-    await this.saveHistory(entry)
-    const now = Date.now()
-    const title = input.title === undefined ? entry.meta.title : sanitizeTitle(input.title)
-    const content = input.content === undefined ? entry.content : sanitizeContent(input.content)
-    const parsed: ParsedFile = {
-      id: entry.meta.id,
-      title,
-      createdAt: entry.meta.createdAt,
-      updatedAt: now,
-      content
-    }
-    await atomicWriteText(absolute, renderNote(parsed))
-    const info = await stat(absolute)
-    parsed.updatedAt = info.mtimeMs
-    const meta = this.metaFor(parsed, entry.meta.file)
-    entry.meta = meta
-    entry.content = content
-    this.bumpRevision()
-    return { ...meta, content }
+    return this.enqueue(async () => {
+      const entry = this.entries.get(input.id)
+      if (!entry) throw new NoteVaultError('笔记不存在')
+      if (input.baseUpdatedAt !== undefined && input.baseUpdatedAt !== entry.meta.updatedAt) {
+        throw new NoteConflictError()
+      }
+      const absolute = join(this.root, entry.meta.file)
+      await this.saveHistory(entry)
+      const now = Date.now()
+      const title = input.title === undefined ? entry.meta.title : sanitizeTitle(input.title)
+      const content = input.content === undefined ? entry.content : sanitizeContent(input.content)
+      const parsed: ParsedFile = {
+        id: entry.meta.id,
+        title,
+        createdAt: entry.meta.createdAt,
+        updatedAt: now,
+        content
+      }
+      await atomicWriteText(absolute, renderNote(parsed))
+      const info = await stat(absolute)
+      parsed.updatedAt = Math.max(now, info.mtimeMs)
+      const meta = this.metaFor(parsed, entry.meta.file)
+      entry.meta = meta
+      entry.content = content
+      this.bumpRevision()
+      return { ...meta, content }
+    })
   }
 
   async remove(id: string): Promise<boolean> {
-    const entry = this.entries.get(id)
-    if (!entry) return false
-    const absolute = join(this.root, entry.meta.file)
-    const trashDir = join(this.root, META_DIR, 'trash', `${Date.now()}-${id}`)
-    await mkdir(trashDir, { recursive: true })
-    const meta: TrashMeta = {
-      version: 1,
-      id,
-      title: entry.meta.title,
-      folder: entry.meta.folder,
-      fileName: basename(entry.meta.file),
-      deletedAt: Date.now()
-    }
-    await atomicWriteJson(join(trashDir, 'meta.json'), meta)
-    try {
-      await rename(absolute, join(trashDir, 'note.md'))
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    }
-    const assetsDir = this.assetsDir(entry)
-    try {
-      await rename(assetsDir, join(trashDir, `${basename(entry.meta.file, extname(entry.meta.file))}.assets`))
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    }
-    this.entries.delete(id)
-    this.bumpRevision()
-    return true
+    return this.enqueue(async () => {
+      const entry = this.entries.get(id)
+      if (!entry) return false
+      const absolute = join(this.root, entry.meta.file)
+      const trashDir = join(this.root, META_DIR, 'trash', `${Date.now()}-${id}`)
+      const trashNote = join(trashDir, 'note.md')
+      const assetsDir = this.assetsDir(entry)
+      const trashAssets = join(
+        trashDir,
+        `${basename(entry.meta.file, extname(entry.meta.file))}.assets`
+      )
+      await mkdir(trashDir, { recursive: true })
+      const meta: TrashMeta = {
+        version: 1,
+        id,
+        title: entry.meta.title,
+        folder: entry.meta.folder,
+        fileName: basename(entry.meta.file),
+        deletedAt: Date.now()
+      }
+      await atomicWriteJson(join(trashDir, 'meta.json'), meta)
+      let noteMoved = false
+      let assetsMoved = false
+      try {
+        try {
+          await rename(absolute, trashNote)
+          noteMoved = true
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+        }
+        const assetsInfo = await lstat(assetsDir).catch(() => null)
+        if (assetsInfo) {
+          await rename(assetsDir, trashAssets)
+          assetsMoved = true
+        }
+      } catch (err) {
+        // 任一步骤失败都尽量把已移动的内容放回原位，避免笔记从列表消失却打不开。
+        let rollbackOk = true
+        if (assetsMoved) {
+          await rename(trashAssets, assetsDir).catch(() => {
+            rollbackOk = false
+          })
+        }
+        if (noteMoved) {
+          await rename(trashNote, absolute).catch(() => {
+            rollbackOk = false
+          })
+        }
+        // 回滚不完整时保留回收站目录，绝不删掉唯一一份文件。
+        if (rollbackOk) await rm(trashDir, { recursive: true, force: true }).catch(() => undefined)
+        throw err
+      }
+      this.entries.delete(id)
+      this.bumpRevision()
+      return true
+    })
   }
 
   async move(id: string, folderInput: string): Promise<NoteRecord> {
-    const entry = this.entries.get(id)
-    if (!entry) throw new NoteVaultError('笔记不存在')
-    const folder = sanitizeFolder(folderInput)
-    if (folder === entry.meta.folder) return { ...entry.meta, content: entry.content }
-    const targetDir = this.resolveFolder(folder)
-    await mkdir(targetDir, { recursive: true })
-    const fileName = basename(entry.meta.file)
-    const target = join(targetDir, fileName)
-    await rename(join(this.root, entry.meta.file), target)
-    const oldAssets = this.assetsDir(entry)
-    const newAssets = join(targetDir, `${basename(fileName, extname(fileName))}.assets`)
-    try {
-      await rename(oldAssets, newAssets)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    }
-    const relFile = toPosix(relative(this.root, target))
-    entry.meta = { ...entry.meta, folder, file: relFile }
-    this.touchFolders(folder)
-    this.bumpRevision()
-    return { ...entry.meta, content: entry.content }
+    return this.enqueue(async () => {
+      const entry = this.entries.get(id)
+      if (!entry) throw new NoteVaultError('笔记不存在')
+      const folder = sanitizeFolder(folderInput)
+      if (folder === entry.meta.folder) return { ...entry.meta, content: entry.content }
+      const targetDir = this.resolveFolder(folder)
+      await mkdir(targetDir, { recursive: true })
+      const fileName = basename(entry.meta.file)
+      const source = join(this.root, entry.meta.file)
+      const target = join(targetDir, fileName)
+      if (await pathExists(target)) {
+        throw new NoteVaultError('目标文件夹已存在同名笔记')
+      }
+      const oldAssets = this.assetsDir(entry)
+      const newAssets = join(targetDir, `${basename(fileName, extname(fileName))}.assets`)
+      if (await pathExists(newAssets)) {
+        throw new NoteVaultError('目标文件夹已存在同名附件目录')
+      }
+      await rename(source, target)
+      let assetsMoved = false
+      try {
+        const assetsInfo = await lstat(oldAssets).catch(() => null)
+        if (assetsInfo) {
+          await rename(oldAssets, newAssets)
+          assetsMoved = true
+        }
+      } catch (err) {
+        if (assetsMoved) await rename(newAssets, oldAssets).catch(() => undefined)
+        await rename(target, source).catch(() => undefined)
+        throw err
+      }
+      const relFile = toPosix(relative(this.root, target))
+      entry.meta = { ...entry.meta, folder, file: relFile }
+      this.touchFolders(folder)
+      this.bumpRevision()
+      return { ...entry.meta, content: entry.content }
+    })
   }
 
   async createFolder(folderInput: string): Promise<NoteFolderNode[]> {
-    const folder = sanitizeFolder(folderInput)
-    if (!folder) throw new NoteVaultError('文件夹名称不能为空')
-    await mkdir(this.resolveFolder(folder), { recursive: true })
-    this.touchFolders(folder)
-    this.bumpRevision()
-    return this.folderTree()
+    return this.enqueue(async () => {
+      const folder = sanitizeFolder(folderInput)
+      if (!folder) throw new NoteVaultError('文件夹名称不能为空')
+      await mkdir(this.resolveFolder(folder), { recursive: true })
+      this.touchFolders(folder)
+      this.bumpRevision()
+      return this.folderTree()
+    })
   }
 
   search(query: string, limit = 30): NoteSearchHit[] {
@@ -274,13 +360,16 @@ export class NoteVault {
     if (tokens.length === 0) return []
     const hits: NoteSearchHit[] = []
     for (const entry of this.entries.values()) {
-      const haystack = `${entry.meta.title}\n${entry.meta.folder}\n${entry.content}`.toLowerCase()
+      const title = entry.meta.title.toLowerCase()
+      const folder = entry.meta.folder.toLowerCase()
+      const content = entry.content.toLowerCase()
+      const haystack = `${title}\n${folder}\n${content}`
       if (!tokens.every((token) => haystack.includes(token))) continue
       let score = 0
       for (const token of tokens) {
-        if (entry.meta.title.toLowerCase().includes(token)) score += 8
-        if (entry.meta.folder.toLowerCase().includes(token)) score += 3
-        if (entry.content.toLowerCase().includes(token)) score += 1
+        if (title.includes(token)) score += 8
+        if (folder.includes(token)) score += 3
+        if (content.includes(token)) score += 1
       }
       hits.push({
         note: entry.meta,
@@ -293,15 +382,32 @@ export class NoteVault {
       .slice(0, limit)
   }
 
-  grep(pattern: string, limit = 30): NoteSearchHit[] {
+  async grep(pattern: string, limit = 30): Promise<NoteSearchHit[]> {
+    if (pattern.length > 500) throw new NoteVaultError('表达式过长')
     let regex: RegExp
     try {
       regex = new RegExp(pattern, 'i')
     } catch {
       throw new NoteVaultError('表达式不是合法的正则表达式')
     }
+    const entries = [...this.entries.values()]
+    if (mayBacktrack(pattern)) {
+      const matches = await runGrepWorker(
+        pattern,
+        entries.map((entry) => entry.content),
+        limit
+      )
+      return matches.map(({ index, match }) => {
+        const entry = entries[index]!
+        return {
+          note: entry.meta,
+          snippet: match ? snippetAround(entry.content, match) : entry.meta.excerpt,
+          score: 0
+        }
+      })
+    }
     const hits: NoteSearchHit[] = []
-    for (const entry of this.entries.values()) {
+    for (const entry of entries) {
       if (!regex.test(entry.content)) continue
       const match = regex.exec(entry.content)
       hits.push({
@@ -367,82 +473,115 @@ export class NoteVault {
   }
 
   async restoreTrash(id: string): Promise<boolean> {
-    const items = await this.readTrash()
-    const item = items.find((entry) => entry.id === id)
-    if (!item) return false
-    const trashDir = join(this.root, META_DIR, 'trash', item.file)
-    const targetFolder = this.resolveFolder(item.folder || DEFAULT_FOLDER)
-    await mkdir(targetFolder, { recursive: true })
-    let originalName = ''
-    try {
-      const meta = JSON.parse(await readFile(join(trashDir, 'meta.json'), 'utf8')) as TrashMeta
-      if (typeof meta.fileName === 'string' && /^[^\\/]+\.md$/i.test(meta.fileName)) {
-        originalName = basename(meta.fileName)
+    return this.enqueue(async () => {
+      const items = await this.readTrash()
+      const item = items.find((entry) => entry.id === id)
+      if (!item) return false
+      const trashDir = join(this.root, META_DIR, 'trash', item.file)
+      let restoredFolder = DEFAULT_FOLDER
+      if (typeof item.folder === 'string') {
+        try {
+          restoredFolder = sanitizeFolder(item.folder)
+        } catch {
+          restoredFolder = DEFAULT_FOLDER
+        }
       }
-    } catch {
-      // 旧版回收站没有原始文件名，退回按日期命名。
-    }
-    let targetFile = originalName || `${dateKey(Date.now())}-${id.slice(3, 11)}.md`
-    const occupied = await lstat(join(targetFolder, targetFile)).then(
-      () => true,
-      () => false
-    )
-    if (occupied) {
-      targetFile = `${basename(targetFile, extname(targetFile))}-${id.slice(3, 11)}.md`
-    }
-    const targetPath = join(targetFolder, targetFile)
-    await rename(join(trashDir, 'note.md'), targetPath)
-    const assets = await readdir(trashDir).catch(() => [] as string[])
-    const assetDir = assets.find((name) => name.endsWith('.assets'))
-    const oldBase = assetDir ? assetDir.slice(0, -'.assets'.length) : ''
-    const newBase = basename(targetFile, extname(targetFile))
-    if (assetDir) {
-      await rename(
-        join(trashDir, assetDir),
-        join(targetFolder, `${newBase}.assets`)
-      ).catch(() => undefined)
-    }
-    if (oldBase && oldBase !== newBase) {
-      const markdown = await readFile(targetPath, 'utf8')
-      const next = markdown.split(`./${oldBase}.assets/`).join(`./${newBase}.assets/`)
-      if (next !== markdown) await atomicWriteText(targetPath, next)
-    }
-    await rm(trashDir, { recursive: true, force: true })
-    await this.scan()
-    return true
+      const targetFolder = this.resolveFolder(restoredFolder)
+      await mkdir(targetFolder, { recursive: true })
+      let originalName = ''
+      try {
+        const meta = JSON.parse(await readFile(join(trashDir, 'meta.json'), 'utf8')) as TrashMeta
+        if (typeof meta.fileName === 'string' && /^[^\\/]+\.md$/i.test(meta.fileName)) {
+          originalName = basename(meta.fileName)
+        }
+      } catch {
+        // 旧版回收站没有原始文件名，退回按日期命名。
+      }
+      const fallbackName = `${dateKey(Date.now())}-${id.slice(3, 11) || 'note'}.md`
+      const preferredName = originalName || fallbackName
+      const extension = extname(preferredName) || '.md'
+      const stem = basename(preferredName, extension)
+      const idSuffix = id.replace(/^nt_/, '').slice(0, 8) || 'copy'
+      let targetFile = preferredName
+      let attempt = 0
+      // 笔记文件和同名 .assets 目录都要避开，否则改名恢复时可能覆盖已有图片目录。
+      while (
+        (await pathExists(join(targetFolder, targetFile))) ||
+        (await pathExists(join(targetFolder, `${basename(targetFile, extname(targetFile))}.assets`)))
+      ) {
+        attempt += 1
+        const suffix = attempt === 1 ? idSuffix : `${idSuffix}-${attempt}`
+        targetFile = `${stem}-${suffix}${extension}`
+      }
+      const targetPath = join(targetFolder, targetFile)
+      const newBase = basename(targetFile, extname(targetFile))
+      const trashNames = await readdir(trashDir)
+      const assetDir = trashNames.find((name) => name.endsWith('.assets')) ?? null
+      const oldBase = assetDir ? assetDir.slice(0, -'.assets'.length) : ''
+      const sourceNotePath = join(trashDir, 'note.md')
+      const markdown = await readFile(sourceNotePath, 'utf8')
+      const rewritten =
+        oldBase && oldBase !== newBase
+          ? markdown.split(`./${oldBase}.assets/`).join(`./${newBase}.assets/`)
+          : markdown
+      const targetAssets = join(targetFolder, `${newBase}.assets`)
+      await rename(sourceNotePath, targetPath)
+      let movedAssets = false
+      try {
+        if (assetDir) {
+          await rename(join(trashDir, assetDir), targetAssets)
+          movedAssets = true
+        }
+        if (rewritten !== markdown) await atomicWriteText(targetPath, rewritten)
+      } catch (err) {
+        // 图片目录迁移失败时把笔记退回回收站；绝不能删掉回收站里的原图。
+        if (movedAssets && assetDir) {
+          await rename(targetAssets, join(trashDir, assetDir)).catch(() => undefined)
+        }
+        await rename(targetPath, sourceNotePath).catch(() => undefined)
+        throw err
+      }
+      await rm(trashDir, { recursive: true, force: true })
+      await this.scan()
+      return true
+    })
   }
 
   async purgeTrash(id: string): Promise<boolean> {
-    const items = await this.readTrash()
-    const item = items.find((entry) => entry.id === id)
-    if (!item) return false
-    await rm(join(this.root, META_DIR, 'trash', item.file), { recursive: true, force: true })
-    return true
+    return this.enqueue(async () => {
+      const items = await this.readTrash()
+      const item = items.find((entry) => entry.id === id)
+      if (!item) return false
+      await rm(join(this.root, META_DIR, 'trash', item.file), { recursive: true, force: true })
+      return true
+    })
   }
 
   async saveImage(id: string, data: Buffer, extInput: string): Promise<NoteImageResult> {
-    const entry = this.entries.get(id)
-    if (!entry) throw new NoteVaultError('笔记不存在')
-    const ext = normalizeImageExt(extInput)
-    if (!ext) throw new NoteVaultError('只支持 PNG、JPG 图片')
-    if (data.length === 0) throw new NoteVaultError('图片为空')
-    if (data.length > MAX_IMAGE_BYTES) throw new NoteVaultError('单张图片不能超过 20MB')
-    const assetsDir = this.assetsDir(entry)
-    await mkdir(assetsDir, { recursive: true })
-    const hash = createHash('sha1').update(data).digest('hex').slice(0, 16)
-    const file = `${hash}${ext}`
-    const target = join(assetsDir, file)
-    try {
-      await lstat(target)
-    } catch {
-      await writeFile(target, data)
-    }
-    const noteBase = basename(entry.meta.file, extname(entry.meta.file))
-    return {
-      file,
-      url: noteAssetUrl(id, file),
-      markdown: `![图片](./${noteBase}.assets/${file})`
-    }
+    return this.enqueue(async () => {
+      const entry = this.entries.get(id)
+      if (!entry) throw new NoteVaultError('笔记不存在')
+      const ext = normalizeImageExt(extInput)
+      if (!ext) throw new NoteVaultError('只支持 PNG、JPG 图片')
+      if (data.length === 0) throw new NoteVaultError('图片为空')
+      if (data.length > MAX_IMAGE_BYTES) throw new NoteVaultError('单张图片不能超过 20MB')
+      const assetsDir = this.assetsDir(entry)
+      await mkdir(assetsDir, { recursive: true })
+      const hash = createHash('sha1').update(data).digest('hex').slice(0, 16)
+      const file = `${hash}${ext}`
+      const target = join(assetsDir, file)
+      try {
+        await lstat(target)
+      } catch {
+        await atomicWriteFile(target, data)
+      }
+      const noteBase = basename(entry.meta.file, extname(entry.meta.file))
+      return {
+        file,
+        url: noteAssetUrl(id, file),
+        markdown: `![图片](./${noteBase}.assets/${file})`
+      }
+    })
   }
 
   async assetPath(noteId: string, fileInput: string): Promise<string> {
@@ -481,6 +620,7 @@ export class NoteVault {
     }
     this.watcher?.close()
     this.watcher = null
+    await this.queue.catch(() => undefined)
     this.listeners.clear()
   }
 
@@ -519,7 +659,7 @@ export class NoteVault {
         if (this.watchTimer) clearTimeout(this.watchTimer)
         this.watchTimer = setTimeout(() => {
           this.watchTimer = null
-          void this.scan().catch((err: unknown) => {
+          void this.enqueue(() => this.scan()).catch((err: unknown) => {
             console.warn('[notes] 重新扫描笔记失败', err)
           })
         }, 350)
@@ -573,14 +713,13 @@ export class NoteVault {
           continue
         }
         const parsed = await this.readNoteFile(absolute, toPosix(rel))
-        let id = parsed.meta.id
-        if (entries.has(id)) {
-          id = `note_${createHash('sha1').update(toPosix(rel)).digest('hex').slice(0, 10)}`
+        let meta = parsed.meta
+        if (entries.has(meta.id)) {
+          const id = `note_${createHash('sha1').update(toPosix(rel)).digest('hex').slice(0, 10)}`
+          const image = firstImage(parsed.content)
+          meta = { ...meta, id, thumbnailUrl: image ? noteAssetUrl(id, image, 128) : null }
         }
-        entries.set(id, {
-          meta: { ...parsed.meta, id },
-          content: parsed.content
-        })
+        entries.set(meta.id, { meta, content: parsed.content })
       } catch (err) {
         console.warn(`[notes] 读取笔记失败: ${rel}`, err)
       }
@@ -686,6 +825,15 @@ export class NoteVault {
     throw new NoteVaultError('无法生成笔记编号')
   }
 
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task)
+    this.queue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
   private async saveHistory(entry: NoteEntry): Promise<void> {
     try {
       const dir = join(this.root, META_DIR, 'history', entry.meta.id)
@@ -714,6 +862,8 @@ export class NoteVault {
   }
 }
 
+const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
+
 function parseNote(
   raw: string,
   relFile: string,
@@ -722,16 +872,33 @@ function parseNote(
 ): ParsedFile {
   let body = raw
   const meta: Record<string, string> = {}
-  if (raw.startsWith('---')) {
-    const end = raw.indexOf('\n---', 3)
-    if (end !== -1) {
-      const block = raw.slice(3, end)
-      for (const line of block.split(/\r?\n/)) {
-        const index = line.indexOf(':')
-        if (index === -1) continue
-        meta[line.slice(0, index).trim()] = line.slice(index + 1).trim()
+  const block = FRONTMATTER.exec(raw)
+  if (block) {
+    const pairs: Record<string, string> = {}
+    let valid = true
+    for (const line of (block[1] ?? '').split(/\r?\n/)) {
+      if (!line.trim()) continue
+      // 缩进行属于上一个键的列表/多行值，不参与 key: value 判定。
+      if (/^\s/.test(line)) continue
+      const index = line.indexOf(':')
+      if (index <= 0) {
+        valid = false
+        break
       }
-      body = raw.slice(end + 4).replace(/^\r?\n/, '')
+      const key = line.slice(0, index).trim()
+      if (!/^[A-Za-z_][\w-]*$/.test(key)) {
+        valid = false
+        break
+      }
+      pairs[key] = line.slice(index + 1).trim()
+    }
+    const recognized = ['id', 'title', 'created', 'updated', 'tags', 'aliases', 'date'].some(
+      (key) => key in pairs
+    )
+    // 只有真正带已知 frontmatter 字段的块才剥离，避免正文里的 --- 分隔线吞掉内容。
+    if (valid && recognized) {
+      Object.assign(meta, pairs)
+      body = raw.slice(block[0].length)
     }
   }
   const fallbackId = `note_${createHash('sha1').update(relFile).digest('hex').slice(0, 10)}`
@@ -844,12 +1011,18 @@ function firstImage(content: string): string | null {
   const regex = /!\[[^\]]*\]\(([^)]+)\)/g
   let match: RegExpExecArray | null
   while ((match = regex.exec(content))) {
-    const src = match[1]?.trim()
+    const src = match[1]?.trim().replace(/[?#].*$/, '')
     if (!src || /^(https?:|data:|file:)/i.test(src)) continue
     const marker = '.assets/'
     const index = src.lastIndexOf(marker)
     if (index === -1) continue
-    const file = decodeURIComponent(src.slice(index + marker.length)).replace(/^\/+/, '')
+    let file: string
+    try {
+      file = decodeURIComponent(src.slice(index + marker.length)).replace(/^\/+/, '')
+    } catch {
+      // 正文里的图片链接可能被手工输入了非法百分号编码，不能让整篇笔记因此无法读取。
+      continue
+    }
     if (!file || file.includes('..')) continue
     return file
   }
@@ -869,26 +1042,33 @@ function splitChunks(content: string): NoteChunk[] {
   const chunks: NoteChunk[] = []
   let heading = ''
   let buffer: string[] = []
+  let chars = 0
   const flush = (): void => {
     const text = buffer.join('\n').trim()
     if (text) chunks.push({ index: chunks.length, heading, text })
     buffer = []
+    chars = 0
+  }
+  const push = (line: string): void => {
+    if (buffer.length > 0) chars += 1
+    chars += line.length
+    buffer.push(line)
   }
   for (const line of lines) {
     const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*$/)
     if (headingMatch) {
       flush()
       heading = headingMatch[2]?.replace(/[*_`]/g, '').trim() ?? ''
-      buffer.push(line)
+      push(line)
       continue
     }
     if (!line.trim()) {
-      buffer.push(line)
-      if (buffer.join('\n').trim().length > 700) flush()
+      push(line)
+      if (chars > 700) flush()
       continue
     }
-    buffer.push(line)
-    if (buffer.join('\n').length > 1200) flush()
+    push(line)
+    if (chars > 1200) flush()
   }
   flush()
   if (chunks.length === 0) chunks.push({ index: 0, heading: '', text: '' })
@@ -909,6 +1089,133 @@ function normalizeImageExt(value: string): string | null {
   if (ext === '.png' || ext === 'png') return '.png'
   if (ext === '.jpg' || ext === '.jpeg' || ext === 'jpg' || ext === 'jpeg') return '.jpg'
   return null
+}
+
+function retargetAssetLinks(content: string, fromBase: string, toBase: string): string {
+  if (!fromBase || fromBase === toBase) return content
+  return content.split(`./${fromBase}.assets/`).join(`./${toBase}.assets/`)
+}
+
+async function pathExists(file: string): Promise<boolean> {
+  return lstat(file).then(
+    () => true,
+    () => false
+  )
+}
+
+const GREP_TIMEOUT_MS = 350
+const GREP_WORKER_SOURCE = `
+import { parentPort, workerData } from 'node:worker_threads'
+try {
+  const regex = new RegExp(workerData.pattern, 'i')
+  const hits = []
+  for (let i = 0; i < workerData.texts.length; i += 1) {
+    const text = workerData.texts[i]
+    if (!regex.test(text)) continue
+    const match = regex.exec(text)
+    hits.push({ index: i, match: match ? match[0] : '' })
+    if (hits.length >= workerData.limit) break
+  }
+  parentPort.postMessage({ ok: true, hits })
+} catch (err) {
+  parentPort.postMessage({ ok: false, message: String((err && err.message) || err) })
+}
+`
+
+interface GrepWorkerMatch {
+  index: number
+  match: string
+}
+
+/** 可疑回溯模式放到独立线程并限时执行，避免阻塞主进程与界面。 */
+function mayBacktrack(pattern: string): boolean {
+  if (/\\[1-9]/.test(pattern)) return true
+  if (/\)\s*(?:[+*]|\{\d+,?\d*\})/.test(pattern)) return true
+  let inClass = false
+  let quantifiers = 0
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]
+    if (ch === '\\') {
+      i += 1
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      continue
+    }
+    if (ch === ']') {
+      inClass = false
+      continue
+    }
+    if (inClass) continue
+    if (ch === '+' || ch === '*' || ch === '?') {
+      quantifiers += 1
+    } else if (ch === '{') {
+      const close = pattern.indexOf('}', i + 1)
+      if (close !== -1) {
+        const body = pattern.slice(i + 1, close)
+        const max = /^(\d+)(?:,\d*)?$/.exec(body)
+        if (max && Number(max[1]) > 200) return true
+        quantifiers += 1
+        i = close
+      }
+    }
+    if (quantifiers > 8) return true
+  }
+  return false
+}
+
+function runGrepWorker(
+  pattern: string,
+  texts: string[],
+  limit: number
+): Promise<GrepWorkerMatch[]> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timer: NodeJS.Timeout | null = null
+    let worker: Worker
+    try {
+      worker = new Worker(GREP_WORKER_SOURCE, {
+        eval: true,
+        workerData: { pattern, texts, limit }
+      })
+    } catch {
+      reject(new NoteVaultError('表达式无法执行'))
+      return
+    }
+    const finish = (action: () => void): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      action()
+    }
+    timer = setTimeout(() => {
+      finish(() => reject(new NoteVaultError('表达式过于复杂，匹配超时')))
+      void worker.terminate().catch(() => undefined)
+    }, GREP_TIMEOUT_MS)
+    worker.once('message', (message: unknown) => {
+      const record =
+        typeof message === 'object' && message !== null
+          ? (message as { ok?: unknown; hits?: unknown })
+          : null
+      finish(() => {
+        if (record?.ok === true && Array.isArray(record.hits)) {
+          resolve(record.hits as GrepWorkerMatch[])
+        } else {
+          reject(new NoteVaultError('表达式无法执行'))
+        }
+      })
+      void worker.terminate().catch(() => undefined)
+    })
+    worker.once('error', () => {
+      finish(() => reject(new NoteVaultError('表达式无法执行')))
+    })
+    worker.once('exit', (code) => {
+      if (!settled && code !== 0) {
+        finish(() => reject(new NoteVaultError('表达式无法执行')))
+      }
+    })
+  })
 }
 
 function dateKey(value: number): string {

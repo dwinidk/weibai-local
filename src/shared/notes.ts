@@ -50,6 +50,8 @@ export interface NoteCreateInput {
   title?: string
   content?: string
   folder?: string
+  /** 另存为副本时复制源笔记的图片附件目录。 */
+  copyAssetsFrom?: string
 }
 
 export interface NoteUpdateInput {

@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { NoteFolderNode } from '../../shared/notes'
 import { NoteConflictError, NoteVault } from './note-vault'
@@ -89,6 +89,158 @@ describe('NoteVault', () => {
     expect(restored).not.toBeNull()
     expect(restored?.file).not.toBe(note.file)
     expect(restored?.content).toContain(`./${(restored!.file.split('/').pop() ?? '').replace(/\.md$/, '')}.assets/`)
+  })
+
+  it('正文包含非法图片编码时仍可保存并重新扫描', async () => {
+    const created = await vault.create({
+      title: '容错笔记',
+      content: '正文\n\n![坏图](./a.assets/%)'
+    })
+    expect(created.content).toContain('%')
+    const updated = await vault.update({
+      id: created.id,
+      content: '更新\n\n![坏图](./a.assets/%E0%A4%A)'
+    })
+    expect(updated.content).toContain('%E0%A4%A')
+
+    await vault.dispose()
+    vault = new NoteVault(dir)
+    await vault.init()
+    expect(vault.get(created.id)?.content).toContain('%E0%A4%A')
+  })
+
+  it('正文里的 --- 分隔线不会被误当成 frontmatter 吞掉', async () => {
+    await vault.dispose()
+    const notesRoot = join(dir, 'notes')
+    await mkdir(notesRoot, { recursive: true })
+    await writeFile(
+      join(notesRoot, 'thematic.md'),
+      '---\n\n# 标题\n\n第一段\n\n---\n\n结尾\n',
+      'utf8'
+    )
+    vault = new NoteVault(dir)
+    await vault.init()
+    const meta = vault.listMeta().find((item) => item.title === '标题')
+    expect(meta).toBeTruthy()
+    const content = vault.get(meta!.id)?.content ?? ''
+    expect(content).toContain('# 标题')
+    expect(content).toContain('第一段')
+    expect(content).toContain('结尾')
+  })
+
+  it('恢复时避开已有 .assets 目录，不丢图片也不覆盖已有目录', async () => {
+    const note = await vault.create({ title: '图片恢复', content: '正文', folder: '归档' })
+    const image = await vault.saveImage(note.id, Buffer.from('restore-png'), 'png')
+    await vault.update({ id: note.id, content: `正文\n\n${image.markdown}` })
+    await vault.remove(note.id)
+
+    const fileName = basename(note.file)
+    const base = fileName.replace(/\.md$/, '')
+    const collisionAssets = join(vault.vaultPath(), note.folder, `${base}.assets`)
+    await mkdir(collisionAssets, { recursive: true })
+    await writeFile(join(collisionAssets, 'keep.txt'), 'existing')
+
+    expect(await vault.restoreTrash(note.id)).toBe(true)
+    const restored = vault.get(note.id)
+    expect(restored).not.toBeNull()
+    expect(restored?.file).not.toBe(note.file)
+    const restoredBase = basename(restored!.file).replace(/\.md$/, '')
+    expect(restored?.content).toContain(`./${restoredBase}.assets/${image.file}`)
+    const restoredImage = join(
+      vault.vaultPath(),
+      restored!.file.replace(/\.md$/, '.assets'),
+      image.file
+    )
+    expect(await readFile(restoredImage, 'utf8')).toBe('restore-png')
+    expect(await readFile(join(collisionAssets, 'keep.txt'), 'utf8')).toBe('existing')
+  })
+
+  it('另存副本时复制图片目录并重写相对链接', async () => {
+    const source = await vault.create({ title: '原图', content: '正文', folder: '资料' })
+    const image = await vault.saveImage(source.id, Buffer.from('copy-png'), 'png')
+    const content = `正文\n\n${image.markdown}`
+    await vault.update({ id: source.id, content })
+
+    const copy = await vault.create({
+      title: '原图（副本）',
+      content,
+      folder: source.folder,
+      copyAssetsFrom: source.id
+    })
+    const sourceBase = basename(source.file).replace(/\.md$/, '')
+    const copyBase = basename(copy.file).replace(/\.md$/, '')
+    expect(copy.content).toContain(`./${copyBase}.assets/${image.file}`)
+    expect(copy.content).not.toContain(`./${sourceBase}.assets/`)
+
+    const copyAsset = join(
+      vault.vaultPath(),
+      copy.file.replace(/\.md$/, '.assets'),
+      image.file
+    )
+    const sourceAsset = join(
+      vault.vaultPath(),
+      source.file.replace(/\.md$/, '.assets'),
+      image.file
+    )
+    expect(await readFile(copyAsset, 'utf8')).toBe('copy-png')
+    expect(await readFile(sourceAsset, 'utf8')).toBe('copy-png')
+  })
+
+  it('移动到存在同名笔记的文件夹时拒绝且保持原文件与图片完整', async () => {
+    const source = await vault.create({ title: '源笔记', content: '正文', folder: 'A' })
+    const image = await vault.saveImage(source.id, Buffer.from('move-png'), 'png')
+    await vault.update({ id: source.id, content: `正文\n\n${image.markdown}` })
+    const targetFolder = join(vault.vaultPath(), 'B')
+    await mkdir(targetFolder, { recursive: true })
+    await writeFile(join(targetFolder, basename(source.file)), 'occupant', 'utf8')
+
+    await expect(vault.move(source.id, 'B')).rejects.toThrow(/同名笔记/)
+    expect(vault.get(source.id)?.folder).toBe('A')
+    expect(await readFile(join(vault.vaultPath(), source.file), 'utf8')).toContain('源笔记')
+    const sourceAsset = join(
+      vault.vaultPath(),
+      source.file.replace(/\.md$/, '.assets'),
+      image.file
+    )
+    expect(await readFile(sourceAsset, 'utf8')).toBe('move-png')
+  })
+
+  it('正则检索正常命中并拒绝非法表达式', async () => {
+    const note = await vault.create({
+      title: '检索测试',
+      content: '日志：console.log(123)\n\n下一段'
+    })
+    const hits = await vault.grep('console\\.log\\(\\d+\\)')
+    expect(hits.map((hit) => hit.note.id)).toEqual([note.id])
+    expect(hits[0]?.snippet).toContain('console.log(123)')
+    await expect(vault.grep('([')).rejects.toThrow(/不是合法的正则表达式/)
+  })
+
+  it('高危回溯正则在限定时间内中止，不冻结主进程', async () => {
+    await vault.create({
+      title: '回溯压力',
+      content: `${'a'.repeat(32)}!`
+    })
+    const startedAt = Date.now()
+    await expect(vault.grep('(a+)+$')).rejects.toThrow(/复杂|超时/)
+    expect(Date.now() - startedAt).toBeLessThan(1500)
+  })
+
+  it('已配置目录打不开时回退默认目录并清除错误状态', async () => {
+    await vault.dispose()
+    const blocker = join(dir, 'blocker')
+    await writeFile(blocker, 'not-a-directory', 'utf8')
+    await writeFile(
+      join(dir, 'notes-config.json'),
+      JSON.stringify({ version: 1, root: join(blocker, 'vault') }),
+      'utf8'
+    )
+    vault = new NoteVault(dir)
+    await vault.init()
+    expect(vault.lastError()).toBeNull()
+    expect(vault.vaultPath()).toBe(join(dir, 'notes'))
+    const note = await vault.create({ title: '回退可用', content: 'ok' })
+    expect(vault.get(note.id)?.title).toBe('回退可用')
   })
 
   it('以旧版本时间保存时报告外部修改冲突', async () => {

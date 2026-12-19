@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import dayjs from 'dayjs'
 import { endOfLocalDay } from '../shared/time'
 import type { TodoStore } from './data/store'
+import { expandedBounds } from './window-layout'
 
 const INITIAL_DELAY_MS = 900
 const COLLAPSE_SETTLE_MS = 700
@@ -31,7 +32,12 @@ async function runStages(
     await delay(EXPAND_SETTLE_MS)
     await capture(win, outputDir, '03-expanded.png')
     const expandedArea = screen.getDisplayMatching(win.getBounds()).workArea
-    check((await rendererWidth(win)) === expandedArea.width, '展开态窗口应铺满工作区')
+    const expectedExpanded = expandedBounds(expandedArea, 'right')
+    check(
+      win.getBounds().width === expectedExpanded.width &&
+        (await rendererWidth(win)) === expectedExpanded.width,
+      `展开态窗口应覆盖面板与阴影净空（期望 ${expectedExpanded.width}px）`
+    )
     check(await hasClass(win, 'is-open'), '展开后应带 is-open')
     await delay(200)
     check(win.getOpacity() === 1, '展开后窗口应恢复显示')

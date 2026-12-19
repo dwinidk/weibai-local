@@ -137,7 +137,9 @@ function createKeyCipher(): KeyCipher {
 const ATTACHMENT_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg'
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
 }
 
 // 渲染层通过 weibai-asset://local/images/<file> 读取附件，路径必须落在数据目录 images 内。
@@ -267,7 +269,14 @@ async function prepareBridgePath(dataDir: string): Promise<string> {
   }
 }
 
-app.on('before-quit', () => {
+let quitStarted = false
+
+app.on('before-quit', (event) => {
+  if (quitStarted) return
+  quitStarted = true
+  // Electron 不会等待 before-quit 里的异步清理；阻止这一次退出，等服务关闭并
+  // 删除 mcp-connection.json 后再真正退出，避免下次启动读到过期端口。
+  event.preventDefault()
   shell?.prepareQuit()
   mcpIpc?.dispose()
   prefsIpc?.dispose()
@@ -275,15 +284,42 @@ app.on('before-quit', () => {
   noteIpc?.dispose()
   appIpc?.dispose()
   viewerIpc?.dispose()
-  void noteVault?.dispose()
-  void mcp?.dispose()
+  const cleanup = Promise.allSettled([
+    shell ? shell.flush() : Promise.resolve(),
+    noteVault ? noteVault.dispose() : Promise.resolve(),
+    mcp ? mcp.dispose() : Promise.resolve()
+  ])
+  const timeout = new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1500)
+    timer.unref()
+  })
+  void Promise.race([cleanup, timeout]).finally(() => app.quit())
 })
 
 app.on('window-all-closed', () => {
   app.quit()
 })
 
-void bootstrap().catch((err: unknown) => {
-  console.error('[main] 启动失败', err)
-  app.exit(1)
-})
+// 打包版只允许一个实例：两个进程同时改写同一份 todos.json 会互相覆盖。
+// 开发与脚本测试通过 TODO_DATA_DIR 使用独立数据目录，不参与该锁。
+const hasSingleInstanceLock =
+  !app.isPackaged || process.env.TODO_DATA_DIR !== undefined || app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  app.exit(0)
+} else {
+  if (app.isPackaged) {
+    app.on('second-instance', () => {
+      const win = shell?.win
+      if (!win || win.isDestroyed()) return
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      win.moveTop()
+    })
+  }
+  void bootstrap().catch((err: unknown) => {
+    console.error('[main] 启动失败', err)
+    app.exit(1)
+  })
+}

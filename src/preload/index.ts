@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppApi, ImageViewerRequest } from '../shared/api'
+import type { AppApi, ImageViewerRequest, TodoAttachmentUpload } from '../shared/api'
 import type {
   NoteChangesEvent,
   NoteCreateInput,
@@ -20,7 +20,8 @@ import type {
   TodoDayPayload,
   TodoRangePayload,
   TodoSearchPayload,
-  TodoStatus
+  TodoStatus,
+  UpdateTodoPatch
 } from '../shared/todo'
 import type {
   AppInfo,
@@ -206,8 +207,11 @@ const api: AppApi = {
     ipcRenderer.invoke('todos:get-month', { year, month }) as Promise<TodoRangePayload>,
   searchTodos: (query: string) =>
     ipcRenderer.invoke('todos:search', query) as Promise<TodoSearchPayload>,
-  createTodo: (input: CreateTodoInput) =>
-    ipcRenderer.invoke('todos:create', input) as Promise<Todo>,
+  createTodo: (input: CreateTodoInput, uploads: TodoAttachmentUpload[] = []) =>
+    ipcRenderer.invoke('todos:create', { input, uploads }) as Promise<Todo>,
+  updateTodo: (id: string, patch: UpdateTodoPatch, uploads: TodoAttachmentUpload[] = []) =>
+    ipcRenderer.invoke('todos:update', { id, patch, uploads }) as Promise<Todo>,
+  deleteTodo: (id: string) => ipcRenderer.invoke('todos:delete', id) as Promise<boolean>,
   setTodoStatus: (id: string, status: TodoStatus) =>
     ipcRenderer.invoke('todos:set-status', { id, status }) as Promise<Todo>,
   onShellMode: (listener: (state: ShellState) => void) => {

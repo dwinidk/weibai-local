@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { TodoStore } from '../data/store'
 import { generateKey, KeyStore, type KeyCipher } from './key-store'
 import {
+  DEFAULT_MCP_PORT,
   isAuthorized,
   isLoopbackAddress,
   McpService,
@@ -46,7 +47,11 @@ async function occupy(port: number): Promise<Server> {
   })
 }
 
-async function setup(preferredPort: number, portAttempts = 5): Promise<{
+async function setup(
+  preferredPort: number,
+  portAttempts = 5,
+  legacyPort?: number
+): Promise<{
   service: McpService
   store: TodoStore
   events: McpServiceEvent[]
@@ -66,7 +71,8 @@ async function setup(preferredPort: number, portAttempts = 5): Promise<{
     bridgePath: join(root, 'bin', 'mcp-stdio.mjs'),
     emit: (event) => events.push(event),
     preferredPort,
-    portAttempts
+    portAttempts,
+    ...(legacyPort !== undefined ? { legacyPort } : {})
   })
   cleanups.push(async () => {
     await service.dispose()
@@ -185,6 +191,23 @@ describe('McpService', () => {
     },
     20_000
   )
+
+  it('默认端口符合规格，并可兼容监听旧版端口', async () => {
+    expect(DEFAULT_MCP_PORT).toBe(47825)
+    const primary = await freePort()
+    const legacy = await freePort()
+    const { service } = await setup(primary, 5, legacy)
+    const state = await service.start()
+    expect(state.status).toBe('ready')
+    expect(state.port).toBe(primary)
+
+    const legacyResponse = await fetch(`http://127.0.0.1:${legacy}/mcp?key=${KEY}`)
+    expect(legacyResponse.status).toBe(405)
+
+    await service.dispose()
+    expect(await waitPortFree(primary)).toBe(true)
+    expect(await waitPortFree(legacy)).toBe(true)
+  }, 20_000)
 
   it(
     '端口全部不可用时进入错误状态',

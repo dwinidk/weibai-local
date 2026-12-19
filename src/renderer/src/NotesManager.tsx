@@ -80,7 +80,7 @@ export default function NotesManager({
   const contentRef = useRef('')
   const dirtyRef = useRef(false)
   const baseUpdatedAtRef = useRef(0)
-  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const saveChainRef = useRef<Promise<unknown>>(Promise.resolve())
   const handledInitialRef = useRef(false)
   const focusTitleRef = useRef(false)
   const requestHandlerRef = useRef<(request: NotesManagerRequest) => void>(() => undefined)
@@ -180,16 +180,16 @@ export default function NotesManager({
     setSaveState('dirty')
   }
 
-  async function performSave(): Promise<void> {
+  async function performSave(): Promise<boolean> {
     const current = selectedRef.current
-    if (!current || !dirtyRef.current) return
+    if (!current || !dirtyRef.current) return true
     const title = titleRef.current
     const content = contentRef.current
     if (title === current.title && content === current.content) {
       dirtyRef.current = false
       setDirty(false)
       setSaveState('saved')
-      return
+      return true
     }
     setSaveState('saving')
     setSaveError('')
@@ -211,22 +211,39 @@ export default function NotesManager({
         setSaveState('dirty')
       }
       void refresh()
+      return true
     } catch (err) {
       const message = err instanceof Error ? err.message : '保存失败'
       setSaveError(message)
       setSaveState(message.includes('外部修改') ? 'conflict' : 'error')
+      return false
     }
   }
 
-  function saveNow(): Promise<void> {
-    const run = saveChainRef.current.then(() => performSave())
-    saveChainRef.current = run.catch(() => undefined)
+  function saveNow(): Promise<boolean> {
+    const run = saveChainRef.current
+      .then(() => performSave())
+      .catch((err: unknown) => {
+        setSaveError(err instanceof Error ? err.message : '保存失败')
+        setSaveState('error')
+        return false
+      })
+    saveChainRef.current = run
     return run
+  }
+
+  async function settleBeforeLeave(): Promise<boolean> {
+    const saved = await saveNow()
+    if (!saved || dirtyRef.current) {
+      showToast('当前笔记尚未保存，请先处理保存问题')
+      return false
+    }
+    return true
   }
 
   async function selectNote(id: string): Promise<void> {
     if (selectedRef.current?.id === id && mode === 'notes') return
-    await saveNow()
+    if (!(await settleBeforeLeave())) return
     try {
       const note = await window.api.getNote(id)
       if (!note) {
@@ -242,9 +259,13 @@ export default function NotesManager({
   }
 
   async function createNote(): Promise<void> {
-    await saveNow()
+    if (!(await settleBeforeLeave())) return
     const target =
-      folderFilter !== ALL_FOLDERS && folderFilter !== ROOT_FOLDER ? folderFilter : '未分类'
+      folderFilter === ROOT_FOLDER
+        ? ''
+        : folderFilter !== ALL_FOLDERS
+          ? folderFilter
+          : '未分类'
     try {
       const note = await window.api.createNote({
         title: '未命名笔记',
@@ -268,12 +289,17 @@ export default function NotesManager({
   }
 
   async function deleteSelected(): Promise<void> {
+    await saveNow()
     const current = selectedRef.current
     if (!current) return
-    await saveNow()
     if (!window.confirm(`把《${current.title}》移到回收站？`)) return
     try {
-      await window.api.deleteNote(current.id)
+      const deleted = await window.api.deleteNote(current.id)
+      if (!deleted) {
+        showToast('笔记已不存在')
+        void refresh()
+        return
+      }
       applySelected(null, false)
       void refresh()
     } catch (err) {
@@ -282,13 +308,14 @@ export default function NotesManager({
   }
 
   async function moveSelected(folder: string): Promise<void> {
+    if (!(await settleBeforeLeave())) return
     const current = selectedRef.current
     if (!current || folder === current.folder) return
-    await saveNow()
     try {
       const updated = await window.api.moveNote(current.id, folder)
-      selectedRef.current = { ...current, folder: updated.folder, file: updated.file }
-      setSelected(selectedRef.current)
+      baseUpdatedAtRef.current = updated.updatedAt
+      selectedRef.current = updated
+      setSelected(updated)
       void refresh()
     } catch (err) {
       showToast(err instanceof Error ? err.message : '移动笔记失败')
@@ -296,7 +323,13 @@ export default function NotesManager({
   }
 
   async function createFolder(): Promise<void> {
-    const folder = folderDraft.trim()
+    const folder = folderDraft
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '')
+      .split('/')
+      .filter((part) => part && part !== '.')
+      .join('/')
     if (!folder) {
       setFolderDraftOpen(false)
       return
@@ -313,7 +346,7 @@ export default function NotesManager({
   }
 
   async function changeVault(): Promise<void> {
-    await saveNow()
+    if (!(await settleBeforeLeave())) return
     try {
       const next = await window.api.chooseNoteVault()
       if (!next) return
@@ -337,7 +370,7 @@ export default function NotesManager({
   }
 
   async function openTrash(): Promise<void> {
-    await saveNow()
+    if (!(await settleBeforeLeave())) return
     applySelected(null, false)
     setMode('trash')
     await loadTrash()
@@ -366,23 +399,29 @@ export default function NotesManager({
   async function reloadSelected(): Promise<void> {
     const current = selectedRef.current
     if (!current) return
-    const note = await window.api.getNote(current.id)
-    if (!note) {
-      applySelected(null, false)
-      showToast('笔记已不存在')
-      return
+    try {
+      const note = await window.api.getNote(current.id)
+      if (!note) {
+        applySelected(null, false)
+        showToast('笔记已不存在')
+        return
+      }
+      applySelected(note, true)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重新加载笔记失败')
     }
-    applySelected(note, true)
   }
 
   async function saveCopy(): Promise<void> {
     const current = selectedRef.current
     if (!current) return
+    const title = titleRef.current.trim() || '未命名笔记'
     try {
       const copy = await window.api.createNote({
-        title: `${titleRef.current}（副本）`,
+        title: `${title}（副本）`,
         content: contentRef.current,
-        folder: current.folder || '未分类'
+        folder: current.folder,
+        copyAssetsFrom: current.id
       })
       applySelected(copy, true)
       void refresh()
@@ -393,7 +432,11 @@ export default function NotesManager({
   }
 
   async function closeWindow(): Promise<void> {
-    await saveNow()
+    const saved = await saveNow()
+    if (!saved || dirtyRef.current) {
+      const discard = window.confirm('当前笔记尚未保存。仍要关闭并放弃更改吗？')
+      if (!discard) return
+    }
     window.api.closeNotesManager()
   }
 
@@ -1085,7 +1128,14 @@ function toStorageMarkdown(markdown: string, note: NoteRecord): string {
     (_match, alt: string, _url: string, path: string) => {
       const decoded = path
         .split('/')
-        .map((part) => decodeURIComponent(part))
+        .map((part) => {
+          try {
+            return decodeURIComponent(part)
+          } catch {
+            // 非法百分号编码按原样保留，不能让一次按键把整个保存流程打断。
+            return part
+          }
+        })
         .join('/')
       return `![${alt}](./${base}.assets/${decoded})`
     }
