@@ -26,3 +26,17 @@ export function shouldPreferRenderedHtml(input: RenderedClipboardInput): boolean
   if (mode !== 'markdown' && mode !== 'plaintext') return false
   return RENDERED_TAG.test(html)
 }
+
+const MARKDOWN_SOURCE_HINTS = [
+  /(?:^|\r?\n)#{1,6}[ \t]+\S/,
+  /\*\*[^*\r\n]+\*\*/,
+  /(?:^|\r?\n)```/,
+  /(?:^|\r?\n)>[ \t]+\S/,
+  /\[[^\]\r\n]+\]\([^)\r\n]+\)/
+]
+
+/** 判断剪贴板纯文本是否已经是 Markdown 源码（而不是渲染后的可见文本）。 */
+export function looksLikeMarkdownSource(text: string): boolean {
+  if (!text) return false
+  return MARKDOWN_SOURCE_HINTS.some((pattern) => pattern.test(text))
+}

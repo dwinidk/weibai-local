@@ -24,7 +24,8 @@ import {
 } from '@milkdown/kit/prose/view'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
-import { shouldPreferRenderedHtml } from './note-paste'
+import { looksLikeMarkdownSource, shouldPreferRenderedHtml } from './note-paste'
+import { convertRtfToSemanticHtml } from './rtf-paste'
 
 interface NoteEditorProps {
   noteId: string
@@ -89,23 +90,31 @@ function EditorSurface({
               void insertImage(view, file, noteIdRef.current, onErrorRef.current)
               return true
             }
-            if (
-              data &&
-              shouldPreferRenderedHtml({
-                html: data.getData('text/html'),
-                vscodeEditorData: data.getData('vscode-editor-data')
-              })
-            ) {
-              const html = data.getData('text/html')
-              richPasteInProgress = true
-              try {
-                // 预览复制的 text/plain 已无 Markdown 标记，必须按 HTML 解析才能保住标题/粗体/列表。
-                if (view.pasteHTML(html)) {
-                  event.preventDefault()
-                  return true
+            if (data) {
+              let htmlToPaste = ''
+              if (
+                shouldPreferRenderedHtml({
+                  html: data.getData('text/html'),
+                  vscodeEditorData: data.getData('vscode-editor-data')
+                })
+              ) {
+                htmlToPaste = data.getData('text/html')
+              } else if (!looksLikeMarkdownSource(data.getData('text/plain'))) {
+                // Windows 上 VS Code 预览复制可能不带 text/html，只给出已渲染纯文本 + RTF 富文本。
+                const rendered = convertRtfToSemanticHtml(data.getData('text/rtf'))
+                if (rendered?.semantic && rendered.html) htmlToPaste = rendered.html
+              }
+              if (htmlToPaste) {
+                richPasteInProgress = true
+                try {
+                  // 预览复制的 text/plain 已无 Markdown 标记，必须按富文本解析才能保住标题/粗体/列表。
+                  if (view.pasteHTML(htmlToPaste)) {
+                    event.preventDefault()
+                    return true
+                  }
+                } finally {
+                  richPasteInProgress = false
                 }
-              } finally {
-                richPasteInProgress = false
               }
             }
             return false

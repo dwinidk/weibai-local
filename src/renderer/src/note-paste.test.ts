@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { readVSCodeEditorMode, shouldPreferRenderedHtml } from './note-paste'
+import {
+  looksLikeMarkdownSource,
+  readVSCodeEditorMode,
+  shouldPreferRenderedHtml
+} from './note-paste'
 
 const vscode = (mode: string) => JSON.stringify({ version: 1, mode })
 
@@ -38,5 +42,12 @@ describe('VS Code Markdown 预览粘贴', () => {
     expect(shouldPreferRenderedHtml({ html, vscodeEditorData: vscode('javascript') })).toBe(false)
     expect(shouldPreferRenderedHtml({ html, vscodeEditorData: null })).toBe(false)
     expect(shouldPreferRenderedHtml({ html: '', vscodeEditorData: vscode('markdown') })).toBe(false)
+  })
+
+  it('区分 Markdown 源码与预览渲染后的纯文本', () => {
+    expect(looksLikeMarkdownSource('# 标题\n\n正文 **粗体**')).toBe(true)
+    expect(looksLikeMarkdownSource('DST × 未白 完整可见对白\n说明：只有可见文字\n一、Lighthouse')).toBe(false)
+    expect(looksLikeMarkdownSource('普通段落，没有标记')).toBe(false)
+    expect(looksLikeMarkdownSource('')).toBe(false)
   })
 })
