@@ -5,7 +5,8 @@
 ## 功能
 
 - 16 个原生工具：待办增删改查、状态切换；笔记新建、查询、搜索、正则检索、读取、更新、移动、删除、文件夹。
-- DSH 右侧 Sidebar 的「未白」页签：查看与管理待办、浏览/筛选/新建/编辑笔记。
+- DSH 右侧 Sidebar 的「未白」页签：打开后自动进入全屏工作区，退出全屏后也可作为普通侧栏使用。
+- 视觉复用未白本地版 tokens（宣纸、松绿、衬线标题、等宽元信息，支持浅色/深色）与云端笔记的三栏工作区结构：导航栏 / 笔记索引 / 编辑工作区，待办页为双栏卡片视图。
 - 内置 Milkdown 富文本编辑器：支持标题、粗体、斜体、列表、引用、代码块、任务列表；保留 VS Code 预览复制（HTML/RTF）的格式还原。
 - 图片支持：编辑器内粘贴或拖入 PNG/JPG 会自动保存到笔记资源目录，通过受 DSH 认证保护的接口显示，保存时仍写回笔记相对路径。
 - 与 EXE 共用的跨进程写锁与文件监听：两个程序同时打开时不会用旧快照互相覆盖。
@@ -20,12 +21,12 @@ npm run plugin:build
 npm run plugin:pack
 ```
 
-产物为 `release/weibai-dsh-plugin-0.3.0.tgz`。
+产物为 `release/weibai-dsh-plugin-0.4.0.tgz`。
 
 ## 安装到 DSH profile
 
 ```powershell
-dsh plugin --profile web add .\release\weibai-dsh-plugin-0.3.0.tgz
+dsh plugin --profile web add .\release\weibai-dsh-plugin-0.4.0.tgz
 ```
 
 安装后若 DSH 已在运行：刷新页面；如果侧栏还没出现「未白」，打开 插件 -> 未白本地版，先关闭再开启一次即可让运行中的 DSH 识别新加入的浏览器端页签。
