@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,9 +10,10 @@ const roots: string[] = []
 const servers: Server[] = []
 const runtimes: WeibaiRuntime[] = []
 
-async function startApi(): Promise<string> {
+async function startApi(prefs?: Record<string, unknown>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'weibai-api-'))
   roots.push(root)
+  if (prefs) await writeFile(join(root, 'prefs.json'), JSON.stringify({ version: 1, ...prefs }), 'utf8')
   const runtime = new WeibaiRuntime({ dataDir: root })
   runtimes.push(runtime)
   const handler = createWeibaiApiHandler(runtime)
@@ -44,6 +45,7 @@ describe('weibai api for DSH sidebar', () => {
     expect(empty.status).toBe(200)
     expect(empty.data.todos).toEqual([])
     expect(empty.data.notes).toEqual([])
+    expect(empty.data.appearance).toEqual({ skin: 'paper', theme: 'system' })
 
     const createdTodo = await requestJson(`${base}/weibai-api/todos`, {
       method: 'POST',
@@ -135,5 +137,15 @@ describe('weibai api for DSH sidebar', () => {
     expect(rejected.status).toBe(400)
     const traversal = await requestJson(`${base}/weibai-api/notes/${noteId}/assets/..%2F..%2Ftodos.json`)
     expect([400, 404]).toContain(traversal.status)
+  })
+
+  it('reads local Weibai skin and theme preferences', async () => {
+    const base = await startApi({ skin: 'fluorite', theme: 'night' })
+    const overview = await requestJson(base + '/weibai-api/overview')
+    expect(overview.status).toBe(200)
+    expect(overview.data.appearance).toEqual({ skin: 'fluorite', theme: 'night' })
+    const mistBase = await startApi({ skin: 'mist', theme: 'day' })
+    const mistOverview = await requestJson(mistBase + '/weibai-api/overview')
+    expect(mistOverview.data.appearance).toEqual({ skin: 'mist', theme: 'day' })
   })
 })

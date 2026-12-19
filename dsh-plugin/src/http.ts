@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { dayKey, dayRange } from '../../src/shared/time'
 import { NoteVaultError } from '../../src/core/note-vault'
 import type { TodoStatus } from '../../src/core/schema'
@@ -77,6 +78,23 @@ function resolveDueAt(value: unknown): number {
   return today.to - 1
 }
 
+
+type LocalSkin = 'paper' | 'mist' | 'fluorite'
+type LocalThemeMode = 'system' | 'day' | 'night'
+
+async function readLocalAppearance(dataDir: string): Promise<{ skin: LocalSkin; theme: LocalThemeMode }> {
+  const fallback = { skin: 'paper' as LocalSkin, theme: 'system' as LocalThemeMode }
+  try {
+    const parsed = JSON.parse(await readFile(join(dataDir, 'prefs.json'), 'utf8')) as Record<string, unknown>
+    return {
+      skin: parsed.skin === 'mist' || parsed.skin === 'fluorite' ? parsed.skin : fallback.skin,
+      theme: parsed.theme === 'day' || parsed.theme === 'night' ? parsed.theme : fallback.theme
+    }
+  } catch {
+    return fallback
+  }
+}
+
 export function createWeibaiApiHandler(
   runtime: WeibaiRuntime
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
@@ -96,6 +114,7 @@ export function createWeibaiApiHandler(
         const vault = await runtime.getVault()
         sendJson(res, 200, {
           dataDir: runtime.dataDir,
+          appearance: await readLocalAppearance(runtime.dataDir),
           todos: store.list().slice(0, 500),
           notes: vault.listMeta().slice(0, 200),
           revisions: { todos: store.currentRevision(), notes: vault.currentRevision() }

@@ -5,6 +5,7 @@ import { WEIBAI_CSS } from './styles'
 
 type WbTab = 'todos' | 'notes'
 type WbTheme = 'light' | 'dark'
+type WbSkin = 'paper' | 'mist' | 'fluorite'
 type TodoStatus = 'pending' | 'done' | 'cancelled'
 
 interface WeibaiTodo {
@@ -35,6 +36,7 @@ interface WeibaiNote extends WeibaiNoteMeta {
 
 interface Overview {
   dataDir: string
+  appearance?: { skin: WbSkin; theme: 'system' | 'day' | 'night' }
   todos: WeibaiTodo[]
   notes: WeibaiNoteMeta[]
 }
@@ -144,9 +146,13 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const [dirty, setDirty] = useState(false)
   const [autoTheme, setAutoTheme] = useState<WbTheme>(initialTheme)
   const [themeOverride, setThemeOverride] = useState<WbTheme | null>(null)
+  const [skinOverride, setSkinOverride] = useState<WbSkin | null>(null)
+  const [localThemeMode, setLocalThemeMode] = useState<'system' | 'day' | 'night'>('system')
   const rootRef = useRef<HTMLDivElement | null>(null)
   const fullscreenRequestedRef = useRef(false)
-  const theme = themeOverride ?? autoTheme
+  const skin: WbSkin = skinOverride ?? (overview && overview.appearance && overview.appearance.skin) ?? 'paper'
+  const localTheme = localThemeMode === 'day' ? 'light' : localThemeMode === 'night' ? 'dark' : autoTheme
+  const theme: WbTheme = themeOverride ?? localTheme
 
   useEffect(() => {
     const el = rootRef.current
@@ -170,7 +176,9 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     setLoading(true)
     setError('')
     try {
-      setOverview(await api<Overview>('/overview'))
+      const data = await api<Overview>('/overview')
+      setOverview(data)
+      if (data.appearance && data.appearance.theme) setLocalThemeMode(data.appearance.theme)
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -335,7 +343,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   )
 
   return (
-    <div className="wb-app" data-wb-theme={theme} ref={rootRef}>
+    <div className="wb-app" data-wb-theme={theme} data-wb-skin={skin} ref={rootRef}>
       <style>{WEIBAI_CSS}</style>
       <aside className="wb-rail">
         <div className="wb-brand">
@@ -369,6 +377,12 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
         <div className="wb-rail-footer">
           <div className="wb-rail-label">Data Dir</div>
           <div className="wb-rail-path" title={overview?.dataDir}>{overview?.dataDir ?? '读取中…'}</div>
+          <div className="wb-rail-label">Skin · 皮肤</div>
+          <div className="wb-skin-row" role="group" aria-label="未白皮肤">
+            <button type="button" className={'wb-skin-btn' + (skin === 'paper' ? ' is-active' : '')} aria-pressed={skin === 'paper'} title="未白皮肤：纸张" onClick={() => setSkinOverride('paper')}><span className="wb-skin-dot" style={{ background: '#d8cfb8' }} />纸张</button>
+            <button type="button" className={'wb-skin-btn' + (skin === 'mist' ? ' is-active' : '')} aria-pressed={skin === 'mist'} title="未白皮肤：雾蓝" onClick={() => setSkinOverride('mist')}><span className="wb-skin-dot" style={{ background: '#8bb3bf' }} />雾蓝</button>
+            <button type="button" className={'wb-skin-btn' + (skin === 'fluorite' ? ' is-active' : '')} aria-pressed={skin === 'fluorite'} title="未白皮肤：荧石" onClick={() => setSkinOverride('fluorite')}><span className="wb-skin-dot" style={{ background: '#dceb45' }} />荧石</button>
+          </div>
           <div className="wb-rail-actions">
             <button type="button" className="wb-chip-btn" disabled={loading} onClick={() => void refresh()}>{loading ? '刷新中' : '刷新'}</button>
             <button type="button" className="wb-chip-btn" onClick={() => setThemeOverride(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '浅色模式' : '深色模式'}</button>
