@@ -24,6 +24,7 @@ import {
 } from '@milkdown/kit/prose/view'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
+import { shouldPreferRenderedHtml } from './note-paste'
 
 interface NoteEditorProps {
   noteId: string
@@ -65,8 +66,9 @@ function EditorSurface({
   // 外部切换笔记或重新加载时，忽略 replaceAll 产生的首次 markdownUpdated 回调。
   const syncBaselineRef = useRef<string | null>(null)
 
-  const { loading, get } = useEditor((root) =>
-    Editor.make()
+  const { loading, get } = useEditor((root) => {
+    let richPasteInProgress = false
+    return Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, root)
         ctx.set(defaultValueCtx, initialMarkdownRef.current)
@@ -79,11 +81,34 @@ function EditorSurface({
             image: (node, view) => createLazyImageView(node, view)
           },
           handlePaste: (view, event) => {
-            const file = firstImageFile(event.clipboardData)
-            if (!file) return false
-            event.preventDefault()
-            void insertImage(view, file, noteIdRef.current, onErrorRef.current)
-            return true
+            if (richPasteInProgress) return false
+            const data = event.clipboardData
+            const file = firstImageFile(data)
+            if (file) {
+              event.preventDefault()
+              void insertImage(view, file, noteIdRef.current, onErrorRef.current)
+              return true
+            }
+            if (
+              data &&
+              shouldPreferRenderedHtml({
+                html: data.getData('text/html'),
+                vscodeEditorData: data.getData('vscode-editor-data')
+              })
+            ) {
+              const html = data.getData('text/html')
+              richPasteInProgress = true
+              try {
+                // 预览复制的 text/plain 已无 Markdown 标记，必须按 HTML 解析才能保住标题/粗体/列表。
+                if (view.pasteHTML(html)) {
+                  event.preventDefault()
+                  return true
+                }
+              } finally {
+                richPasteInProgress = false
+              }
+            }
+            return false
           },
           handleDrop: (view, event) => {
             const file = firstImageFile(event.dataTransfer)
@@ -112,7 +137,7 @@ function EditorSurface({
           onChangeRef.current(markdown)
         })
       })
-  )
+  })
 
   useEffect(() => {
     if (loading) return
