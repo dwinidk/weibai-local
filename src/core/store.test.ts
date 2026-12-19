@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { atomicWriteJson } from './atomic'
 import { TodoNotFoundError, TodoValidationError } from './errors'
 import { TodoStore } from './store'
-import { dayRange } from '../../shared/time'
+import { dayRange } from '../shared/time'
 import type { TodoStatus } from './schema'
 
 const ts = (month: number, day: number, hour = 0, minute = 0): number =>

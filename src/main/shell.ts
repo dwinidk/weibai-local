@@ -14,7 +14,7 @@ import type {
   TileDragSpace
 } from '../shared/types'
 import type { NotesManagerRequest } from '../shared/notes'
-import { atomicWriteJson } from './data/atomic'
+import { atomicWriteJson } from '../core/atomic'
 import {
   DEFAULT_OFFSET_RATIO,
   clampRatio,

@@ -6,8 +6,8 @@ import {
   groupDayTodos,
   monthLoad,
   sortByAnchor
-} from '../../shared/derive'
-import { dayKey, dayRange, monthRange, startOfLocalDay } from '../../shared/time'
+} from '../shared/derive'
+import { dayKey, dayRange, monthRange, startOfLocalDay } from '../shared/time'
 import type { EventTodo, TaskTodo, Todo } from './schema'
 
 const ts = (year: number, month: number, day: number, hour = 0, minute = 0): number =>

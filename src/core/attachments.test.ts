@@ -2,14 +2,14 @@ import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { TodoStore } from '../data/store'
+import { TodoStore } from './store'
 import {
   AttachmentError,
   MAX_ATTACHMENT_BYTES,
   importAttachmentUploads,
   importAttachments,
   removeImportedAttachments
-} from '../data/attachments'
+} from './attachments'
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

@@ -2,9 +2,9 @@ import { app, clipboard, nativeImage, nativeTheme, protocol, safeStorage } from 
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { registerAppIpc, type AppIpcHandle } from './app-ipc'
-import { NoteVault } from './data/note-vault'
-import { buildFixtureTodos } from './data/fixtures'
-import { TodoStore } from './data/store'
+import { NoteVault } from '../core/note-vault'
+import { buildFixtureTodos } from '../core/fixtures'
+import { TodoStore } from '../core/store'
 import { resolveDataDir } from './data-paths'
 import { registerIpcHandlers } from './ipc'
 import { forwardMcpEvent, registerMcpIpc, type McpIpcHandle } from './mcp/ipc'
@@ -63,6 +63,7 @@ async function bootstrap(): Promise<void> {
     console.log('[main] 已写入示例数据')
   }
   console.log(`[main] 待办数据: ${store.list().length} 条`)
+  store.startWatching()
 
   noteVault = new NoteVault(dataDir.dir)
   await noteVault.init()

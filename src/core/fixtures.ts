@@ -1,5 +1,5 @@
 import dayjs from 'dayjs'
-import { endOfLocalDay, startOfLocalDay } from '../../shared/time'
+import { endOfLocalDay, startOfLocalDay } from '../shared/time'
 import type { Todo, TodoSource } from './schema'
 
 interface FixtureSpec {

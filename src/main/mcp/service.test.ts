@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, describe, expect, it } from 'vitest'
-import { TodoStore } from '../data/store'
+import { TodoStore } from '../../core/store'
 import { generateKey, KeyStore, type KeyCipher } from './key-store'
 import {
   DEFAULT_MCP_PORT,

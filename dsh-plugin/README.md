@@ -1,0 +1,52 @@
+# 未白本地版 - DSH 插件
+
+把本机未白的待办和笔记能力提供给 DeepSeek Harness，与独立 EXE 共用同一份数据目录。
+
+## 功能
+
+- 16 个原生工具：待办增删改查、状态切换；笔记新建、查询、搜索、正则检索、读取、更新、移动、删除、文件夹。
+- DSH 右侧 Sidebar 的「未白」页签：查看与管理待办、浏览/筛选/新建/编辑笔记。
+- 与 EXE 共用的跨进程写锁与文件监听：两个程序同时打开时不会用旧快照互相覆盖。
+- 自动识别已安装未白 EXE 的数据目录。
+
+## 构建与打包
+
+在 `weibai-local` 目录运行：
+
+```powershell
+npm run plugin:build
+npm run plugin:pack
+```
+
+产物为 `release/weibai-dsh-plugin-0.2.0.tgz`。
+
+## 安装到 DSH profile
+
+```powershell
+dsh plugin --profile web add .\release\weibai-dsh-plugin-0.2.0.tgz
+```
+
+安装后若 DSH 已在运行：刷新页面；如果侧栏还没出现「未白」，打开 插件 -> 未白本地版，先关闭再开启一次即可让运行中的 DSH 识别新加入的浏览器端页签。
+
+## 数据目录
+
+优先级：
+
+1. 组合包配置 `config.dataDir`
+2. 环境变量 `WEIBAI_DATA_DIR` / `TODO_DATA_DIR`
+3. Windows 已安装版未白的数据目录 `%LOCALAPPDATA%\Programs\weibai\data`
+4. `%APPDATA%\weibai`（非 Windows 为 `~/.weibai/data`）
+
+需要在 profile 的 `cordis.patch.yml` 指定自定义目录时，追加类似配置：
+
+```yaml
+- id: weibai
+  name: weibai-dsh-plugin
+  config:
+    dataDir: D:\my-weibai-data
+```
+
+## 说明
+
+- 工具统一使用 `weibai_` 前缀，与云端未白 MCP 的 `mcp__weibai__*` 工具并存。
+- 右侧栏目前是轻量 Markdown 编辑视图；富文本 Milkdown 编辑器和图片预览属于下一阶段。

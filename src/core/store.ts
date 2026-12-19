@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, unlink } from 'node:fs/promises'
+import { watch, type FSWatcher } from 'node:fs'
+import { mkdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { anchorTime, sortByAnchor } from '../../shared/derive'
-import { dayRange } from '../../shared/time'
-import type { TodoChange, TodoDayPayload, TodoRangePayload } from '../../shared/todo'
+import { anchorTime, sortByAnchor } from '../shared/derive'
+import { dayRange } from '../shared/time'
+import type { TodoChange, TodoDayPayload, TodoRangePayload } from '../shared/todo'
 import { atomicWriteJson } from './atomic'
 import { TodoNotFoundError, TodoValidationError } from './errors'
+import { withFileLock } from './file-lock'
 import {
   createTodoInputSchema,
   dataFileSchema,
@@ -49,12 +51,18 @@ export class TodoStore {
   private revision = 0
   private queue: Promise<unknown> = Promise.resolve()
   private readonly listeners = new Set<TodoStoreListener>()
+  private readonly lockPath: string
+  private loadedMtimeMs = 0
+  private watcher: FSWatcher | null = null
+  private watchTimer: NodeJS.Timeout | null = null
+  private disposed = false
 
   constructor(dataDir: string) {
     this.dataDir = resolve(dataDir)
     this.filePath = join(this.dataDir, 'todos.json')
     this.backupPath = `${this.filePath}.bak`
     this.imagesDir = join(this.dataDir, 'images')
+    this.lockPath = join(this.dataDir, '.weibai-todos.lock')
   }
 
   async init(): Promise<StoreInitResult> {
@@ -65,6 +73,7 @@ export class TodoStore {
     if (main.status === 'ok') {
       this.todos = main.todos
       this.hasPreviousState = true
+      this.loadedMtimeMs = await stat(this.filePath).then((info) => info.mtimeMs).catch(() => 0)
       return { recoveredFromBackup: false }
     }
 
@@ -88,6 +97,38 @@ export class TodoStore {
       }
     }
     return { recoveredFromBackup: false, quarantinedFile }
+  }
+
+  /** 监听外部进程（例如 DSH 插件或外部脚本）写入，并把增量变化通知给订阅方。 */
+  startWatching(): void {
+    if (this.watcher || this.disposed) return
+    try {
+      this.watcher = watch(this.dataDir, (_event, filename) => {
+        if (!filename || filename.toString() !== 'todos.json') return
+        if (this.watchTimer) clearTimeout(this.watchTimer)
+        this.watchTimer = setTimeout(() => {
+          this.watchTimer = null
+          void this.runExclusive(async () => {
+            await withFileLock(this.lockPath, () => this.syncFromDisk())
+          }).catch((err: unknown) => console.warn('[store] 同步外部待办变更失败', err))
+        }, 120)
+      })
+      this.watcher.on('error', (err) => console.warn('[store] 待办目录监听异常', err))
+    } catch (err) {
+      console.warn('[store] 无法监听待办文件，外部修改可能需要重新加载', err)
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    if (this.watchTimer) {
+      clearTimeout(this.watchTimer)
+      this.watchTimer = null
+    }
+    this.watcher?.close()
+    this.watcher = null
+    await this.queue.catch(() => undefined)
+    this.listeners.clear()
   }
 
   get(id: string): Todo | undefined {
@@ -180,7 +221,7 @@ export class TodoStore {
         ? { ...base, kind: 'event', startAt: data.startAt, endAt: data.endAt }
         : { ...base, kind: 'task', dueAt: data.dueAt }
 
-    return this.runExclusive(async () => {
+    return this.runWrite(async () => {
       await this.commit([...this.todos, candidate])
       return candidate
     })
@@ -193,7 +234,7 @@ export class TodoStore {
     }
     const cleanPatch = stripUndefined(parsedPatch.data)
 
-    return this.runExclusive(async () => {
+    return this.runWrite(async () => {
       const index = this.todos.findIndex((todo) => todo.id === id)
       if (index === -1) throw new TodoNotFoundError(id)
       const current = this.todos[index]!
@@ -236,7 +277,7 @@ export class TodoStore {
   }
 
   async delete(id: string): Promise<boolean> {
-    return this.runExclusive(async () => {
+    return this.runWrite(async () => {
       const target = this.todos.find((todo) => todo.id === id)
       if (!target) return false
       await this.commit(this.todos.filter((todo) => todo.id !== id))
@@ -252,7 +293,7 @@ export class TodoStore {
     if (!validated.success) {
       throw new TodoValidationError(formatZodIssues(validated.error))
     }
-    await this.runExclusive(async () => {
+    await this.runWrite(async () => {
       await this.commit(validated.data.todos)
     })
   }
@@ -295,6 +336,7 @@ export class TodoStore {
       await atomicWriteJson(this.backupPath, { version: 1, todos: this.todos })
     }
     await atomicWriteJson(this.filePath, { version: 1, todos: nextTodos })
+    this.loadedMtimeMs = await stat(this.filePath).then((info) => info.mtimeMs).catch(() => 0)
     this.todos = nextTodos
     this.hasPreviousState = true
     this.revision += 1
@@ -309,6 +351,33 @@ export class TodoStore {
         console.error('[store] 变更监听器异常', err)
       }
     }
+  }
+
+  private runWrite<T>(task: () => Promise<T>): Promise<T> {
+    return this.runExclusive(() =>
+      withFileLock(this.lockPath, async () => {
+        if (this.disposed) throw new Error('待办存储已关闭')
+        await this.syncFromDisk()
+        return task()
+      })
+    )
+  }
+
+  private async syncFromDisk(): Promise<boolean> {
+    const mtimeMs = await stat(this.filePath).then((info) => info.mtimeMs).catch(() => null)
+    if (mtimeMs === null || mtimeMs === this.loadedMtimeMs) return false
+    const result = await this.readDataFile(this.filePath)
+    if (result.status !== 'ok') return false
+    const previous = this.todos
+    this.todos = result.todos
+    this.loadedMtimeMs = mtimeMs
+    this.hasPreviousState = true
+    const changes = diffTodos(previous, result.todos, Date.now())
+    if (changes.length > 0) {
+      this.revision += 1
+      this.emit(changes)
+    }
+    return true
   }
 
   private runExclusive<T>(task: () => Promise<T>): Promise<T> {

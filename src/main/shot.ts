@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import dayjs from 'dayjs'
 import { endOfLocalDay } from '../shared/time'
-import type { TodoStore } from './data/store'
+import type { TodoStore } from '../core/store'
 import { expandedBounds } from './window-layout'
 
 const INITIAL_DELAY_MS = 900

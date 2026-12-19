@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getDisplayState } from '../../shared/derive'
+import { getDisplayState } from '../shared/derive'
 import { buildFixtureTodos } from './fixtures'
 import { todoSchema } from './schema'
 

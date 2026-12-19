@@ -16,8 +16,9 @@ import type {
   NoteSearchHit,
   NoteTrashItem,
   NoteUpdateInput
-} from '../../shared/notes'
+} from '../shared/notes'
 import { atomicWriteFile, atomicWriteJson, atomicWriteText } from './atomic'
+import { withFileLock } from './file-lock'
 
 const META_DIR = '.weibai'
 const DEFAULT_FOLDER = '未分类'
@@ -158,7 +159,7 @@ export class NoteVault {
   }
 
   async create(input: NoteCreateInput): Promise<NoteRecord> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const title = sanitizeTitle(input.title)
       const folder = sanitizeFolder(input.folder ?? DEFAULT_FOLDER)
       const source = input.copyAssetsFrom ? this.entries.get(input.copyAssetsFrom) : null
@@ -212,7 +213,7 @@ export class NoteVault {
   }
 
   async update(input: NoteUpdateInput): Promise<NoteRecord> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const entry = this.entries.get(input.id)
       if (!entry) throw new NoteVaultError('笔记不存在')
       if (input.baseUpdatedAt !== undefined && input.baseUpdatedAt !== entry.meta.updatedAt) {
@@ -242,7 +243,7 @@ export class NoteVault {
   }
 
   async remove(id: string): Promise<boolean> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const entry = this.entries.get(id)
       if (!entry) return false
       const absolute = join(this.root, entry.meta.file)
@@ -301,7 +302,7 @@ export class NoteVault {
   }
 
   async move(id: string, folderInput: string): Promise<NoteRecord> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const entry = this.entries.get(id)
       if (!entry) throw new NoteVaultError('笔记不存在')
       const folder = sanitizeFolder(folderInput)
@@ -341,7 +342,7 @@ export class NoteVault {
   }
 
   async createFolder(folderInput: string): Promise<NoteFolderNode[]> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const folder = sanitizeFolder(folderInput)
       if (!folder) throw new NoteVaultError('文件夹名称不能为空')
       await mkdir(this.resolveFolder(folder), { recursive: true })
@@ -473,7 +474,7 @@ export class NoteVault {
   }
 
   async restoreTrash(id: string): Promise<boolean> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const items = await this.readTrash()
       const item = items.find((entry) => entry.id === id)
       if (!item) return false
@@ -548,7 +549,7 @@ export class NoteVault {
   }
 
   async purgeTrash(id: string): Promise<boolean> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const items = await this.readTrash()
       const item = items.find((entry) => entry.id === id)
       if (!item) return false
@@ -558,7 +559,7 @@ export class NoteVault {
   }
 
   async saveImage(id: string, data: Buffer, extInput: string): Promise<NoteImageResult> {
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const entry = this.entries.get(id)
       if (!entry) throw new NoteVaultError('笔记不存在')
       const ext = normalizeImageExt(extInput)
@@ -823,6 +824,17 @@ export class NoteVault {
       if (!this.entries.has(id)) return id
     }
     throw new NoteVaultError('无法生成笔记编号')
+  }
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const lockPath = join(this.root, META_DIR, 'write.lock')
+    return this.enqueue(() =>
+      withFileLock(lockPath, async () => {
+        // 先读盘再修改，避免 EXE 与 DSH 插件各自持有旧快照时互相覆盖。
+        await this.scan()
+        return task()
+      })
+    )
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AppPrefs, HomeView, PrefsPatch, Skin, Theme, ThemeMode } from '../shared/types'
-import { atomicWriteJson } from './data/atomic'
+import { atomicWriteJson } from '../core/atomic'
 
 const DEFAULT_THEME: ThemeMode = 'system'
 const DEFAULT_VIEW: HomeView = 'day'

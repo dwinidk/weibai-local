@@ -12,7 +12,7 @@ import type {
   NoteVaultState,
   NotesManagerRequest
 } from '../shared/notes'
-import type { NoteVault } from './data/note-vault'
+import type { NoteVault } from '../core/note-vault'
 
 export interface NoteIpcHandle {
   dispose(): void

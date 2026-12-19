@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { TodoStore } from '../data/store'
+import { TodoStore } from '../../core/store'
 import { formatLocalIso } from './time-args'
 import { createToolHandlers, type TodoToolHandlers } from './tools'
 

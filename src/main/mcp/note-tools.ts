@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { NoteMeta, NoteRecord } from '../../shared/notes'
-import { NoteVaultError, type NoteVault } from '../data/note-vault'
+import { NoteVaultError, type NoteVault } from '../../core/note-vault'
 import { formatLocalIso } from './time-args'
 import type { ToolHooks } from './tools'
 

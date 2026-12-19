@@ -13,9 +13,9 @@ import type {
   McpStatus,
   McpTransport
 } from '../../shared/types'
-import { atomicWriteJson } from '../data/atomic'
-import type { NoteVault } from '../data/note-vault'
-import type { TodoStore } from '../data/store'
+import { atomicWriteJson } from '../../core/atomic'
+import type { NoteVault } from '../../core/note-vault'
+import type { TodoStore } from '../../core/store'
 import { ActivityLog } from './activities'
 import { buildMcpConfig, type McpConfigFiles } from './config'
 import type { KeyStore } from './key-store'

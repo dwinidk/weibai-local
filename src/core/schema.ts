@@ -8,8 +8,8 @@ import type {
   TodoSource as SharedTodoSource,
   TodoStatus as SharedTodoStatus,
   UpdateTodoPatch as SharedUpdateTodoPatch
-} from '../../shared/todo'
-import { isSameLocalDay } from '../../shared/time'
+} from '../shared/todo'
+import { isSameLocalDay } from '../shared/time'
 
 export const todoKindSchema = z.enum(['event', 'task'])
 export const todoStatusSchema = z.enum(['pending', 'done', 'cancelled'])

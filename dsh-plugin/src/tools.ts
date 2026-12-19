@@ -1,0 +1,336 @@
+import { z } from 'zod'
+import type { NoteMeta, NoteRecord } from '../../src/shared/notes'
+import {
+  createToolHandlers,
+  createTodoInput,
+  deleteTodoInput,
+  listTodosInput,
+  setStatusInput,
+  updateTodoInput
+} from '../../src/main/mcp/tools'
+import {
+  createNoteInput,
+  deleteNoteInput,
+  grepNotesInput,
+  listNoteFoldersInput,
+  listNotesInput,
+  moveNoteInput,
+  readNoteInput,
+  searchNotesInput,
+  updateNoteInput
+} from '../../src/main/mcp/note-tools'
+import { formatLocalIso } from '../../src/main/mcp/time-args'
+import type { DshToolDefinition, DshToolRunContext } from './types'
+import type { WeibaiRuntime } from './runtime'
+
+const noteFolderInput = z.object({
+  folder: z.string().trim().min(1, '缺少文件夹名称').max(200, '文件夹名称最长 200 字')
+})
+
+const EMPTY_PARAMETERS = {
+  type: 'object',
+  properties: {},
+  additionalProperties: false
+}
+
+const OBJECT_OUTPUT = {
+  schema: { type: 'object', additionalProperties: true },
+  render: (_args: unknown, value: unknown) => [
+    { type: 'text' as const, text: JSON.stringify(value ?? null, null, 2) }
+  ]
+}
+
+function parametersOf(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>
+  delete json.$schema
+  return json
+}
+
+function parseInput<T>(schema: z.ZodType<T>, args: unknown): T {
+  const parsed = schema.safeParse(args)
+  if (!parsed.success) {
+    const message = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '参数'}: ${issue.message}`)
+      .join('; ')
+    throw new Error(message || '参数不正确')
+  }
+  return parsed.data
+}
+
+interface McpCallResult {
+  content?: Array<{ type?: string; text?: string }>
+  isError?: boolean
+}
+
+function unwrapMcpResult(raw: unknown): unknown {
+  const result = (raw ?? {}) as McpCallResult
+  const text = (result.content ?? [])
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text ?? '')
+    .join('\n')
+  if (result.isError) throw new Error(text || '未白操作失败')
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { text }
+  }
+}
+
+function toPublicNote(note: NoteMeta): Record<string, unknown> {
+  return {
+    id: note.id,
+    title: note.title,
+    folder: note.folder,
+    file: note.file,
+    excerpt: note.excerpt,
+    createdAt: formatLocalIso(note.createdAt),
+    updatedAt: formatLocalIso(note.updatedAt),
+    hasImage: note.hasImage
+  }
+}
+
+function toPublicRecord(note: NoteRecord): Record<string, unknown> {
+  return { ...toPublicNote(note), content: note.content }
+}
+
+function makeTool(
+  name: string,
+  description: string,
+  parameters: Record<string, unknown>,
+  run: (args: unknown, exec: DshToolRunContext) => Promise<unknown>
+): DshToolDefinition {
+  return {
+    name,
+    description,
+    parameters,
+    host: 'independent',
+    output: OBJECT_OUTPUT,
+    execute: (args, exec) => run(args, exec)
+  }
+}
+
+export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
+  const todoHandlers = async () => {
+    const store = await runtime.getStore()
+    return createToolHandlers(store, { onActivity: () => undefined, now: () => Date.now() })
+  }
+
+  const tools: DshToolDefinition[] = [
+    makeTool(
+      'weibai_list_todos',
+      '查询本机未白的待办。可按某一天 date 或时间范围 from/to 查询，并按状态与关键字过滤；时间使用带时区的 ISO 8601 字符串。',
+      parametersOf(listTodosInput),
+      async (args) => {
+        const parsed = parseInput(listTodosInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).listTodos(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_create_todo',
+      '在本机未白中创建待办。kind=task 需要截止时间 dueAt；kind=event 需要开始时间 startAt 和结束时间 endAt，时间使用带时区的 ISO 8601 字符串。',
+      parametersOf(createTodoInput),
+      async (args) => {
+        const parsed = parseInput(createTodoInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).createTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_update_todo',
+      '修改本机未白中的一条待办。只传需要修改的字段（title、description、时间或 status）。',
+      parametersOf(updateTodoInput),
+      async (args) => {
+        const parsed = parseInput(updateTodoInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).updateTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_set_status',
+      '设置本机未白待办的状态：pending（待办）、done（完成）或 cancelled（已取消）。',
+      parametersOf(setStatusInput),
+      async (args) => {
+        const parsed = parseInput(setStatusInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).setStatus(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_delete_todo',
+      '永久删除本机未白中的一条待办及其附件。',
+      parametersOf(deleteTodoInput),
+      async (args) => {
+        const parsed = parseInput(deleteTodoInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).deleteTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_list_note_books',
+      '查看本机未白的笔记库（笔记空间）与总篇数。',
+      EMPTY_PARAMETERS,
+      async () => {
+        const vault = await runtime.getVault()
+        const payload = vault.getListPayload()
+        return { vault: payload.vaultPath, books: payload.books, revision: payload.revision }
+      }
+    ),
+    makeTool(
+      'weibai_list_note_folders',
+      '返回本机未白笔记库的文件夹树，count 为包含子文件夹的笔记数。',
+      EMPTY_PARAMETERS,
+      async () => {
+        const vault = await runtime.getVault()
+        const payload = vault.getListPayload()
+        return { vault: payload.vaultPath, folders: payload.folders, revision: payload.revision }
+      }
+    ),
+    makeTool(
+      'weibai_list_notes',
+      '按最近更新时间倒序列出本机未白的笔记，可按文件夹（包含子文件夹）和关键字过滤。',
+      parametersOf(listNotesInput),
+      async (args) => {
+        const parsed = parseInput(listNotesInput, args)
+        const vault = await runtime.getVault()
+        const keyword = parsed.keyword?.trim().toLowerCase() ?? ''
+        const folder =
+          parsed.folder?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') ?? ''
+        const notes: Record<string, unknown>[] = []
+        for (const meta of vault.listMeta()) {
+          if (folder && !(meta.folder === folder || meta.folder.startsWith(`${folder}/`))) continue
+          if (keyword) {
+            const record = vault.get(meta.id)
+            const haystack = `${meta.title}\n${meta.folder}\n${meta.excerpt}\n${record?.content ?? ''}`
+            if (!haystack.toLowerCase().includes(keyword)) continue
+          }
+          notes.push(toPublicNote(meta))
+          if (notes.length >= parsed.limit) break
+        }
+        return {
+          count: notes.length,
+          folder: folder || null,
+          notes,
+          vault: vault.vaultPath(),
+          revision: vault.currentRevision()
+        }
+      }
+    ),
+    makeTool(
+      'weibai_search_notes',
+      '在标题、文件夹和正文中搜索本机未白笔记，返回命中的笔记与摘要片段。',
+      parametersOf(searchNotesInput),
+      async (args) => {
+        const parsed = parseInput(searchNotesInput, args)
+        const vault = await runtime.getVault()
+        const hits = vault.search(parsed.query, parsed.limit)
+        return {
+          query: parsed.query,
+          count: hits.length,
+          hits: hits.map((hit) => ({
+            note: toPublicNote(hit.note),
+            snippet: hit.snippet,
+            score: hit.score
+          }))
+        }
+      }
+    ),
+    makeTool(
+      'weibai_grep_notes',
+      '用正则表达式在本机未白笔记正文中检索（不区分大小写），返回命中的笔记与片段。',
+      parametersOf(grepNotesInput),
+      async (args) => {
+        const parsed = parseInput(grepNotesInput, args)
+        const vault = await runtime.getVault()
+        const hits = await vault.grep(parsed.pattern, parsed.limit)
+        return {
+          pattern: parsed.pattern,
+          count: hits.length,
+          hits: hits.map((hit) => ({ note: toPublicNote(hit.note), snippet: hit.snippet }))
+        }
+      }
+    ),
+    makeTool(
+      'weibai_read_note',
+      '按 id 分段读取本机未白笔记的 Markdown 正文。offset 为段落序号，limit 为本次段数，query 可筛选段落。',
+      parametersOf(readNoteInput),
+      async (args) => {
+        const parsed = parseInput(readNoteInput, args)
+        const vault = await runtime.getVault()
+        const payload = vault.readForMcp(parsed.id, parsed.offset, parsed.limit, parsed.query)
+        if (!payload) throw new Error('笔记不存在')
+        return {
+          note: toPublicNote(payload.note),
+          chunks: payload.chunks,
+          content: payload.content,
+          offset: parsed.offset,
+          nextOffset: payload.nextOffset,
+          totalChunks: payload.totalChunks
+        }
+      }
+    ),
+    makeTool(
+      'weibai_create_note',
+      '在本机未白中创建一篇 Markdown 笔记。folder 为相对笔记库的文件夹路径，省略时放入未分类文件夹。',
+      parametersOf(createNoteInput),
+      async (args) => {
+        const parsed = parseInput(createNoteInput, args)
+        const vault = await runtime.getVault()
+        const note = await vault.create({
+          title: parsed.title,
+          content: parsed.content,
+          folder: parsed.folder
+        })
+        return { note: toPublicRecord(note) }
+      }
+    ),
+    makeTool(
+      'weibai_update_note',
+      '按 id 修改本机未白笔记的标题或整体替换 Markdown 正文，只传需要修改的字段。',
+      parametersOf(updateNoteInput),
+      async (args) => {
+        const parsed = parseInput(updateNoteInput, args)
+        const vault = await runtime.getVault()
+        const note = await vault.update({
+          id: parsed.id,
+          title: parsed.title,
+          content: parsed.content
+        })
+        return { note: toPublicRecord(note) }
+      }
+    ),
+    makeTool(
+      'weibai_move_note',
+      '把本机未白笔记移动到指定文件夹，文件夹不存在时自动创建，图片资源会一起移动。',
+      parametersOf(moveNoteInput),
+      async (args) => {
+        const parsed = parseInput(moveNoteInput, args)
+        const vault = await runtime.getVault()
+        const note = await vault.move(parsed.id, parsed.folder)
+        return { note: toPublicRecord(note) }
+      }
+    ),
+    makeTool(
+      'weibai_create_note_folder',
+      '在本机未白笔记库中创建文件夹，返回最新的文件夹树。',
+      parametersOf(noteFolderInput),
+      async (args) => {
+        const parsed = parseInput(noteFolderInput, args)
+        const vault = await runtime.getVault()
+        const folders = await vault.createFolder(parsed.folder)
+        return { folders }
+      }
+    ),
+    makeTool(
+      'weibai_delete_note',
+      '把本机未白笔记移到回收站，可在未白笔记管理窗口中恢复或彻底删除。',
+      parametersOf(deleteNoteInput),
+      async (args) => {
+        const parsed = parseInput(deleteNoteInput, args)
+        const vault = await runtime.getVault()
+        const existing = vault.get(parsed.id)
+        if (!existing) throw new Error('笔记不存在')
+        await vault.remove(parsed.id)
+        return { deleted: true, id: parsed.id, trashed: true }
+      }
+    )
+  ]
+
+  return tools
+}

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, mkdir, stat, unlink } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
-import type { Attachment } from '../../shared/todo'
+import type { Attachment } from '../shared/todo'
 import { atomicWriteFile } from './atomic'
 import type { TodoStore } from './store'
 

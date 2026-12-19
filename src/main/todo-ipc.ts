@@ -16,9 +16,9 @@ import {
   importAttachmentUploads,
   removeImportedAttachments,
   type AttachmentUpload
-} from './data/attachments'
-import { TodoValidationError } from './data/errors'
-import type { TodoStore } from './data/store'
+} from '../core/attachments'
+import { TodoValidationError } from '../core/errors'
+import type { TodoStore } from '../core/store'
 
 export interface TodoIpcHandle {
   dispose(): void
