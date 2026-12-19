@@ -45,6 +45,31 @@ export function FocusLayoutIcon() {
   )
 }
 
+export function MinimizeIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5.5 12h13" />
+    </svg>
+  )
+}
+
+export function MaximizeIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="13" height="13" rx="0.8" />
+    </svg>
+  )
+}
+
+export function RestoreIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4.5" y="7.5" width="12" height="12" rx="0.8" />
+      <path d="M8 7.5V4.5h11.5V16H16.5" />
+    </svg>
+  )
+}
+
 export function ChevronLeftIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">

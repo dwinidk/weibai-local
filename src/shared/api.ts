@@ -32,6 +32,7 @@ import type {
   McpServiceError,
   McpState,
   McpTransport,
+  NotesWindowState,
   PrefsPatch,
   ScreenArea,
   ShellState,
@@ -58,6 +59,10 @@ export interface AppApi {
   closeImageViewer(): void
   openNotesManager(request: NotesManagerRequest): void
   closeNotesManager(): void
+  minimizeNotesWindow(): void
+  toggleMaximizeNotesWindow(): Promise<NotesWindowState>
+  getNotesWindowState(): Promise<NotesWindowState>
+  onNotesWindowState(listener: (state: NotesWindowState) => void): () => void
   getNotes(): Promise<NoteListPayload>
   getNote(id: string): Promise<NoteRecord | null>
   createNote(input: NoteCreateInput): Promise<NoteRecord>

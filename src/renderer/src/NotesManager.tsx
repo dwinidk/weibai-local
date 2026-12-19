@@ -10,7 +10,10 @@ import {
   BrandMark,
   CloseIcon,
   FocusLayoutIcon,
+  MaximizeIcon,
+  MinimizeIcon,
   PlusIcon,
+  RestoreIcon,
   SearchIcon,
   TrashIcon
 } from './icons'
@@ -74,6 +77,7 @@ export default function NotesManager({
   const [editorReadyEpoch, setEditorReadyEpoch] = useState(0)
   const [vaultError, setVaultError] = useState('')
   const [toast, setToast] = useState('')
+  const [windowMaximized, setWindowMaximized] = useState(false)
 
   const selectedRef = useRef<NoteRecord | null>(null)
   const titleRef = useRef('')
@@ -125,6 +129,23 @@ export default function NotesManager({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void window.api
+      .getNotesWindowState()
+      .then((state) => {
+        if (active) setWindowMaximized(state.maximized)
+      })
+      .catch(() => undefined)
+    const offState = window.api.onNotesWindowState((state) => {
+      setWindowMaximized(state.maximized)
+    })
+    return () => {
+      active = false
+      offState()
     }
   }, [])
 
@@ -440,6 +461,15 @@ export default function NotesManager({
     window.api.closeNotesManager()
   }
 
+  async function toggleWindowMaximize(): Promise<void> {
+    try {
+      const state = await window.api.toggleMaximizeNotesWindow()
+      setWindowMaximized(state.maximized)
+    } catch {
+      // 窗口已关闭或切换瞬间忽略，状态事件会继续同步。
+    }
+  }
+
   const handleEditorReady = useCallback(() => {
     setEditorReadyEpoch((value) => value + 1)
   }, [])
@@ -699,9 +729,36 @@ export default function NotesManager({
           >
             <FocusLayoutIcon />
           </button>
-          <button type="button" className="nm-icon-btn" aria-label="关闭" title="关闭" onClick={() => void closeWindow()}>
-            <CloseIcon />
-          </button>
+          <div className="nm-window-controls" role="group" aria-label="窗口控制">
+            <button
+              type="button"
+              className="nm-icon-btn nm-window-btn"
+              aria-label="最小化窗口"
+              title="最小化"
+              onClick={() => window.api.minimizeNotesWindow()}
+            >
+              <MinimizeIcon />
+            </button>
+            <button
+              type="button"
+              className="nm-icon-btn nm-window-btn"
+              aria-label={windowMaximized ? '还原窗口' : '最大化窗口'}
+              title={windowMaximized ? '还原' : '最大化'}
+              aria-pressed={windowMaximized}
+              onClick={() => void toggleWindowMaximize()}
+            >
+              {windowMaximized ? <RestoreIcon /> : <MaximizeIcon />}
+            </button>
+            <button
+              type="button"
+              className="nm-icon-btn nm-window-btn nm-window-btn--close"
+              aria-label="关闭窗口"
+              title="关闭"
+              onClick={() => void closeWindow()}
+            >
+              <CloseIcon />
+            </button>
+          </div>
         </div>
       </header>
 

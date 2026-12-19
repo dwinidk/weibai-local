@@ -19,6 +19,10 @@ export interface ShellState {
   offsetRatio: number
 }
 
+export interface NotesWindowState {
+  maximized: boolean
+}
+
 export interface DragPoint {
   screenX: number
   screenY: number

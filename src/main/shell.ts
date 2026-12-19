@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type {
   DockEdge,
   DragPoint,
+  NotesWindowState,
   ScreenArea,
   ScreenDisplay,
   ShellMode,
@@ -88,6 +89,10 @@ export class ShellController {
       }
     })
 
+    // 笔记窗口进入/退出最大化时同步给渲染层，按钮图标与窗口实际状态保持一致。
+    win.on('maximize', () => this.emitNotesWindowState())
+    win.on('unmaximize', () => this.emitNotesWindowState())
+
     this.startTopmostWatch()
     this.registerIpc()
   }
@@ -132,6 +137,7 @@ export class ShellController {
   openNotesManager(request: NotesManagerRequest): void {
     if (this.win.isDestroyed()) return
     if (this.notesMode) {
+      if (this.win.isMinimized()) this.win.restore()
       this.win.webContents.send('notes:manager-request', request)
       this.win.show()
       this.win.focus()
@@ -164,6 +170,9 @@ export class ShellController {
     this.notesBackup = null
     this.clearAnimTimers()
     this.win.setOpacity(0)
+    // 最大化或最小化状态下返回待办外壳前，先恢复普通窗口，避免把全屏尺寸带回去。
+    if (this.win.isMaximized()) this.win.unmaximize()
+    if (this.win.isMinimized()) this.win.restore()
     this.win.setMinimumSize(0, 0)
     this.win.setResizable(false)
     this.win.setMinimizable(false)
@@ -181,6 +190,25 @@ export class ShellController {
     this.emitState()
     this.win.webContents.send('notes:manager-closed')
     this.scheduleReveal(400)
+  }
+
+  private getNotesWindowState(): NotesWindowState {
+    return { maximized: !this.win.isDestroyed() && this.win.isMaximized() }
+  }
+
+  private emitNotesWindowState(): void {
+    if (this.win.isDestroyed() || !this.notesMode) return
+    this.win.webContents.send('notes:window-state', this.getNotesWindowState())
+  }
+
+  private toggleNotesWindowMaximize(): NotesWindowState {
+    if (this.win.isDestroyed() || !this.notesMode) return { maximized: false }
+    if (this.win.isMaximized()) {
+      this.win.unmaximize()
+    } else {
+      this.win.maximize()
+    }
+    return this.getNotesWindowState()
   }
 
   prepareQuit(): void {
@@ -224,6 +252,22 @@ export class ShellController {
     ipcMain.on('shell:layout-ready', (event) => {
       this.assertSender(event.sender)
       this.revealWindow()
+    })
+
+    ipcMain.handle('notes:window-state', (event) => {
+      this.assertSender(event.sender)
+      return this.getNotesWindowState()
+    })
+
+    ipcMain.on('notes:window-minimize', (event) => {
+      this.assertSender(event.sender)
+      if (!this.notesMode || this.win.isDestroyed()) return
+      this.win.minimize()
+    })
+
+    ipcMain.handle('notes:window-toggle-maximize', (event) => {
+      this.assertSender(event.sender)
+      return this.toggleNotesWindowMaximize()
     })
 
     ipcMain.handle('tile:drag-start', (event) => {

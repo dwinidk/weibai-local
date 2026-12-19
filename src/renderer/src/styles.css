@@ -6420,6 +6420,34 @@ button:disabled {
   height: 15px;
 }
 
+.nm-window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 5px;
+  padding-left: 8px;
+  border-left: 1px solid var(--notes-header-sep);
+}
+
+.nm-window-btn {
+  width: 30px;
+  height: 28px;
+  border-radius: 4px;
+}
+
+.nm-window-btn .icon {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.55;
+}
+
+.nm-window-btn--close:hover,
+[data-skin='fluorite'] .nm-window-btn--close:hover,
+[data-theme='night'][data-skin='fluorite'] .nm-window-btn--close:hover {
+  background: #d6544d;
+  color: #fff;
+}
+
 .nm-body {
   flex: 1;
   min-height: 0;

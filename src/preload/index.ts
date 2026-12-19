@@ -34,6 +34,7 @@ import type {
   McpServiceError,
   McpState,
   McpTransport,
+  NotesWindowState,
   PrefsPatch,
   ScreenArea,
   ShellState,
@@ -85,6 +86,13 @@ const api: AppApi = {
   closeNotesManager: () => {
     ipcRenderer.send('notes:close-manager')
   },
+  minimizeNotesWindow: () => {
+    ipcRenderer.send('notes:window-minimize')
+  },
+  toggleMaximizeNotesWindow: () =>
+    ipcRenderer.invoke('notes:window-toggle-maximize') as Promise<NotesWindowState>,
+  getNotesWindowState: () =>
+    ipcRenderer.invoke('notes:window-state') as Promise<NotesWindowState>,
   getNotes: () => ipcRenderer.invoke('notes:list') as Promise<NoteListPayload>,
   getNote: (id: string) => ipcRenderer.invoke('notes:get', id) as Promise<NoteRecord | null>,
   createNote: (input: NoteCreateInput) =>
@@ -135,6 +143,14 @@ const api: AppApi = {
     ipcRenderer.on('notes:manager-before-close', handler)
     return () => {
       ipcRenderer.off('notes:manager-before-close', handler)
+    }
+  },
+  onNotesWindowState: (listener: (state: NotesWindowState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: NotesWindowState): void =>
+      listener(state)
+    ipcRenderer.on('notes:window-state', handler)
+    return () => {
+      ipcRenderer.off('notes:window-state', handler)
     }
   },
   getPrefs: () => ipcRenderer.invoke('prefs:get') as Promise<AppPrefs>,
