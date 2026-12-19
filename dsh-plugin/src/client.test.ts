@@ -7,27 +7,58 @@ vi.mock('./milkdown-editor', () => ({ default: () => null }))
 import { WeibaiPanel, apply, inject } from './client'
 import { WEIBAI_CSS } from './styles'
 
-describe('WeibaiPanel full-screen workspace', () => {
-  it('renders the Weibai local/cloud hybrid shell with rail and todos workspace', () => {
+describe('WeibaiPanel local workspace shell', () => {
+  it('uses a full-width Weibai topbar and todo workspace instead of a mostly empty rail', () => {
     const html = renderToStaticMarkup(React.createElement(WeibaiPanel))
     expect(html).toContain('class="wb-app"')
     expect(html).toContain('data-wb-theme=')
     expect(html).toContain('data-wb-skin="paper"')
-    expect(html).toContain('wb-skin-btn')
+    expect(html).toContain('wb-topbar')
     expect(html).toContain('wb-brand-frame')
-    expect(html).toContain('data-wb-skin="paper"')
-    expect(html.match(/wb-skin-btn/g)?.length).toBeGreaterThanOrEqual(3)
-    expect(html).toContain('class="wb-rail"')
-    expect(html).toContain('class="wb-brand-mark"')
-    expect(html).toContain('class="wb-todos-view"')
-    expect(html).toContain('--wb-serif')
+    expect(html).toContain('wb-switch-tab')
+    expect(html).toContain('wb-todos-view')
     expect(html).toContain('Personal Todos')
     expect(html).toContain('未白')
+    expect(html).not.toContain('class="wb-rail"')
+    expect(html).not.toContain('class="wb-focus-btn')
+    expect(html).toContain('aria-haspopup="menu"')
+    expect(html.match(/role="menuitemradio"/g)).toHaveLength(3)
+    expect(html).toContain('wb-skin-dot--paper')
+    expect(html).toContain('wb-skin-dot--mist')
+    expect(html).toContain('wb-skin-dot--fluorite')
   })
 
-  it('registers tab and panel and injects enterFullscreen', () => {
+  it('renders the local notes three-column layout with a focus-writing toggle', () => {
+    const html = renderToStaticMarkup(React.createElement(WeibaiPanel, { defaultTab: 'notes' }))
+    expect(html).toContain('wb-notes-layout')
+    expect(html).toContain('class="wb-folders"')
+    expect(html).toContain('class="wb-index"')
+    expect(html).toContain('class="wb-editor-pane"')
+    expect(html).toContain('class="wb-outline"')
+    expect(html).toContain('全部笔记')
+    expect(html).toContain('选择一篇笔记')
+    expect(html).toContain('wb-focus-btn')
+    expect(html).toContain('aria-label="进入专注写作模式"')
+    expect(html).toContain('aria-pressed="false"')
+    expect(html).toContain('id="wb-note-outline"')
+    expect(html).toContain('aria-hidden="true"')
+    expect(html).not.toContain('wb-notes-layout is-focus')
+  })
+
+  it('reflects the persisted focus-writing state on first render', () => {
+    const html = renderToStaticMarkup(React.createElement(WeibaiPanel, { defaultTab: 'notes', defaultFocusMode: true }))
+    expect(html).toContain('wb-notes-layout is-focus')
+    expect(html).toContain('wb-focus-btn is-active')
+    expect(html).toContain('aria-label="退出专注写作模式"')
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).toContain('aria-hidden="false"')
+    expect(html).toContain('还没有目录')
+  })
+
+  it('registers the right tab, right panel, main panel and left sidebar entry', () => {
     let entered = false
     const registered: unknown[][] = []
+    const slotOptions: Record<string, Record<string, unknown>> = {}
     let injected: { enterFullscreen?: () => void } = {}
     const ctx = {
       effect: (callback: () => void | (() => void)) => { callback() },
@@ -36,9 +67,12 @@ describe('WeibaiPanel full-screen workspace', () => {
       slots: {
         inject: (_name: string, callback: () => () => void) => callback(),
         register: (options: Record<string, unknown>, _component: unknown) => {
-          registered.push(['slot', options.name, options.key])
-          const injectFn = options.inject as () => { enterFullscreen?: () => void }
-          injected = injectFn()
+          slotOptions[options.name as string] = options
+          registered.push(['slot', options.name, options.key ?? options.id])
+          if (typeof options.inject === 'function') {
+            const injectFn = options.inject as () => { enterFullscreen?: () => void }
+            injected = injectFn()
+          }
           return () => undefined
         }
       }
@@ -47,13 +81,20 @@ describe('WeibaiPanel full-screen workspace', () => {
     expect(inject).toEqual(['slots', 'sidebarRightTabs', 'sidebarRight'])
     expect(registered).toEqual([
       ['tab', 'weibai', 'extension'],
-      ['slot', 'sidebar.right.pane.tab', 'weibai-dsh-plugin']
+      ['slot', 'sidebar.right.pane.tab', 'weibai-dsh-plugin'],
+      ['slot', 'main', 'weibai'],
+      ['slot', 'sidebar.panellist', 'weibai']
     ])
+    const sidebarEntry = slotOptions['sidebar.panellist']
+    expect(sidebarEntry.order).toBe(30)
+    expect((sidebarEntry.label as () => string)()).toBe('未白本地版')
+    expect(slotOptions.main.key).toBe(sidebarEntry.id)
+    expect(slotOptions.main.inject).toBeUndefined()
     injected.enterFullscreen?.()
     expect(entered).toBe(true)
   })
 
-  it('keeps local Weibai notes tokens and skin-specific radii', () => {
+  it('keeps local Weibai notes tokens, skin radii and container-query responsiveness', () => {
     expect(WEIBAI_CSS).toContain('--wb-surface: #f4f1e7')
     expect(WEIBAI_CSS).toContain('--wb-surface: #1f2522')
     expect(WEIBAI_CSS).toContain('--wb-ink: #26342e')
@@ -64,5 +105,8 @@ describe('WeibaiPanel full-screen workspace', () => {
     expect(WEIBAI_CSS).toContain('--wb-search-radius: 17px')
     expect(WEIBAI_CSS).toContain('--wb-focus: #587970')
     expect(WEIBAI_CSS).toContain('linear-gradient(155deg, rgb(246 251 252 / 92%)')
+    expect(WEIBAI_CSS).toContain('@container wb (max-width: 619px)')
+    expect(WEIBAI_CSS).toContain('.wb-outline-inner')
+    expect(WEIBAI_CSS).not.toContain('.wb-rail {')
   })
 })

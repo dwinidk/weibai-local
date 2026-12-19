@@ -6,3 +6,9 @@ shots/
 .DS_Store
 .cache/
 release/
+.tmp/
+.env
+.env.*
+!.env.example
+dsh-plugin/.client-build/
+*.tsbuildinfo

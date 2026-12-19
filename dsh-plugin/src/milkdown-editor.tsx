@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactElement } from 'react'
+import { Component, useEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import {
   defaultValueCtx,
@@ -25,12 +25,14 @@ export interface WeibaiMilkdownEditorProps {
   initialMarkdown: string
   onChange(markdown: string): void
   onError(message: string): void
+  onReady?: () => void
 }
 
 const EDITOR_CSS = `
-.weibai-milkdown { min-height: 0; padding: 0; border: 0; background: transparent; }
-.weibai-milkdown .milkdown { display: block; }
-.weibai-milkdown__content { flex: 1; width: 100%; max-width: 800px; margin: 0 auto; min-height: 300px; outline: 0; color: var(--wb-ink); font-family: var(--wb-sans); font-size: 15px; font-weight: 400; line-height: 2.05; word-break: break-word; }
+.weibai-milkdown { width: 100%; min-height: 0; padding: 0; border: 0; background: transparent; }
+.weibai-milkdown [data-milkdown-root], .weibai-milkdown .milkdown { display: block; width: 100%; }
+.weibai-milkdown__content { width: 100%; max-width: var(--wb-note-measure, 800px); margin: 0 auto; min-height: 300px; outline: 0; color: var(--wb-ink); font-family: var(--wb-sans); font-size: 15px; font-weight: 400; line-height: 2.05; user-select: text; word-break: break-word; }
+.weibai-milkdown__content:focus-visible { outline: 0; }
 .weibai-milkdown__content > :first-child { margin-top: 0; }
 .weibai-milkdown__content p { min-height: 1em; margin: 0 0 0.8em; }
 .weibai-milkdown__content h1, .weibai-milkdown__content h2, .weibai-milkdown__content h3, .weibai-milkdown__content h4 { margin: 1.25em 0 0.55em; color: var(--wb-ink); font-family: var(--wb-serif); font-weight: 700; }
@@ -45,18 +47,24 @@ const EDITOR_CSS = `
 .weibai-milkdown__content ul > li { position: relative; list-style: none; }
 .weibai-milkdown__content ul > li::before { content: ''; position: absolute; left: -14px; top: 1.02em; width: 4px; height: 4px; border-radius: 50%; background: var(--wb-green); }
 .weibai-milkdown__content ul > li[data-item-type='task']::before { display: none; }
+.weibai-milkdown__content li[data-item-type='task'] { list-style: none; }
+.weibai-milkdown__content li[data-item-type='task'] > input.milkdown-task-checkbox { float: left; width: 13px; height: 13px; margin: 0.62em 0.5em 0 -1.4em; border-radius: 3px; accent-color: var(--wb-green); }
+.weibai-milkdown__content li[data-item-type='task'][data-checked='true'] { color: var(--wb-text-secondary); text-decoration: line-through; text-decoration-color: var(--wb-text-tertiary); }
 .weibai-milkdown__content blockquote { margin: 0.8em 0; padding: 0 0 0 16px; border-left: 2px solid var(--wb-green); color: var(--wb-text-secondary); }
 .weibai-milkdown__content code { padding: 0.15em 0.4em; border-radius: 4px; background: var(--wb-elevated); color: var(--wb-green); font-family: var(--wb-mono); font-size: 0.88em; }
 .weibai-milkdown__content pre { margin: 0.8em 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--wb-border); border-radius: calc(var(--wb-image-radius) - 2px); background: var(--wb-elevated); }
 .weibai-milkdown__content pre code { padding: 0; background: transparent; color: var(--wb-ink); font-size: 13px; line-height: 1.7; }
-.weibai-milkdown__content img { max-width: 100%; height: auto; border-radius: var(--wb-image-radius); display: block; margin: 0.8em 0; }
+.weibai-milkdown__content img { max-width: 100%; height: auto; margin: 0.5em 0; border-radius: var(--wb-image-radius); display: block; }
+.weibai-milkdown__content img:not([src]) { visibility: hidden; }
 .weibai-milkdown__content a { color: var(--wb-green); text-decoration: underline; text-underline-offset: 2px; }
-.weibai-milkdown__content hr { border: none; border-top: 1px solid var(--wb-border); margin: 1.2em 0; }
-.weibai-milkdown__content p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--wb-text-tertiary); float: left; height: 0; pointer-events: none; }
+.weibai-milkdown__content hr { margin: 1.4em 0; border: 0; border-top: 1px dashed var(--wb-separator); }
+.weibai-milkdown__content table { margin: 0.8em 0; border-collapse: collapse; font-size: 13px; }
+.weibai-milkdown__content th, .weibai-milkdown__content td { padding: 5px 10px; border: 1px solid var(--wb-border); vertical-align: top; }
+.weibai-milkdown__content th { background: var(--wb-elevated); font-weight: 600; text-align: left; }
+.weibai-milkdown__content p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--wb-text-tertiary); pointer-events: none; }
+.weibai-milkdown__content ::selection { background: var(--wb-green-soft); background: color-mix(in srgb, var(--wb-green) 24%, transparent); }
 .weibai-milkdown__loading { color: var(--wb-text-tertiary); padding: 12px 2px; font-family: var(--wb-mono); font-size: 10px; }
 `
-
-
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -73,11 +81,7 @@ const placeholderPlugin = $prose(
       props: {
         decorations(state) {
           const first = state.doc.firstChild
-          if (
-            state.doc.childCount === 1 &&
-            first?.type.name === 'paragraph' &&
-            first.content.size === 0
-          ) {
+          if (state.doc.childCount === 1 && first?.type.name === 'paragraph' && first.content.size === 0) {
             return DecorationSet.create(state.doc, [
               Decoration.node(0, first.nodeSize, {
                 class: 'is-editor-empty',
@@ -95,12 +99,15 @@ function EditorSurface({
   noteId,
   initialMarkdown,
   onChange,
-  onError
+  onError,
+  onReady
 }: WeibaiMilkdownEditorProps): ReactElement {
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const bridgeRef = useRef<ReturnType<typeof createNoteImageBridge> | null>(null)
   if (!bridgeRef.current) bridgeRef.current = createNoteImageBridge(noteId, initialMarkdown)
   const bridge = bridgeRef.current
@@ -155,6 +162,7 @@ function EditorSurface({
     if (loading) return
     const timer = window.setTimeout(() => {
       readyRef.current = true
+      if (onReadyRef.current) onReadyRef.current()
     }, 0)
     return () => window.clearTimeout(timer)
   }, [loading])
@@ -168,10 +176,36 @@ function EditorSurface({
   )
 }
 
+class EditorErrorBoundary extends Component<{ children: ReactNode; onError: (message: string) => void }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  componentDidCatch(error: Error): void {
+    this.props.onError(error.message || '编辑器加载失败')
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) {
+      return (
+        <div className="weibai-milkdown">
+          <style>{EDITOR_CSS}</style>
+          <div className="weibai-milkdown__loading" role="alert">编辑器未能加载。切换到其他笔记后再回来即可重试。</div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export default function WeibaiMilkdownEditor(props: WeibaiMilkdownEditorProps): ReactElement {
   return (
     <MilkdownProvider>
-      <EditorSurface {...props} />
+      <EditorErrorBoundary onError={props.onError}>
+        <EditorSurface {...props} />
+      </EditorErrorBoundary>
     </MilkdownProvider>
   )
 }

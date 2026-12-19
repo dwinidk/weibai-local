@@ -1,6 +1,6 @@
 {
   "name": "weibai-dsh-plugin",
-  "version": "0.6.1",
+  "version": "0.6.3",
   "description": "Use Weibai local notes and todos from DeepSeek Harness.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,8 @@
     "dist/client.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "README.md"
+    "README.md",
+    "docs"
   ],
   "engines": {
     "dsh": ">=0.3.0-rc.1 <0.4.0"
