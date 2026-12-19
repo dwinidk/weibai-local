@@ -22,12 +22,12 @@ npm run plugin:build
 npm run plugin:pack
 ```
 
-产物为 `release/weibai-dsh-plugin-0.5.0.tgz`。
+产物为 `release/weibai-dsh-plugin-0.6.1.tgz`。
 
 ## 安装到 DSH profile
 
 ```powershell
-dsh plugin --profile web add .\release\weibai-dsh-plugin-0.5.0.tgz
+dsh plugin --profile web add .\release\weibai-dsh-plugin-0.6.1.tgz
 ```
 
 安装后若 DSH 已在运行：刷新页面；如果侧栏还没出现「未白」，打开 插件 -> 未白本地版，先关闭再开启一次即可让运行中的 DSH 识别新加入的浏览器端页签。
@@ -49,6 +49,13 @@ dsh plugin --profile web add .\release\weibai-dsh-plugin-0.5.0.tgz
   config:
     dataDir: D:\my-weibai-data
 ```
+
+## 设计规范对齐
+
+- 颜色、三套皮肤与日/夜模式取自本地版 notes-ui-spec 1.1.0 的 `--notes-*` / 皮肤 tokens；组件规则不写死颜色。
+- 尺寸与排版对齐本地笔记管理器：Sidebar 210px（窄屏 180px）、索引 286px（窄屏 260px）、正文行宽 800px、正文 15px / 行高 2.05、标题 28px、列表与卡片圆角按皮肤区分。
+- 面板表面保留三套皮肤的材质差异：纸张 4px 纸纹、雾蓝玻璃渐变与内高光、荧石斜向高光与酸黄强调。
+- 遵循通用规范：16px 图标网格、1.4 描边、focus-visible 焦点环、`prefers-reduced-motion` 降级、aria 状态与滚动条规范。
 
 ## 说明
 

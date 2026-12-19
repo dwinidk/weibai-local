@@ -90,8 +90,8 @@ function errorText(err: unknown): string {
 
 function BrandMark({ variant, className }: { variant: 'todo' | 'notes'; className?: string }): ReactElement {
   return (
-    <svg className={className} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="2.75" y="2.75" width="26.5" height="26.5" rx="1.5" />
+    <svg className={className} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect className="wb-brand-frame" x="2.75" y="2.75" width="26.5" height="26.5" rx="1.5" />
       {variant === 'notes' ? (
         <>
           <path d="M10.5 8.5H18l3.5 3.5v11h-11z" />
@@ -104,7 +104,7 @@ function BrandMark({ variant, className }: { variant: 'todo' | 'notes'; classNam
           <path d="M18 7h7v7h-7v-4h4v1.5" />
           <path d="M14 25H7v-7h7v4h-4v-1.5" />
           <path d="M18 25h7v-7h-7v4h4v-1.5" />
-          <path d="m16 12.5 3.5 3.5-3.5 3.5-3.5-3.5 3.5-3.5Z" fill="currentColor" fillOpacity="0.16" />
+          <path className="wb-brand-center" d="m16 12.5 3.5 3.5-3.5 3.5-3.5-3.5 3.5-3.5Z" />
         </>
       )}
     </svg>
@@ -113,7 +113,7 @@ function BrandMark({ variant, className }: { variant: 'todo' | 'notes'; classNam
 
 function TodoIcon(): ReactElement {
   return (
-    <svg className="wb-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="wb-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
       <path d="m5.2 8 1.9 1.9 3.7-4" />
     </svg>
@@ -122,7 +122,7 @@ function TodoIcon(): ReactElement {
 
 function NoteIcon(): ReactElement {
   return (
-    <svg className="wb-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="wb-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M4 2.5h5l3 3v8H4z" />
       <path d="M9 2.5v3h3M6 8h4M6 10.5h3" />
     </svg>
@@ -158,7 +158,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     const el = rootRef.current
     if (!el) return
     const probe = document.createElement('span')
-    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;color:var(--dsw-alias-label-primary,#26312e)'
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;color:var(--dsw-alias-label-primary)'
     el.appendChild(probe)
     const lum = colorLuminance(getComputedStyle(probe).color)
     probe.remove()
@@ -354,10 +354,10 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
           </div>
         </div>
         <nav className="wb-nav" aria-label="未白导航">
-          <button type="button" className={'wb-nav-item' + (tab === 'todos' ? ' is-active' : '')} onClick={() => setTab('todos')}>
+          <button type="button" className={'wb-nav-item' + (tab === 'todos' ? ' is-active' : '')} aria-current={tab === 'todos' ? 'page' : undefined} onClick={() => setTab('todos')}>
             <TodoIcon /><span>待办</span><span className="wb-nav-count">{pendingCount}</span>
           </button>
-          <button type="button" className={'wb-nav-item' + (tab === 'notes' ? ' is-active' : '')} onClick={() => setTab('notes')}>
+          <button type="button" className={'wb-nav-item' + (tab === 'notes' ? ' is-active' : '')} aria-current={tab === 'notes' ? 'page' : undefined} onClick={() => setTab('notes')}>
             <NoteIcon /><span>笔记</span><span className="wb-nav-count">{notesCount}</span>
           </button>
         </nav>
@@ -379,9 +379,9 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
           <div className="wb-rail-path" title={overview?.dataDir}>{overview?.dataDir ?? '读取中…'}</div>
           <div className="wb-rail-label">Skin · 皮肤</div>
           <div className="wb-skin-row" role="group" aria-label="未白皮肤">
-            <button type="button" className={'wb-skin-btn' + (skin === 'paper' ? ' is-active' : '')} aria-pressed={skin === 'paper'} title="未白皮肤：纸张" onClick={() => setSkinOverride('paper')}><span className="wb-skin-dot" style={{ background: '#d8cfb8' }} />纸张</button>
-            <button type="button" className={'wb-skin-btn' + (skin === 'mist' ? ' is-active' : '')} aria-pressed={skin === 'mist'} title="未白皮肤：雾蓝" onClick={() => setSkinOverride('mist')}><span className="wb-skin-dot" style={{ background: '#8bb3bf' }} />雾蓝</button>
-            <button type="button" className={'wb-skin-btn' + (skin === 'fluorite' ? ' is-active' : '')} aria-pressed={skin === 'fluorite'} title="未白皮肤：荧石" onClick={() => setSkinOverride('fluorite')}><span className="wb-skin-dot" style={{ background: '#dceb45' }} />荧石</button>
+            <button type="button" className={'wb-skin-btn' + (skin === 'paper' ? ' is-active' : '')} aria-pressed={skin === 'paper'} title="未白皮肤：纸张" onClick={() => setSkinOverride('paper')}><span className="wb-skin-dot wb-skin-dot--paper" />纸张</button>
+            <button type="button" className={'wb-skin-btn' + (skin === 'mist' ? ' is-active' : '')} aria-pressed={skin === 'mist'} title="未白皮肤：雾蓝" onClick={() => setSkinOverride('mist')}><span className="wb-skin-dot wb-skin-dot--mist" />雾蓝</button>
+            <button type="button" className={'wb-skin-btn' + (skin === 'fluorite' ? ' is-active' : '')} aria-pressed={skin === 'fluorite'} title="未白皮肤：荧石" onClick={() => setSkinOverride('fluorite')}><span className="wb-skin-dot wb-skin-dot--fluorite" />荧石</button>
           </div>
           <div className="wb-rail-actions">
             <button type="button" className="wb-chip-btn" disabled={loading} onClick={() => void refresh()}>{loading ? '刷新中' : '刷新'}</button>
@@ -390,7 +390,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
         </div>
       </aside>
       <main className="wb-main">
-        {error ? <div className="wb-error-banner">{error}</div> : null}
+        {error ? <div className="wb-error-banner" role="alert">{error}</div> : null}
         {tab === 'todos' ? (
           <div className="wb-todos-view">
             <div className="wb-todos-inner">
@@ -447,12 +447,8 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
           <div className="wb-notes-layout">
             <section className="wb-index" aria-label="笔记列表">
               <div className="wb-index-head">
-                <div>
-                  <div className="wb-kicker">Personal Notes</div>
-                  <h1 className="wb-serif-title">笔记</h1>
-                  <div className="wb-index-sub">{folderFilter ? '文件夹 · ' + folderFilter : '共 ' + notesCount + ' 篇'}</div>
-                </div>
-                <button type="button" className="wb-btn wb-btn-primary" disabled={busy} onClick={() => void createNote()}>新建</button>
+                <div className="wb-list-title" title={folderFilter ? '文件夹 · ' + folderFilter : '全部笔记'}>笔记</div>
+                <button type="button" className="wb-new-btn" disabled={busy} onClick={() => void createNote()}>＋ 新建</button>
               </div>
               <div className="wb-search-wrap">
                 <input className="wb-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、文件夹或摘要" aria-label="筛选笔记" />
@@ -507,7 +503,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
           </div>
         )}
       </main>
-      {notice ? <div className="wb-toast">{notice}</div> : null}
+      {notice ? <div className="wb-toast" role="status" aria-live="polite">{notice}</div> : null}
     </div>
   )
 }

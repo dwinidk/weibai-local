@@ -15,11 +15,15 @@ describe('withFileLock', () => {
     roots.push(root)
     const lock = join(root, '.weibai', 'test.lock')
     const events: string[] = []
+    let markFirstStarted: (() => void) | undefined
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve })
     const first = withFileLock(lock, async () => {
       events.push('a-start')
+      markFirstStarted?.()
       await new Promise((resolve) => setTimeout(resolve, 70))
       events.push('a-end')
     })
+    await firstStarted
     const second = withFileLock(lock, async () => {
       events.push('b-start')
       events.push('b-end')
