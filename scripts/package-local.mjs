@@ -43,8 +43,8 @@ run(process.execPath, [
   `--config.electronDist=${path.relative(root, electronDist)}`
 ])
 
-const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-const exeName = `未白-${version}-portable.exe`
+// 固定产物名：文件关联指向这个稳定路径，升级版本时不能改变文件名。
+const exeName = '未白-portable.exe'
 const built = path.join(outDir, exeName)
 const target = path.join(root, 'release', exeName)
 

@@ -6,6 +6,7 @@ import {
   BrandMark,
   CheckIcon,
   CloseIcon,
+  CorePulseIcon,
   FocusLayoutIcon,
   MoonIcon,
   NoteIcon,
@@ -16,8 +17,9 @@ import {
   SunIcon,
   TodoIcon
 } from './icons'
+import { FocusWorkbench } from './focus-workbench'
 import WeibaiMilkdownEditor from './milkdown-editor'
-import { clearSavedNoteDraft, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
+import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
 import { WEIBAI_CSS } from './styles'
 import { TodoTimebar } from './todo-timebar'
 import {
@@ -33,7 +35,7 @@ import {
   type TodoTimeScope
 } from './todo-time'
 
-type WbTab = 'todos' | 'notes'
+type WbTab = 'todos' | 'notes' | 'focus'
 type WbTheme = 'light' | 'dark'
 type WbSkin = 'paper' | 'mist' | 'fluorite'
 type TodoStatus = 'pending' | 'done' | 'cancelled'
@@ -534,6 +536,8 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const fullscreenRequestedRef = useRef(false)
   const draftRestoredRef = useRef(false)
+  // 打开/新建/保存时的服务端 updatedAt；保存必须带它，避免跨窗口旧稿覆盖新稿。
+  const baseUpdatedAtRef = useRef<number | null>(null)
   const noticeTimerRef = useRef<number | null>(null)
   const refreshSeqRef = useRef(0)
   const skinBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -545,6 +549,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const scrollLockRef = useRef<{ id: string; until: number } | null>(null)
   const focusModeRef = useRef(focusMode)
   focusModeRef.current = focusMode
+  const lastContentTabRef = useRef<'todos' | 'notes'>(props.defaultTab === 'notes' ? 'notes' : 'todos')
   const liveDraftRef = useRef({ dirty: false, noteId: null as string | null, title: '', content: '' })
   liveDraftRef.current = { dirty, noteId: selectedId, title: draftTitle, content: draftContent }
   const actionsRef = useRef<{
@@ -644,6 +649,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     setSelectedFile(meta.file ?? '')
     setDraftTitle(savedDraft.title)
     setDraftContent(savedDraft.content)
+    baseUpdatedAtRef.current = savedDraft.baseUpdatedAt ?? meta.updatedAt
     setDirty(true)
     showNotice('已恢复未保存的草稿')
   }, [overview, showNotice])
@@ -653,7 +659,12 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     const timer = window.setTimeout(() => {
       const current = liveDraftRef.current
       if (!current.dirty || current.noteId !== selectedId) return
-      writeSavedNoteDraft({ noteId: selectedId, title: current.title, content: current.content })
+      writeSavedNoteDraft({
+        noteId: selectedId,
+        title: current.title,
+        content: current.content,
+        baseUpdatedAt: baseUpdatedAtRef.current ?? undefined
+      })
     }, 350)
     return () => window.clearTimeout(timer)
   }, [dirty, selectedId, draftTitle, draftContent])
@@ -661,7 +672,12 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   useEffect(() => () => {
     const current = liveDraftRef.current
     if (current.dirty && current.noteId) {
-      writeSavedNoteDraft({ noteId: current.noteId, title: current.title, content: current.content })
+      writeSavedNoteDraft({
+        noteId: current.noteId,
+        title: current.title,
+        content: current.content,
+        baseUpdatedAt: baseUpdatedAtRef.current ?? undefined
+      })
     }
   }, [])
 
@@ -738,7 +754,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   const selectedNoteMeta = useMemo(() => notes.find((note) => note.id === selectedId), [notes, selectedId])
   const dateLabel = useMemo(() => formatTodayLabel(todayDay), [todayDay])
   const saveText = noteLoading ? '读取中…' : busy && dirty ? '正在保存…' : dirty ? '未保存' : '已同步'
-  const topbarStatus = tab === 'notes' ? '本地保存 · ' + saveText : loading ? '读取中…' : '本机数据 · 已同步'
+  const topbarStatus = tab === 'notes' ? '本地保存 · ' + saveText : tab === 'focus' ? '工位练习' : loading ? '读取中…' : '本机数据 · 已同步'
 
   const addTodo = useCallback(async (): Promise<void> => {
     const title = newTodo.trim()
@@ -815,6 +831,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
       const result = await api<{ note: WeibaiNote }>('/notes/' + encodeURIComponent(id))
       clearSavedNoteDraft()
       liveDraftRef.current = { dirty: false, noteId: result.note.id, title: result.note.title, content: result.note.content }
+      baseUpdatedAtRef.current = result.note.updatedAt
       setSelectedId(result.note.id)
       setSelectedFile(result.note.file ?? '')
       setDraftTitle(result.note.title)
@@ -835,6 +852,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     if (!confirmDiscard()) return
     clearSavedNoteDraft()
     liveDraftRef.current = { dirty: false, noteId: null, title: '', content: '' }
+    baseUpdatedAtRef.current = null
     setSelectedId(null)
     setSelectedFile('')
     setDirty(false)
@@ -850,6 +868,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
       const result = await api<{ note: WeibaiNote }>('/notes', { title: '未命名笔记', folder: folderFilter || undefined })
       clearSavedNoteDraft()
       liveDraftRef.current = { dirty: false, noteId: result.note.id, title: result.note.title, content: result.note.content }
+      baseUpdatedAtRef.current = result.note.updatedAt
       setSelectedId(result.note.id)
       setSelectedFile(result.note.file ?? '')
       setDraftTitle(result.note.title)
@@ -880,9 +899,11 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     setBusy(true)
     setError('')
     try {
-      const result = await api<{ note: WeibaiNote }>('/notes/' + encodeURIComponent(selectedId), { title, content: draftContent })
+      const payload = noteSavePayload(title, draftContent, baseUpdatedAtRef.current)
+      const result = await api<{ note: WeibaiNote }>('/notes/' + encodeURIComponent(selectedId), payload)
       clearSavedNoteDraft()
       liveDraftRef.current = { dirty: false, noteId: result.note.id, title: result.note.title, content: result.note.content }
+      baseUpdatedAtRef.current = result.note.updatedAt
       setDraftTitle(result.note.title)
       setDraftContent(result.note.content)
       setSelectedFile(result.note.file ?? selectedFile)
@@ -1041,17 +1062,17 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
       <style>{WEIBAI_CSS}</style>
       <header className="wb-topbar">
         <div className="wb-brand">
-          <BrandMark variant={tab === 'notes' ? 'notes' : 'todo'} className="wb-brand-mark" />
+          <BrandMark variant={tab === 'notes' ? 'notes' : tab === 'focus' ? 'focus' : 'todo'} className="wb-brand-mark" />
           <span className="wb-brand-name">未白</span>
           <span className="wb-brand-sep" aria-hidden="true">—</span>
-          <span className="wb-brand-section">{tab === 'notes' ? '笔记' : '待办'}</span>
+          <span className="wb-brand-section">{tab === 'notes' ? '笔记' : tab === 'focus' ? '锻炼' : '待办'}</span>
         </div>
         <nav className="wb-switch" aria-label="切换未白模块">
           <button
             type="button"
             className={'wb-switch-tab' + (tab === 'todos' ? ' is-active' : '')}
             aria-current={tab === 'todos' ? 'page' : undefined}
-            onClick={() => { setTab('todos'); setSkinMenuOpen(false) }}
+            onClick={() => { lastContentTabRef.current = 'todos'; setTab('todos'); setSkinMenuOpen(false) }}
           >
             <TodoIcon className="wb-switch-icon" />
             <span>待办</span>
@@ -1061,11 +1082,22 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
             type="button"
             className={'wb-switch-tab' + (tab === 'notes' ? ' is-active' : '')}
             aria-current={tab === 'notes' ? 'page' : undefined}
-            onClick={() => { setTab('notes'); setSkinMenuOpen(false) }}
+            onClick={() => { lastContentTabRef.current = 'notes'; setTab('notes'); setSkinMenuOpen(false) }}
           >
             <NoteIcon className="wb-switch-icon" />
             <span>笔记</span>
             <span className="wb-switch-count">{notesCount}</span>
+          </button>
+          <button
+            type="button"
+            className={'wb-switch-tab wb-switch-tab--stealth' + (tab === 'focus' ? ' is-active' : '')}
+            aria-label="锻炼 · 工位练习 EP.06：打开节拍小游戏"
+            aria-current={tab === 'focus' ? 'page' : undefined}
+            title="锻炼 · 工位练习 EP.06"
+            onClick={() => { setTab('focus'); setSkinMenuOpen(false); setAnnouncement('已切换到锻炼') }}
+          >
+            <CorePulseIcon className="wb-switch-stealth-icon" />
+            <span className="wb-sr-only">锻炼</span>
           </button>
         </nav>
         <div className="wb-topbar-right">
@@ -1178,7 +1210,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
             hasOverview={overview !== null}
             dateLabel={dateLabel}
           />
-        ) : (
+        ) : tab === 'notes' ? (
           <div className={'wb-notes-layout' + (isFocusLayout ? ' is-focus' : '') + (selectedId ? ' has-note' : '')}>
             <FoldersPane
               dataDir={overview?.dataDir ?? ''}
@@ -1297,6 +1329,16 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
                 )}
               </div>
             </aside>
+          </div>
+        ) : (
+          <div className="wb-focus-view">
+            <FocusWorkbench
+              onExit={() => {
+                setSkinMenuOpen(false)
+                setTab(lastContentTabRef.current)
+                setAnnouncement('已收起锻炼')
+              }}
+            />
           </div>
         )}
       </main>

@@ -3,10 +3,18 @@ import dayjs from 'dayjs'
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent
+  PointerEvent as ReactPointerEvent,
+  ReactElement
 } from 'react'
 import { calcProgress, groupDayTodos } from '../../shared/derive'
+import { FocusGame, type FocusMode } from '../../shared/focus-game-ui'
+import type { FocusStealthSignal } from '../../shared/focus-stealth'
 import { mcpStatusText } from '../../shared/mcp-presentation'
+import {
+  WORKSPACE_MODULE_LABELS,
+  nextWorkspaceModule,
+  type WorkspaceModule
+} from '../../shared/module-cycle'
 import type { Todo, TodoStatus } from '../../shared/todo'
 import type { HomeView, ShellState, Skin } from '../../shared/types'
 import AppMenu from './AppMenu'
@@ -25,6 +33,7 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  MinimizeIcon,
   MoonIcon,
   MoreIcon,
   PlusIcon,
@@ -35,6 +44,7 @@ import { useMcpState } from './useMcpState'
 import { useMonthTodos } from './useMonthTodos'
 import { useTheme } from './useTheme'
 import { useTileDrag } from './useTileDrag'
+import { FocusStealthMark } from './FocusStealthMark'
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const DEFAULT_SHELL: ShellState = { mode: 'collapsed', edge: 'right', offsetRatio: 0.35 }
@@ -46,6 +56,36 @@ const BRAND_CLICK_SLOP = 4
 interface FlashMessage {
   text: string
   tone: 'ready' | 'error'
+}
+
+/** 收起磁贴与拖动悬浮磁贴共用的一面：常态是日期 + 进度条，锻炼收起时进度条换成三点隐晦提示。 */
+function StripFace({
+  dateLabel,
+  countLabel,
+  percent,
+  stealth
+}: {
+  dateLabel: string
+  countLabel: string
+  percent: number
+  stealth: FocusStealthSignal | null
+}): ReactElement {
+  return (
+    <>
+      <span className="strip__today">TODAY</span>
+      <span className="strip__date">{dateLabel}</span>
+      <span className="strip__gauge">
+        {stealth ? (
+          <FocusStealthMark signal={stealth} />
+        ) : (
+          <span className="strip__meter" aria-hidden="true">
+            <span className="strip__meter-fill" style={{ height: `${percent}%` }} />
+          </span>
+        )}
+      </span>
+      <span className="strip__count">{countLabel}</span>
+    </>
+  )
 }
 
 export default function App({ initialShell = null }: { initialShell?: ShellState | null }) {
@@ -65,6 +105,9 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [view, setView] = useState<HomeView>('day')
   const [viewMonth, setViewMonth] = useState(() => dayjs().format('YYYY-MM'))
   const [searchOpen, setSearchOpen] = useState(false)
+  const [focusGameOpen, setFocusGameOpen] = useState(false)
+  const [focusSession, setFocusSession] = useState<FocusMode>('idle')
+  const [stealth, setStealth] = useState<FocusStealthSignal | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
   const { theme, skin, toggleTheme, setSkin } = useTheme()
@@ -213,6 +256,16 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
         tile.cancel()
         return
       }
+      if (focusGameOpen) {
+        if (shell.mode === 'expanded') {
+          // 运行中按 Esc 是老板键：收起整张卡片，计时与判定留在后台继续。
+          if (focusSession === 'running') minimizeFocusGame()
+          else closeFocusGame()
+        } else if (focusSession !== 'running') {
+          closeFocusGame()
+        }
+        return
+      }
       if (composerOpen) {
         closeComposer(true)
         return
@@ -237,7 +290,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [calendarOpen, composerOpen, menuOpen, mcpView, mcpEntry, searchOpen, tile.phase, tile.cancel])
+  }, [calendarOpen, composerOpen, focusGameOpen, focusSession, menuOpen, mcpView, mcpEntry, searchOpen, tile.phase, tile.cancel])
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 })
@@ -245,7 +298,14 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
   const expanded = shell.mode === 'expanded'
   const open = expanded && !collapsing
+  // 展开时磁贴保持日常日期 + 进度条；卡片收起（或正在滑出）时才切换成三点隐晦提示。
+  const tileStealth = open ? null : stealth
   const notesView = view === 'notes'
+  const activeModule: WorkspaceModule = focusGameOpen ? 'focus' : notesView ? 'notes' : 'todos'
+  const nextModule = nextWorkspaceModule(activeModule)
+  const currentModuleLabel = WORKSPACE_MODULE_LABELS[activeModule]
+  const nextModuleLabel = WORKSPACE_MODULE_LABELS[nextModule]
+  const todoHome = !notesView && !focusGameOpen
   const todayDay = now.format('YYYY-MM-DD')
   const selectedDate = dayjs(selectedDay)
   const isToday = selectedDay === todayDay
@@ -269,13 +329,22 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
   useEffect(() => {
     if (!expanded) {
+      // 还没开始的小游戏在收起时直接退回待办；进行中 / 已结算的会话保留，
+      // 磁贴接着显示隐晦提示，重新展开即可回到原来的进度或成绩。
+      if (focusSession === 'idle' && !stealth) setFocusGameOpen(false)
       setCalendarOpen(false)
       setMenuOpen(false)
       setMcpView(null)
       setComposerOpen(false)
       setEditingTodo(null)
     }
-  }, [expanded])
+  }, [expanded, focusSession, stealth])
+
+  useEffect(() => {
+    if (focusGameOpen) return
+    setFocusSession('idle')
+    setStealth(null)
+  }, [focusGameOpen])
 
   useEffect(() => {
     const was = prevExpandedRef.current
@@ -350,6 +419,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   }
 
   function selectView(next: HomeView): void {
+    setFocusGameOpen(false)
     setSearchOpen(false)
     setCalendarOpen(false)
     setMenuOpen(false)
@@ -360,10 +430,49 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     persistView(next)
   }
 
+  function openFocusGame(): void {
+    setSearchOpen(false)
+    setCalendarOpen(false)
+    setMenuOpen(false)
+    setComposerOpen(false)
+    setEditingTodo(null)
+    setFocusSession('idle')
+    setStealth(null)
+    setFocusGameOpen(true)
+  }
+
+  function closeFocusGame(): void {
+    setFocusGameOpen(false)
+    setFocusSession('idle')
+    setStealth(null)
+    announce('已收起锻炼')
+  }
+
+  function minimizeFocusGame(): void {
+    if (shell.mode !== 'expanded') return
+    announce('已收起，节拍在磁贴里继续')
+    window.api.collapseShell()
+  }
+
+  function collapseFocusPanel(): void {
+    if (focusSession === 'running') {
+      minimizeFocusGame()
+      return
+    }
+    announce('已收起锻炼')
+    window.api.collapseShell()
+  }
+
   function toggleDomain(): void {
-    const next: HomeView = view === 'notes' ? lastTodoView.current : 'notes'
-    selectView(next)
-    announce(next === 'notes' ? '已切换到笔记' : '已切换到待办')
+    const from: WorkspaceModule = focusGameOpen ? 'focus' : view === 'notes' ? 'notes' : 'todos'
+    const next = nextWorkspaceModule(from)
+    if (next === 'focus') {
+      openFocusGame()
+      announce('已切换到锻炼')
+      return
+    }
+    selectView(next === 'notes' ? 'notes' : lastTodoView.current)
+    announce(`已切换到${WORKSPACE_MODULE_LABELS[next]}`)
   }
 
   function onBrandKeyDown(event: ReactKeyboardEvent<HTMLSpanElement>): void {
@@ -621,30 +730,26 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
         <button
           type="button"
           ref={stripRef}
-          className="strip"
-          aria-label="点击展开未白待办；拖动可选择吸附边缘"
+          className={`strip${tileStealth ? ' is-stealth' : ''}`}
+          aria-label={tileStealth ? '未白锻炼进行中，点击展开；拖动可切换吸附边' : '点击展开未白待办；拖动可选择吸附边缘'}
           aria-expanded={expanded}
           aria-controls="main-dock-panel"
           title="点击展开，拖动可切换吸附边"
           onPointerDown={tile.onPointerDown}
           onKeyDown={onStripKeyDown}
         >
-          <span className="strip__today">TODAY</span>
-          <span className="strip__date">
-            {now.format('MM')} · {now.format('DD')}
-          </span>
-          <span className="strip__meter" aria-hidden="true">
-            <span className="strip__meter-fill" style={{ height: `${todayProgress.percent}%` }} />
-          </span>
-          <span className="strip__count">
-            {todayProgress.done}/{todayProgress.total}
-          </span>
+          <StripFace
+            dateLabel={`${now.format('MM')} · ${now.format('DD')}`}
+            countLabel={`${todayProgress.done}/${todayProgress.total}`}
+            percent={todayProgress.percent}
+            stealth={tileStealth}
+          />
         </button>
 
       <section
         id="main-dock-panel"
-        className="panel"
-        aria-label={notesView ? '未白笔记面板' : '未白待办面板'}
+        className={`panel${focusGameOpen ? ' panel--focus' : ''}`}
+        aria-label={activeModule === 'focus' ? '未白锻炼面板' : activeModule === 'notes' ? '未白笔记面板' : '未白待办面板'}
         aria-hidden={!expanded || collapsing}
       >
         <div
@@ -663,17 +768,17 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               className="brand brand--toggle"
               role="button"
               tabIndex={0}
-              aria-label={notesView ? '切换到待办' : '切换到笔记'}
-              title={notesView ? '切换到待办' : '切换到笔记'}
+              aria-label={`切换到${nextModuleLabel}`}
+              title={`切换到${nextModuleLabel}`}
               onKeyDown={onBrandKeyDown}
             >
-              <BrandMark variant={notesView ? 'notes' : 'todo'} />
+              <BrandMark variant={activeModule === 'focus' ? 'focus' : activeModule === 'notes' ? 'notes' : 'todo'} />
               <span className="brand-copy">
                 <strong className="brand-name">未白</strong>
                 <span className="brand-separator" aria-hidden="true">
                   —
                 </span>
-                <span className="brand-section">{notesView ? '笔记' : '待办'}</span>
+                <span className="brand-section">{currentModuleLabel}</span>
               </span>
             </span>
             <span className="brand__tools">
@@ -701,6 +806,17 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               >
                 <MoreIcon />
               </button>
+              {focusGameOpen ? (
+                <button
+                  type="button"
+                  className="icon-btn focus-collapse-btn"
+                  aria-label="收起卡片"
+                  title="收起卡片"
+                  onClick={collapseFocusPanel}
+                >
+                  <MinimizeIcon />
+                </button>
+              ) : null}
             </span>
           </header>
 
@@ -708,7 +824,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           <div className="popover-backdrop" onPointerDown={() => setCalendarOpen(false)} />
         )}
 
-        {!notesView && (
+        {todoHome && (
           <div className="panel__date-wrap">
             <div className="panel__date">
               <button
@@ -766,7 +882,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           </div>
         )}
 
-        {!notesView && (
+        {todoHome && (
           <div className={`progress${shownComplete ? ' progress--complete' : ''}`}>
             <span className="progress__summary">
               {view === 'month' ? (
@@ -801,7 +917,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           </div>
         )}
 
-        {!notesView && (
+        {todoHome && (
           <ViewToolbar
             view={view}
             searchOpen={searchOpen}
@@ -811,24 +927,32 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           />
         )}
 
-        {view === 'day' && (
+        {!focusGameOpen && view === 'day' && (
           <WeekStrip selectedDay={selectedDay} todayDay={todayDay} onSelect={selectDay} />
         )}
 
         <div
           ref={bodyRef}
           className={`panel__body${
-            notesView || searchOpen || view === 'month'
+            focusGameOpen || notesView || searchOpen || view === 'month'
               ? ' panel__body--fixed'
               : loaded
                 ? ' panel__body--list'
                 : ''
           }`}
           aria-busy={
-            notesView ? false : searchOpen ? false : view === 'month' ? !monthTodos.loaded : !loaded
+            focusGameOpen ? false : notesView ? false : searchOpen ? false : view === 'month' ? !monthTodos.loaded : !loaded
           }
         >
-          {notesView ? (
+          {focusGameOpen ? (
+            <FocusGame
+              onExit={closeFocusGame}
+              onMinimize={minimizeFocusGame}
+              interactive={expanded && !collapsing}
+              onSessionChange={setFocusSession}
+              onStealthChange={setStealth}
+            />
+          ) : notesView ? (
             <NotesView
               active={expanded}
               onOpenNote={(noteId) => window.api.openNotesManager({ noteId, create: false })}
@@ -873,6 +997,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           )}
         </div>
 
+        {!focusGameOpen && (
         <footer className="panel__footer">
           <button
             type="button"
@@ -900,6 +1025,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             {notesView ? '新建笔记' : '新建待办'}
           </button>
         </footer>
+        )}
         </div>
 
         {composerOpen && (
@@ -969,20 +1095,13 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               data-phase={tile.phase}
               data-side={tile.targetSide}
             >
-              <span className="tile-floating__summary">
-                <span className="strip__today">TODAY</span>
-                <span className="strip__date">
-                  {now.format('MM')} · {now.format('DD')}
-                </span>
-                <span className="strip__meter">
-                  <span
-                    className="strip__meter-fill"
-                    style={{ height: `${todayProgress.percent}%` }}
-                  />
-                </span>
-                <span className="strip__count">
-                  {todayProgress.done}/{todayProgress.total}
-                </span>
+              <span className={`tile-floating__summary${tileStealth ? ' is-stealth' : ''}`}>
+                <StripFace
+                  dateLabel={`${now.format('MM')} · ${now.format('DD')}`}
+                  countLabel={`${todayProgress.done}/${todayProgress.total}`}
+                  percent={todayProgress.percent}
+                  stealth={tileStealth}
+                />
               </span>
               <span className="tile-floating__grip">
                 <i />

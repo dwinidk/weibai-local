@@ -1,11 +1,17 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import type {
+  ExternalDocRecord,
+  MarkdownDefaultState,
   NoteFolderNode,
   NoteRecord,
   NoteTrashItem,
   NotesManagerRequest
 } from '../../shared/notes'
+import {
+  fromExternalEditorMarkdown,
+  toExternalEditorMarkdown
+} from '../../shared/external-links'
 import {
   BrandMark,
   CloseIcon,
@@ -65,6 +71,9 @@ export default function NotesManager({
   const [folderFilter, setFolderFilter] = useState(ALL_FOLDERS)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<NoteRecord | null>(null)
+  const [externalDoc, setExternalDoc] = useState<ExternalDocRecord | null>(null)
+  const [externalChanged, setExternalChanged] = useState(false)
+  const [mdDefault, setMdDefault] = useState<MarkdownDefaultState | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
   const [draftContent, setDraftContent] = useState('')
   const [dirty, setDirty] = useState(false)
@@ -80,6 +89,7 @@ export default function NotesManager({
   const [windowMaximized, setWindowMaximized] = useState(false)
 
   const selectedRef = useRef<NoteRecord | null>(null)
+  const externalRef = useRef<ExternalDocRecord | null>(null)
   const titleRef = useRef('')
   const contentRef = useRef('')
   const dirtyRef = useRef(false)
@@ -150,6 +160,39 @@ export default function NotesManager({
   }, [])
 
   useEffect(() => {
+    let active = true
+    const refreshDefaultState = (): void => {
+      void window.api
+        .getMarkdownDefaultState()
+        .then((state) => {
+          if (active) setMdDefault(state)
+        })
+        .catch(() => undefined)
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') refreshDefaultState()
+    }
+    refreshDefaultState()
+    // 用户会从系统「默认应用」设置返回未白，回到窗口时重新读取一次真实状态。
+    window.addEventListener('focus', refreshDefaultState)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.removeEventListener('focus', refreshDefaultState)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
+  useEffect(() => {
+    return window.api.onExternalDocChanged((event) => {
+      const current = externalRef.current
+      if (!current || current.id !== event.id) return
+      if (Math.abs(event.updatedAt - baseUpdatedAtRef.current) <= 0.5) return
+      setExternalChanged(true)
+    })
+  }, [])
+
+  useEffect(() => {
     document.title = '未白 — 笔记'
     const first = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => window.api.notifyShellLayoutReady())
@@ -163,7 +206,14 @@ export default function NotesManager({
     return () => window.cancelAnimationFrame(first)
   }, [])
 
-  function applySelected(note: NoteRecord | null, bumpEditor: boolean): void {
+  function applySelected(
+    note: NoteRecord | null,
+    bumpEditor: boolean,
+    external: ExternalDocRecord | null = null
+  ): void {
+    externalRef.current = external
+    setExternalDoc(external)
+    setExternalChanged(false)
     selectedRef.current = note
     setSelected(note)
     if (!note) {
@@ -204,9 +254,10 @@ export default function NotesManager({
   async function performSave(): Promise<boolean> {
     const current = selectedRef.current
     if (!current || !dirtyRef.current) return true
+    const external = externalRef.current
     const title = titleRef.current
     const content = contentRef.current
-    if (title === current.title && content === current.content) {
+    if (external ? content === current.content : title === current.title && content === current.content) {
       dirtyRef.current = false
       setDirty(false)
       setSaveState('saved')
@@ -215,6 +266,30 @@ export default function NotesManager({
     setSaveState('saving')
     setSaveError('')
     try {
+      if (external) {
+        const updated = await window.api.saveExternalDoc({
+          id: external.id,
+          content,
+          baseUpdatedAt: baseUpdatedAtRef.current
+        })
+        baseUpdatedAtRef.current = updated.updatedAt
+        externalRef.current = updated
+        setExternalDoc(updated)
+        setExternalChanged(false)
+        titleRef.current = updated.title
+        setDraftTitle(updated.title)
+        const next = externalToNoteRecord(updated)
+        selectedRef.current = next
+        setSelected((prev) => (prev && prev.id === updated.id ? next : prev))
+        if (contentRef.current === content) {
+          dirtyRef.current = false
+          setDirty(false)
+          setSaveState('saved')
+        } else {
+          setSaveState('dirty')
+        }
+        return true
+      }
       const updated = await window.api.updateNote({
         id: current.id,
         title,
@@ -279,6 +354,21 @@ export default function NotesManager({
     }
   }
 
+  async function openExternalDoc(docId: string): Promise<void> {
+    if (!(await settleBeforeLeave())) return
+    try {
+      const doc = await window.api.getExternalDoc(docId)
+      if (!doc) {
+        showToast('外部文档不可用或已被移动')
+        return
+      }
+      setMode('notes')
+      applySelected(externalToNoteRecord(doc), true, doc)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '读取外部文档失败')
+    }
+  }
+
   async function createNote(): Promise<void> {
     if (!(await settleBeforeLeave())) return
     const target =
@@ -310,6 +400,7 @@ export default function NotesManager({
   }
 
   async function deleteSelected(): Promise<void> {
+    if (externalRef.current) return
     await saveNow()
     const current = selectedRef.current
     if (!current) return
@@ -329,6 +420,7 @@ export default function NotesManager({
   }
 
   async function moveSelected(folder: string): Promise<void> {
+    if (externalRef.current) return
     if (!(await settleBeforeLeave())) return
     const current = selectedRef.current
     if (!current || folder === current.folder) return
@@ -367,6 +459,10 @@ export default function NotesManager({
   }
 
   async function changeVault(): Promise<void> {
+    if (externalRef.current) {
+      showToast('外部文档打开时不能切换笔记库')
+      return
+    }
     if (!(await settleBeforeLeave())) return
     try {
       const next = await window.api.chooseNoteVault()
@@ -418,6 +514,20 @@ export default function NotesManager({
   }
 
   async function reloadSelected(): Promise<void> {
+    const external = externalRef.current
+    if (external) {
+      try {
+        const doc = await window.api.getExternalDoc(external.id)
+        if (!doc) {
+          showToast('外部文件已不存在')
+          return
+        }
+        applySelected(externalToNoteRecord(doc), true, doc)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '重新加载外部文档失败')
+      }
+      return
+    }
     const current = selectedRef.current
     if (!current) return
     try {
@@ -433,7 +543,29 @@ export default function NotesManager({
     }
   }
 
+  async function importExternalToVault(): Promise<void> {
+    const external = externalRef.current
+    if (!external) return
+    const title = (titleRef.current || external.title || '未命名文档').replace(/\s+/g, ' ').trim()
+    try {
+      const note = await window.api.createNote({
+        title: `${title}（来自外部文件）`,
+        content: contentRef.current,
+        folder: '未分类'
+      })
+      applySelected(note, true)
+      void refresh()
+      showToast('已导入到笔记库，原文件仍保留')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导入笔记库失败')
+    }
+  }
+
   async function saveCopy(): Promise<void> {
+    if (externalRef.current) {
+      await importExternalToVault()
+      return
+    }
     const current = selectedRef.current
     if (!current) return
     const title = titleRef.current.trim() || '未命名笔记'
@@ -645,6 +777,14 @@ export default function NotesManager({
   }, [selected])
 
   useEffect(() => {
+    if (handledInitialRef.current) return
+    if (initialRequest?.externalDocId) {
+      handledInitialRef.current = true
+      void openExternalDoc(initialRequest.externalDocId)
+    }
+  }, [initialRequest])
+
+  useEffect(() => {
     if (!data || handledInitialRef.current) return
     handledInitialRef.current = true
     if (initialRequest?.create) {
@@ -669,7 +809,9 @@ export default function NotesManager({
   }, [])
 
   requestHandlerRef.current = (request) => {
-    if (request.create) {
+    if (request.externalDocId) {
+      void openExternalDoc(request.externalDocId)
+    } else if (request.create) {
       void createNote()
     } else if (request.noteId) {
       void selectNote(request.noteId)
@@ -678,10 +820,27 @@ export default function NotesManager({
 
   useEffect(() => {
     if (!data || !selectedRef.current || dirtyRef.current) return
+    if (externalRef.current) return
     if (!data.notes.some((note) => note.id === selectedRef.current?.id)) {
       applySelected(null, false)
     }
   }, [data])
+
+  async function registerAsDefaultMarkdown(): Promise<void> {
+    try {
+      const result = await window.api.registerMarkdownAssociation()
+      setMdDefault(result.state)
+      if (result.state.status === 'default') {
+        showToast('未白已是 .md 的默认打开方式')
+      } else if (result.settingsOpened) {
+        showToast('已注册。请在打开的「默认应用」里把 .md 选为未白')
+      } else {
+        showToast(result.state.message)
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '设置默认打开方式失败')
+    }
+  }
 
   const currentFolderLabel =
     folderFilter === ALL_FOLDERS
@@ -702,6 +861,16 @@ export default function NotesManager({
               ? '保存失败'
               : ''
   const characterCount = draftContent.replace(/\s/g, '').length
+  const markdownDefaultText =
+    mdDefault === null
+      ? '检查中…'
+      : mdDefault.status === 'default'
+        ? '未白（已是默认）'
+        : mdDefault.status === 'registered'
+          ? '未白（去系统设置选择）'
+          : mdDefault.status === 'not-registered'
+            ? '未白（点击注册）'
+            : mdDefault.message
 
   return (
     <div className={`notes-manager${focusMode ? ' is-focus' : ''}`}>
@@ -715,7 +884,7 @@ export default function NotesManager({
           <span className="nm-brand__section">笔记</span>
         </div>
         <span className="nm-topbar__status" aria-live="polite">
-          本地保存 · {saveText || '就绪'}
+          {externalDoc ? '外部文件 · 直接写回原文件' : '本地保存'} · {saveText || '就绪'}
         </span>
         <div className="nm-topbar__right">
           <button
@@ -848,6 +1017,15 @@ export default function NotesManager({
               <span>笔记位置</span>
               <strong>{data?.vaultPath ?? '读取中…'}</strong>
             </button>
+            <button
+              type="button"
+              className="nm-vault nm-default-app"
+              title={mdDefault?.message ?? '把未白注册为 .md 的打开方式'}
+              onClick={() => void registerAsDefaultMarkdown()}
+            >
+              <span>默认打开 .md</span>
+              <strong>{markdownDefaultText}</strong>
+            </button>
             {vaultError && <p className="nm-vault__error">{vaultError}</p>}
           </div>
         </aside>
@@ -960,6 +1138,12 @@ export default function NotesManager({
                     ref={titleInputRef}
                     className="nm-title"
                     value={draftTitle}
+                    readOnly={Boolean(externalDoc)}
+                    title={
+                      externalDoc
+                        ? '外部文档标题来自文件名、正文首个标题或 frontmatter'
+                        : undefined
+                    }
                     aria-label="笔记标题"
                     onChange={(event) => markDirty(event.target.value, contentRef.current)}
                     onBlur={() => void saveNow()}
@@ -968,37 +1152,67 @@ export default function NotesManager({
                     <span>{saveText}</span>
                     <span aria-hidden="true">·</span>
                     <span>{formatTime(selected.updatedAt)}</span>
-                    <span aria-hidden="true">·</span>
-                    <label className="nm-move">
-                      <span>文件夹</span>
-                      <select
-                        value={selected.folder}
-                        onChange={(event) => void moveSelected(event.target.value)}
-                      >
-                        <option value="">根目录</option>
-                        {flatFolders.map((folder) => (
-                          <option key={folder.path} value={folder.path}>
-                            {`${'　'.repeat(folder.depth)}${folder.name}`}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      className="nm-delete"
-                      onClick={() => void deleteSelected()}
-                    >
-                      移到回收站
-                    </button>
+                    {!externalDoc && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <label className="nm-move">
+                          <span>文件夹</span>
+                          <select
+                            value={selected.folder}
+                            onChange={(event) => void moveSelected(event.target.value)}
+                          >
+                            <option value="">根目录</option>
+                            {flatFolders.map((folder) => (
+                              <option key={folder.path} value={folder.path}>
+                                {`${'　'.repeat(folder.depth)}${folder.name}`}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          className="nm-delete"
+                          onClick={() => void deleteSelected()}
+                        >
+                          移到回收站
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
+
+              {externalDoc && (
+                <div className="nm-banner nm-banner--external" role="note">
+                  <span className="nm-banner__path" title={externalDoc.path}>
+                    外部文件 · {externalDoc.path} · 保存会直接写回原文件
+                  </span>
+                  <span className="nm-banner__actions">
+                    <button type="button" onClick={() => void importExternalToVault()}>
+                      导入到笔记库
+                    </button>
+                  </span>
+                </div>
+              )}
+
+              {externalDoc && externalChanged && saveState !== 'conflict' && (
+                <div className="nm-banner nm-banner--conflict" role="alert">
+                  <span>外部文件已在未白之外被修改，当前编辑区尚未同步。</span>
+                  <span className="nm-banner__actions">
+                    <button type="button" onClick={() => void reloadSelected()}>
+                      重新加载
+                    </button>
+                  </span>
+                </div>
+              )}
 
               {(saveState === 'conflict' || saveState === 'error') && (
                 <div className={`nm-banner nm-banner--${saveState}`} role="alert">
                   <span>
                     {saveState === 'conflict'
-                      ? '这篇笔记已在外部被修改，当前内容尚未保存。'
+                      ? externalDoc
+                        ? '这份外部文档已在未白之外被修改，当前内容尚未保存。'
+                        : '这篇笔记已在外部被修改，当前内容尚未保存。'
                       : saveError || '保存失败，请重试。'}
                   </span>
                   <span className="nm-banner__actions">
@@ -1008,7 +1222,7 @@ export default function NotesManager({
                       </button>
                     )}
                     <button type="button" onClick={() => void saveCopy()}>
-                      另存副本
+                      {externalDoc ? '导入到笔记库' : '另存副本'}
                     </button>
                     {saveState === 'error' && (
                       <button type="button" onClick={() => void saveNow()}>
@@ -1023,11 +1237,19 @@ export default function NotesManager({
                 <NoteEditor
                   noteId={selected.id}
                   syncToken={`${selected.id}:${editorEpoch}`}
-                  initialMarkdown={toEditorMarkdown(selected.content, selected)}
+                  initialMarkdown={
+                    externalDoc
+                      ? toExternalEditorMarkdown(selected.content, selected.id)
+                      : toEditorMarkdown(selected.content, selected)
+                  }
                   onChange={(markdown) => {
                     const current = selectedRef.current
                     if (!current) return
-                    markDirty(titleRef.current, toStorageMarkdown(markdown, current))
+                    const external = externalRef.current
+                    const stored = external
+                      ? fromExternalEditorMarkdown(markdown, external.id)
+                      : toStorageMarkdown(markdown, current)
+                    markDirty(titleRef.current, stored)
                   }}
                   onError={(message) => showToast(message)}
                   onReady={handleEditorReady}
@@ -1037,7 +1259,7 @@ export default function NotesManager({
               <footer className="nm-doc-foot">
                 <div className="nm-doc-foot__inner">
                   <span>{characterCount} 字</span>
-                  <span>{selected.file}</span>
+                  <span>{externalDoc ? externalDoc.path : selected.file}</span>
                 </div>
               </footer>
             </>
@@ -1164,6 +1386,20 @@ function formatTime(value: number): string {
   return date.format('YYYY年M月D日')
 }
 
+function externalToNoteRecord(doc: ExternalDocRecord): NoteRecord {
+  return {
+    id: doc.id,
+    title: doc.title,
+    folder: '',
+    file: doc.path,
+    excerpt: '',
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    hasImage: false,
+    thumbnailUrl: null,
+    content: doc.content
+  }
+}
 function toEditorMarkdown(markdown: string, note: NoteRecord): string {
   return markdown.replace(
     /!\[([^\]]*)\]\((\.\/[^)]*?\.assets\/([^)]+))\)/g,

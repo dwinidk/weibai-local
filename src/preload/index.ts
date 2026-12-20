@@ -11,7 +11,12 @@ import type {
   NoteTrashItem,
   NoteUpdateInput,
   NoteVaultState,
-  NotesManagerRequest
+  NotesManagerRequest,
+  ExternalDocChangedEvent,
+  ExternalDocRecord,
+  ExternalDocSaveInput,
+  MarkdownDefaultState,
+  MarkdownRegistrationResult
 } from '../shared/notes'
 import type {
   CreateTodoInput,
@@ -115,6 +120,18 @@ const api: AppApi = {
     ipcRenderer.invoke('notes:image-pick', id) as Promise<NoteImageResult | null>,
   getNoteVaultState: () => ipcRenderer.invoke('notes:vault-state') as Promise<NoteVaultState>,
   chooseNoteVault: () => ipcRenderer.invoke('notes:vault-choose') as Promise<NoteVaultState | null>,
+  getExternalDoc: (id: string) =>
+    ipcRenderer.invoke('external-doc:get', id) as Promise<ExternalDocRecord | null>,
+  saveExternalDoc: (input: ExternalDocSaveInput) =>
+    ipcRenderer.invoke('external-doc:save', input) as Promise<ExternalDocRecord>,
+  onExternalDocChanged: (listener: (event: ExternalDocChangedEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: ExternalDocChangedEvent): void =>
+      listener(payload)
+    ipcRenderer.on('external-doc:changed', handler)
+    return () => {
+      ipcRenderer.off('external-doc:changed', handler)
+    }
+  },
   onNotesChanged: (listener: (event: NoteChangesEvent) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: NoteChangesEvent): void =>
       listener(payload)
@@ -156,6 +173,10 @@ const api: AppApi = {
   getPrefs: () => ipcRenderer.invoke('prefs:get') as Promise<AppPrefs>,
   setPrefs: (patch: PrefsPatch) => ipcRenderer.invoke('prefs:set', patch) as Promise<AppPrefs>,
   getAppInfo: () => ipcRenderer.invoke('app:get-info') as Promise<AppInfo>,
+  getMarkdownDefaultState: () =>
+    ipcRenderer.invoke('app:markdown-default-state') as Promise<MarkdownDefaultState>,
+  registerMarkdownAssociation: () =>
+    ipcRenderer.invoke('app:register-markdown') as Promise<MarkdownRegistrationResult>,
   quitApp: () => {
     ipcRenderer.send('app:quit')
   },
@@ -207,6 +228,9 @@ const api: AppApi = {
   },
   notifyShellLayoutReady: () => {
     ipcRenderer.send('shell:layout-ready')
+  },
+  notifyNotesReady: () => {
+    ipcRenderer.send('notes:renderer-ready')
   },
   beginTileDrag: () => ipcRenderer.invoke('tile:drag-start') as Promise<TileDragSpace>,
   moveTileDragSpace: (point: DragPoint) =>

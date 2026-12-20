@@ -19,7 +19,12 @@ import type {
   NoteTrashItem,
   NoteUpdateInput,
   NoteVaultState,
-  NotesManagerRequest
+  NotesManagerRequest,
+  ExternalDocChangedEvent,
+  ExternalDocRecord,
+  ExternalDocSaveInput,
+  MarkdownDefaultState,
+  MarkdownRegistrationResult
 } from './notes'
 import type {
   AppInfo,
@@ -78,6 +83,9 @@ export interface AppApi {
   pickNoteImage(id: string): Promise<NoteImageResult | null>
   getNoteVaultState(): Promise<NoteVaultState>
   chooseNoteVault(): Promise<NoteVaultState | null>
+  getExternalDoc(id: string): Promise<ExternalDocRecord | null>
+  saveExternalDoc(input: ExternalDocSaveInput): Promise<ExternalDocRecord>
+  onExternalDocChanged(listener: (event: ExternalDocChangedEvent) => void): () => void
   onNotesChanged(listener: (event: NoteChangesEvent) => void): () => void
   onNotesManagerRequest(listener: (request: NotesManagerRequest) => void): () => void
   onNotesManagerClosed(listener: () => void): () => void
@@ -95,11 +103,14 @@ export interface AppApi {
   onMcpError(listener: (error: McpServiceError) => void): () => void
   onMcpKeyReset(listener: () => void): () => void
   getAppInfo(): Promise<AppInfo>
+  getMarkdownDefaultState(): Promise<MarkdownDefaultState>
+  registerMarkdownAssociation(): Promise<MarkdownRegistrationResult>
   quitApp(): void
   getShellState(): Promise<ShellState>
   expandShell(): void
   collapseShell(): void
   notifyShellLayoutReady(): void
+  notifyNotesReady(): void
   beginTileDrag(): Promise<TileDragSpace>
   moveTileDragSpace(point: DragPoint): Promise<ScreenArea>
   finishTileDrag(target: TileDockTarget): Promise<ShellState>

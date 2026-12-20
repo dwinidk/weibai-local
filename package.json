@@ -8,7 +8,7 @@
     "type": "git",
     "url": "git+https://github.com/dwinidk/weibai-local.git"
   },
-  "description": "本地待办桌面小工具",
+  "description": "未白本地版",
   "type": "module",
   "main": "./out/main/index.js",
   "engines": {
@@ -82,7 +82,7 @@
       "icon": "build/icon.png"
     },
     "portable": {
-      "artifactName": "未白-${version}-portable.exe"
+      "artifactName": "未白-portable.exe"
     }
   }
 }

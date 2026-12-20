@@ -87,6 +87,55 @@ export interface NoteChangesEvent {
 export interface NotesManagerRequest {
   noteId: string | null
   create: boolean
+  /** 由系统「打开方式」传入的外部 Markdown 文档（主进程已登记） */
+  externalDocId?: string
+}
+
+/** 笔记库之外、由未白原地编辑的本地 Markdown 文档。 */
+export interface ExternalDocRecord {
+  id: string
+  /** 原文件的绝对路径。 */
+  path: string
+  fileName: string
+  title: string
+  /** 可编辑正文；已剥离并另行保存的 frontmatter 不在此处。 */
+  content: string
+  createdAt: number
+  updatedAt: number
+  size: number
+  readOnly: boolean
+}
+
+export interface ExternalDocSaveInput {
+  id: string
+  content: string
+  baseUpdatedAt: number
+}
+
+export interface ExternalDocChangedEvent {
+  id: string
+  /** 文件最新修改时间；0 表示文件已不存在。 */
+  updatedAt: number
+}
+
+export type MarkdownDefaultStatus =
+  | 'default'
+  | 'registered'
+  | 'not-registered'
+  | 'unsupported'
+  | 'error'
+
+export interface MarkdownDefaultState {
+  status: MarkdownDefaultStatus
+  /** 当前 Windows 中 .md 的 UserChoice ProgId（如有）。 */
+  progId: string | null
+  launcherPath: string | null
+  message: string
+}
+
+export interface MarkdownRegistrationResult {
+  state: MarkdownDefaultState
+  settingsOpened: boolean
 }
 
 export interface NoteVaultState {

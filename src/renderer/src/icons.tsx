@@ -1,4 +1,22 @@
-export function BrandMark({ variant = 'todo' }: { variant?: 'todo' | 'notes' }) {
+export function BrandMark({ variant = 'todo' }: { variant?: 'todo' | 'notes' | 'focus' }) {
+  if (variant === 'focus') {
+    return (
+      <svg className="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect
+          className="brand-logo-frame"
+          x="2.75"
+          y="2.75"
+          width="26.5"
+          height="26.5"
+          rx="1.5"
+        />
+        <circle cx="16" cy="16" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.85" />
+        <circle cx="16" cy="16" r="2.2" fill="currentColor" />
+        <path d="M16 5.4v2.4M16 24.2v2.4M5.4 16h2.4M24.2 16h2.4" />
+      </svg>
+    )
+  }
+
   if (variant === 'notes') {
     return (
       <svg className="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -185,6 +203,14 @@ export function CalendarIcon() {
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
       <rect x="4" y="5.5" width="16" height="14.5" rx="2" />
       <path d="M8 3.5v4M16 3.5v4M4 10.5h16" />
+    </svg>
+  )
+}
+
+export function CorePulseIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className ? `icon ${className}` : 'icon'} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M2.4 12h4.5l1.8-4.8 3.7 10 2.4-5.2h6.8" />
     </svg>
   )
 }

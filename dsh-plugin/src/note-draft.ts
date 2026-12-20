@@ -4,6 +4,27 @@ export interface WeibaiNoteDraft {
   noteId: string
   title: string
   content: string
+  /** 打开笔记时的 updatedAt；用于拒绝并发旧稿覆盖新稿。 */
+  baseUpdatedAt?: number
+}
+
+export interface NoteSavePayload {
+  title: string
+  content: string
+  baseUpdatedAt?: number
+}
+
+/** 仅把有限数字作为乐观锁版本发给后端；旧草稿没有版本时不伪造。 */
+export function noteSavePayload(
+  title: string,
+  content: string,
+  baseUpdatedAt: number | null | undefined
+): NoteSavePayload {
+  const payload: NoteSavePayload = { title, content }
+  if (typeof baseUpdatedAt === 'number' && Number.isFinite(baseUpdatedAt)) {
+    payload.baseUpdatedAt = baseUpdatedAt
+  }
+  return payload
 }
 
 export function readSavedNoteDraft(): WeibaiNoteDraft | null {
@@ -13,7 +34,11 @@ export function readSavedNoteDraft(): WeibaiNoteDraft | null {
     if (!raw) return null
     const draft = JSON.parse(raw) as Partial<WeibaiNoteDraft>
     if (typeof draft.noteId !== 'string' || typeof draft.title !== 'string' || typeof draft.content !== 'string') return null
-    return { noteId: draft.noteId, title: draft.title, content: draft.content }
+    const result: WeibaiNoteDraft = { noteId: draft.noteId, title: draft.title, content: draft.content }
+    if (typeof draft.baseUpdatedAt === 'number' && Number.isFinite(draft.baseUpdatedAt)) {
+      result.baseUpdatedAt = draft.baseUpdatedAt
+    }
+    return result
   } catch {
     return null
   }

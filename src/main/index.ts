@@ -1,11 +1,13 @@
-import { app, clipboard, nativeImage, nativeTheme, protocol, safeStorage } from 'electron'
-import { copyFile, mkdir, readFile } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage } from 'electron'
+import { copyFile, mkdir, readFile, realpath } from 'node:fs/promises'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { registerAppIpc, type AppIpcHandle } from './app-ipc'
+import { ExternalDocStore } from '../core/external-docs'
 import { NoteVault } from '../core/note-vault'
 import { buildFixtureTodos } from '../core/fixtures'
 import { TodoStore } from '../core/store'
 import { resolveDataDir } from './data-paths'
+import { registerExternalDocIpc, type ExternalDocIpcHandle } from './external-ipc'
 import { registerIpcHandlers } from './ipc'
 import { forwardMcpEvent, registerMcpIpc, type McpIpcHandle } from './mcp/ipc'
 import { KeyStore, type KeyCipher } from './mcp/key-store'
@@ -14,6 +16,7 @@ import { registerNoteIpc, type NoteIpcHandle } from './note-ipc'
 import { PrefsStore, resolveTheme } from './prefs'
 import { registerPrefsIpc, type PrefsIpcHandle } from './prefs-ipc'
 import { enableShotMode } from './shot'
+import { primaryMarkdownPath } from './open-files'
 import { ShellController } from './shell'
 import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
 import { registerImageViewerIpc, type ImageViewerIpcHandle } from './viewer'
@@ -28,6 +31,10 @@ protocol.registerSchemesAsPrivileged([
   {
     scheme: 'weibai-note',
     privileges: { standard: true, secure: true, supportFetchAPI: true }
+  },
+  {
+    scheme: 'weibai-ext',
+    privileges: { standard: true, secure: true, supportFetchAPI: true }
   }
 ])
 
@@ -40,7 +47,13 @@ let todoIpc: TodoIpcHandle | null = null
 let prefsIpc: PrefsIpcHandle | null = null
 let appIpc: AppIpcHandle | null = null
 let viewerIpc: ImageViewerIpcHandle | null = null
+let externalDocs: ExternalDocStore | null = null
+let externalIpc: ExternalDocIpcHandle | null = null
 let shell: ShellController | null = null
+let rendererReady = false
+let rendererReadyListener: ((event: Electron.IpcMainEvent) => void) | null = null
+const pendingOpenPaths: string[] = []
+let openingFile = false
 
 async function bootstrap(): Promise<void> {
   await app.whenReady()
@@ -74,6 +87,10 @@ async function bootstrap(): Promise<void> {
     console.log(`[main] 笔记库: ${vault.vaultPath()}（${vault.listMeta().length} 篇）`)
   }
   registerNoteAssetProtocol(vault)
+
+  externalDocs = new ExternalDocStore(dataDir.dir)
+  const docs = externalDocs
+  registerExternalAssetProtocol(docs)
 
   const keyStore = new KeyStore(join(dataDir.dir, 'mcp-key.bin'), createKeyCipher())
   const keyState = await keyStore.init(process.env.TODO_MCP_KEY)
@@ -117,10 +134,31 @@ async function bootstrap(): Promise<void> {
   const activeShell = shell
   noteIpc = registerNoteIpc({
     vault,
+    externalDocs: docs,
     getShellWindow: () => shell?.win ?? null,
     openNotesManager: (request) => activeShell.openNotesManager(request),
     closeNotesManager: () => activeShell.closeNotesManager()
   })
+  externalIpc = registerExternalDocIpc({
+    store: docs,
+    getShellWindow: () => shell?.win ?? null
+  })
+  // 渲染层完成监听注册后会发 notes:renderer-ready，此时才能安全派发待打开文件。
+  rendererReady = false
+  rendererReadyListener = (event) => {
+    if (event.sender !== shell?.win.webContents) return
+    rendererReady = true
+    void flushPendingOpen()
+  }
+  ipcMain.on('notes:renderer-ready', rendererReadyListener)
+  shell.win.webContents.on('did-start-loading', () => {
+    rendererReady = false
+  })
+  const firstOpenPath = primaryMarkdownPath(process.argv, {
+    startIndex: app.isPackaged ? 1 : 2,
+    cwd: process.cwd()
+  })
+  if (firstOpenPath) queueOpenPath(firstOpenPath)
   const shotDir = process.env.TODO_SHOT_DIR
   if (shotDir) {
     enableShotMode(shell.win, shotDir, store)
@@ -253,6 +291,34 @@ function registerNoteAssetProtocol(vault: NoteVault): void {
   })
 }
 
+// weibai-ext://doc/<外部文档 id>/<相对路径> 只允许读取该文档所在目录内的图片。
+function registerExternalAssetProtocol(store: ExternalDocStore): void {
+  protocol.handle('weibai-ext', async (request) => {
+    let docId: string
+    let file: string
+    try {
+      const url = new URL(request.url)
+      if (url.host !== 'doc') return new Response('Not Found', { status: 404 })
+      const parts = url.pathname.replace(/^\//, '').split('/')
+      if (parts.length < 2) return new Response('Not Found', { status: 404 })
+      docId = decodeURIComponent(parts[0] ?? '')
+      file = parts.slice(1).join('/')
+      if (!docId || !file) return new Response('Not Found', { status: 404 })
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+    try {
+      const absolute = await store.assetPath(docId, file)
+      const body = await readFile(absolute)
+      const type = ATTACHMENT_MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream'
+      return new Response(new Uint8Array(body), {
+        headers: { 'Content-Type': type, 'Cache-Control': 'no-cache' }
+      })
+    } catch {
+      return new Response('Not Found', { status: 404 })
+    }
+  })
+}
 // portable 版每次启动解压到新的临时目录，AI 客户端配置必须引用随数据目录的稳定路径。
 async function prepareBridgePath(dataDir: string): Promise<string> {
   if (!app.isPackaged) {
@@ -270,6 +336,83 @@ async function prepareBridgePath(dataDir: string): Promise<string> {
   }
 }
 
+function queueOpenPath(filePath: string): void {
+  const normalized = resolve(filePath)
+  if (!pendingOpenPaths.includes(normalized)) pendingOpenPaths.push(normalized)
+  void flushPendingOpen()
+}
+
+async function flushPendingOpen(): Promise<void> {
+  if (openingFile || !rendererReady || !shell || shell.win.isDestroyed()) return
+  openingFile = true
+  try {
+    while (rendererReady && pendingOpenPaths.length > 0) {
+      if (!shell || shell.win.isDestroyed()) break
+      const next = pendingOpenPaths.shift()
+      if (!next) break
+      await openLocalMarkdown(next)
+    }
+  } finally {
+    openingFile = false
+  }
+}
+
+async function openLocalMarkdown(filePath: string): Promise<void> {
+  const activeShell = shell
+  const vault = noteVault
+  if (!activeShell || activeShell.win.isDestroyed() || !vault) return
+  const requested = resolve(filePath)
+  let target: string
+  try {
+    target = await realpath(requested)
+  } catch {
+    reportOpenError(filePath, new Error('文件不存在或无法访问'))
+    return
+  }
+
+  // 1) 笔记库内的文件：直接按 id 打开现有笔记。
+  const noteId = vault.resolveIdByPath(target) ?? vault.resolveIdByPath(requested)
+  if (noteId) {
+    activeShell.openNotesManager({ noteId, create: false })
+    return
+  }
+
+  // 库内但被扫描忽略的文件（隐藏文件、.weibai、符号链接或超大文件）不当作外部文档。
+  const vaultRoot = vault.vaultPath()
+  if (vaultRoot) {
+    const rel = relative(vaultRoot, target)
+    const insideVault = rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+    if (insideVault) {
+      reportOpenError(
+        target,
+        new Error('该文件位于笔记库内部，但未被索引（隐藏文件、.weibai 目录、符号链接或超过 4MB）')
+      )
+      return
+    }
+  }
+
+  // 2) 笔记库外的文件：登记为外部文档会话，原地读写原文件。
+  if (!externalDocs) return
+  try {
+    const doc = await externalDocs.open(target)
+    activeShell.openNotesManager({ noteId: null, create: false, externalDocId: doc.id })
+  } catch (err) {
+    reportOpenError(target, err)
+  }
+}
+
+function reportOpenError(filePath: string, err: unknown): void {
+  const reason = err instanceof Error ? err.message : '无法打开该文件'
+  console.error(`[main] 打开 Markdown 失败: ${filePath}`, err)
+  void dialog
+    .showMessageBox({
+      type: 'warning',
+      title: '未白',
+      message: '无法打开这个 Markdown 文件',
+      detail: `${filePath}\n\n${reason}`
+    })
+    .catch(() => undefined)
+}
 let quitStarted = false
 
 app.on('before-quit', (event) => {
@@ -285,9 +428,15 @@ app.on('before-quit', (event) => {
   noteIpc?.dispose()
   appIpc?.dispose()
   viewerIpc?.dispose()
+  externalIpc?.dispose()
+  if (rendererReadyListener) {
+    ipcMain.removeListener('notes:renderer-ready', rendererReadyListener)
+    rendererReadyListener = null
+  }
   const cleanup = Promise.allSettled([
     shell ? shell.flush() : Promise.resolve(),
     noteVault ? noteVault.dispose() : Promise.resolve(),
+    externalDocs ? Promise.resolve(externalDocs.dispose()) : Promise.resolve(),
     mcp ? mcp.dispose() : Promise.resolve()
   ])
   const timeout = new Promise<void>((resolve) => {
@@ -310,7 +459,9 @@ if (!hasSingleInstanceLock) {
   app.exit(0)
 } else {
   if (app.isPackaged) {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, commandLine, workingDirectory) => {
+      const file = primaryMarkdownPath(commandLine, { startIndex: 1, cwd: workingDirectory })
+      if (file) queueOpenPath(file)
       const win = shell?.win
       if (!win || win.isDestroyed()) return
       if (win.isMinimized()) win.restore()

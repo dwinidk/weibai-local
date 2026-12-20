@@ -1,6 +1,6 @@
 {
   "name": "weibai-dsh-plugin",
-  "version": "0.6.4",
+  "version": "0.7.1",
   "description": "Use Weibai local notes and todos from DeepSeek Harness.",
   "license": "MIT",
   "repository": {

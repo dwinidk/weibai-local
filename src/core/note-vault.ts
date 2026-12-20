@@ -158,6 +158,19 @@ export class NoteVault {
     return { ...entry.meta, content: entry.content }
   }
 
+  /** 返回绝对路径对应的库内笔记 id；不在笔记库内或未被索引时返回 null。 */
+  resolveIdByPath(filePath: string): string | null {
+    if (!this.root) return null
+    const absolute = resolve(filePath)
+    const fold = process.platform === 'win32'
+    const wanted = fold ? absolute.toLowerCase() : absolute
+    for (const entry of this.entries.values()) {
+      const candidate = resolve(this.root, entry.meta.file)
+      if ((fold ? candidate.toLowerCase() : candidate) === wanted) return entry.meta.id
+    }
+    return null
+  }
+
   async create(input: NoteCreateInput): Promise<NoteRecord> {
     return this.enqueueWrite(async () => {
       const title = sanitizeTitle(input.title)

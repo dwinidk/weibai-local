@@ -840,6 +840,84 @@ button:disabled {
   color: var(--text-secondary);
 }
 
+.strip__gauge {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 46px;
+}
+
+/* 小游戏收起时的三点隐晦提示：
+   形状取 Claude Desktop 的 3 点环绕，颜色取同一族暖陶土色，看起来只像一处安静的「思考中」。
+   磁贴本身仍保留 TODAY / 日期 / 待办计数，只有进度条槽位换成三点。 */
+.strip.is-stealth,
+.tile-floating__summary.is-stealth {
+  --stealth-dot: #c8684c;
+}
+
+[data-theme='night'] .strip.is-stealth,
+[data-theme='night'] .tile-floating__summary.is-stealth {
+  --stealth-dot: #df8768;
+}
+
+[data-skin='mist'] .strip.is-stealth,
+[data-skin='mist'] .tile-floating__summary.is-stealth {
+  --stealth-dot: #bd6247;
+}
+
+[data-theme='night'][data-skin='mist'] .strip.is-stealth,
+[data-theme='night'][data-skin='mist'] .tile-floating__summary.is-stealth {
+  --stealth-dot: #e38e70;
+}
+
+[data-skin='fluorite'] .strip.is-stealth,
+[data-skin='fluorite'] .tile-floating__summary.is-stealth {
+  --stealth-dot: #dd8062;
+}
+
+/* 键盘老板键（Esc）收起后焦点会落到磁贴上：用同族陶土细描边替代主题的荧光焦点环，避免破坏隐身。 */
+.strip.is-stealth:focus-visible {
+  /* 1px 细线先作降级，支持 color-mix 时再降到 42% 透明度，只留一圈很淡的陶土呼吸感。 */
+  outline: 1px solid var(--stealth-dot, #c8684c);
+  outline-color: color-mix(in srgb, var(--stealth-dot, #c8684c) 42%, transparent);
+  outline-offset: -3px;
+}
+
+.strip__stealth {
+  display: block;
+  width: 32px;
+  height: 32px;
+  overflow: visible;
+  color: var(--stealth-dot, #c8684c);
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 12%));
+  animation: strip-stealth-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.strip__stealth-dot {
+  fill: currentColor;
+}
+
+@keyframes strip-stealth-in {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strip__stealth {
+    animation: none;
+    transition: none;
+  }
+}
+
 .shell.is-tile-dragging {
   cursor: grabbing;
 }
@@ -6703,6 +6781,10 @@ button:disabled {
   white-space: nowrap;
 }
 
+.nm-default-app {
+  margin-top: 2px;
+}
+
 .nm-vault__error {
   margin: 4px 9px 0;
   color: var(--notes-danger);
@@ -7113,6 +7195,18 @@ button:disabled {
 
 .nm-banner--conflict {
   border-color: var(--status-waiting);
+}
+
+.nm-banner--external {
+  border-color: var(--notes-border);
+  background: var(--notes-elevated);
+}
+
+.nm-banner__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nm-banner__actions {
@@ -8013,3 +8107,120 @@ button:disabled {
     transform: translateY(0) scale(1);
   }
 }
+
+
+
+/* ── Focus card host · 本地应用锻炼侧栏 ─────────────────────
+   沿用未白既有侧栏尺寸与圆角，只把顶栏换成深色、宿主底色换成浅灰绿，
+   与 FocusGame 内的深练习卡 + 浅段位区组成卡片版。 */
+.panel.panel--focus {
+  --fc-host-bg: #e9eddf;
+  --fc-host-border: #cdd5c3;
+  --fc-topbar-bg: #252e27;
+  --fc-topbar-text: #ecf1e5;
+  --fc-topbar-muted: #b7c4b4;
+  --fc-topbar-logo: #d9f576;
+  --fc-topbar-sep: rgb(236 241 229 / 16%);
+}
+:root[data-skin='paper'] .panel.panel--focus {
+  --fc-host-bg: #efeadd;
+  --fc-host-border: #d9d0bd;
+  --fc-topbar-bg: #27362f;
+  --fc-topbar-text: #f3f0e4;
+  --fc-topbar-muted: #c4cdbf;
+  --fc-topbar-logo: #c9d69b;
+  --fc-topbar-sep: rgb(243 240 228 / 20%);
+}
+:root[data-skin='mist'] .panel.panel--focus {
+  --fc-host-bg: #e3eef1;
+  --fc-host-border: #c4d8dd;
+  --fc-topbar-bg: #1e3038;
+  --fc-topbar-text: #eef5f5;
+  --fc-topbar-muted: #b9cdd1;
+  --fc-topbar-logo: #a8d9dc;
+  --fc-topbar-sep: rgb(238 245 245 / 18%);
+}
+:root[data-theme='night'] .panel.panel--focus {
+  --fc-host-bg: #141915;
+  --fc-host-border: #303b32;
+  --fc-topbar-bg: #101411;
+  --fc-topbar-text: #ecf1e5;
+  --fc-topbar-muted: #b1bfb2;
+  --fc-topbar-logo: #d9f576;
+  --fc-topbar-sep: rgb(236 241 229 / 13%);
+}
+:root[data-theme='night'][data-skin='paper'] .panel.panel--focus {
+  --fc-host-bg: #161b17;
+  --fc-host-border: #2f3a32;
+  --fc-topbar-bg: #111713;
+  --fc-topbar-text: #eceee6;
+  --fc-topbar-muted: #b6c1b8;
+  --fc-topbar-logo: #cfdda0;
+  --fc-topbar-sep: rgb(236 238 230 / 14%);
+}
+:root[data-theme='night'][data-skin='mist'] .panel.panel--focus {
+  --fc-host-bg: #0f1b22;
+  --fc-host-border: #29414a;
+  --fc-topbar-bg: #0b161c;
+  --fc-topbar-text: #e6f1f3;
+  --fc-topbar-muted: #aec6cc;
+  --fc-topbar-logo: #9ed3d6;
+  --fc-topbar-sep: rgb(230 241 243 / 14%);
+}
+.shell .panel.panel--focus {
+  background-color: var(--fc-host-bg);
+  background-image: none;
+  border-color: var(--fc-host-border);
+  box-shadow: none;
+}
+.shell .panel.panel--focus .panel__brand {
+  flex: 0 0 64px;
+  min-height: 64px;
+  padding: 0 20px;
+  background: var(--fc-topbar-bg);
+  border-bottom-color: var(--fc-topbar-sep);
+  color: var(--fc-topbar-text);
+}
+.shell .panel.panel--focus .brand { gap: 9px; }
+.shell .panel.panel--focus .brand-logo {
+  width: 26px;
+  height: 26px;
+  color: var(--fc-topbar-logo);
+  filter: none;
+}
+.shell .panel.panel--focus .brand-name {
+  color: var(--fc-topbar-text);
+  font-size: 15px;
+  letter-spacing: .08em;
+}
+.shell .panel.panel--focus .brand-separator {
+  color: rgb(255 255 255 / 28%);
+  font-size: 11px;
+}
+.shell .panel.panel--focus .brand-section {
+  color: var(--fc-topbar-muted);
+  font-size: 11px;
+  letter-spacing: .1em;
+}
+.shell .panel.panel--focus .brand--toggle { border-radius: 8px; }
+.shell .panel.panel--focus .brand--toggle:hover { background: rgb(255 255 255 / 7%); }
+.shell .panel.panel--focus .brand--toggle:focus-visible { outline: 2px solid var(--fc-topbar-logo); outline-offset: 2px; }
+.shell .panel.panel--focus .brand__tools { gap: 2px; }
+.shell .panel.panel--focus .icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  color: var(--fc-topbar-muted);
+}
+.shell .panel.panel--focus .icon-btn:hover,
+.shell .panel.panel--focus .icon-btn.is-open {
+  background: rgb(255 255 255 / 9%);
+  color: var(--fc-topbar-text);
+}
+.shell .panel.panel--focus .icon-btn:focus-visible {
+  outline: 2px solid var(--fc-topbar-logo);
+  outline-offset: 0;
+}
+.shell .panel.panel--focus .focus-collapse-btn { color: var(--fc-topbar-text); }
+.shell .panel.panel--focus .icon-btn svg { width: 18px; height: 18px; }
+.shell .panel.panel--focus .panel__body--fixed { background: transparent; }

@@ -39,6 +39,8 @@ function Root() {
           setNotesRequest(null)
         })
     })
+    // 主进程可能因系统「打开方式」在冷启动时暂存了待打开文件，监听就绪后再通知它派发。
+    window.api.notifyNotesReady()
     return () => {
       offRequest()
       offClosed()

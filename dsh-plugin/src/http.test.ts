@@ -148,4 +148,41 @@ describe('weibai api for DSH sidebar', () => {
     const mistOverview = await requestJson(mistBase + '/weibai-api/overview')
     expect(mistOverview.data.appearance).toEqual({ skin: 'mist', theme: 'day' })
   })
+  it("forwards baseUpdatedAt and rejects stale note saves with 409", async () => {
+    const base = await startApi()
+    const created = await requestJson(`${base}/weibai-api/notes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "并发笔记", content: "初始正文" })
+    })
+    expect(created.status).toBe(201)
+    const note = created.data.note as { id: string; updatedAt: number }
+
+    const stale = await requestJson(`${base}/weibai-api/notes/${note.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "旧稿", content: "不应覆盖", baseUpdatedAt: note.updatedAt - 1 })
+    })
+    expect(stale.status).toBe(409)
+    expect(stale.data.error).toContain("外部修改")
+    const unchanged = await requestJson(`${base}/weibai-api/notes/${note.id}`)
+    expect(unchanged.data.note.content).toBe("初始正文")
+    expect(unchanged.data.note.title).toBe("并发笔记")
+
+    const saved = await requestJson(`${base}/weibai-api/notes/${note.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "新稿", content: "v2", baseUpdatedAt: note.updatedAt })
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.data.note.content).toBe("v2")
+    expect(saved.data.note.updatedAt).toBeGreaterThanOrEqual(note.updatedAt)
+
+    const invalid = await requestJson(`${base}/weibai-api/notes/${note.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "v3", baseUpdatedAt: "not-a-number" })
+    })
+    expect(invalid.status).toBe(400)
+  })
 })

@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 
 type IconProps = { className?: string }
 
-export function BrandMark({ variant, className }: { variant: 'todo' | 'notes'; className?: string }): ReactElement {
+export function BrandMark({ variant, className }: { variant: 'todo' | 'notes' | 'focus'; className?: string }): ReactElement {
   return (
     <svg className={className} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       <rect className="wb-brand-frame" x="2.75" y="2.75" width="26.5" height="26.5" rx="1.5" />
@@ -11,6 +11,12 @@ export function BrandMark({ variant, className }: { variant: 'todo' | 'notes'; c
           <path d="M10.5 8.5H18l3.5 3.5v11h-11z" />
           <path d="M18 8.5V12h3.5" />
           <path d="M13.5 15.5h5M13.5 18.5h5" />
+        </>
+      ) : variant === 'focus' ? (
+        <>
+          <circle cx="16" cy="16" r="6.2" />
+          <circle cx="16" cy="16" r="2.2" fill="currentColor" stroke="none" />
+          <path d="M16 5.4v2.4M16 24.2v2.4M5.4 16h2.4M24.2 16h2.4" />
         </>
       ) : (
         <>
@@ -152,6 +158,15 @@ export function ChevronDownIcon({ className }: IconProps): ReactElement {
   return (
     <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       <path d="m3.6 5.8 4.4 4.4 4.4-4.4" />
+    </svg>
+  )
+}
+
+/** 静默的工位节拍入口：一条几乎不起眼的小脉冲。 */
+export function CorePulseIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M1.4 8h3.1l1.2-3.4L8.1 12l2-4h4.5" />
     </svg>
   )
 }

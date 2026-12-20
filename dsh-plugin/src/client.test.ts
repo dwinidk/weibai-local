@@ -100,6 +100,22 @@ describe('WeibaiPanel local workspace shell', () => {
     expect(entered).toBe(true)
   })
 
+  it('offers a quiet third workspace module that hosts the redesigned desk rhythm workbench', () => {
+    const html = renderToStaticMarkup(React.createElement(WeibaiPanel, { defaultTab: 'focus' as never }))
+    expect(html).toContain('data-wb-tab="focus"')
+    expect(html).toContain('aria-label="锻炼 · 工位练习 EP.06：打开节拍小游戏"')
+    expect(html).toContain('wb-switch-tab--stealth is-active')
+    expect(html).toContain('wb-brand-section">锻炼<')
+    expect(html).toContain('wb-focus-view')
+    expect(html).toContain('wb-tg-card')
+    expect(html).toContain('悄悄<em>缩肛</em>')
+    expect(html).toContain('节奏面板')
+    expect(html).toContain('开始练习')
+    expect(html).not.toContain('fg-root')
+    expect(html).not.toContain('class="wb-notes-layout')
+    expect(html).not.toContain('class="wb-todos-view')
+  })
+
   it('keeps local Weibai notes tokens, skin radii and container-query responsiveness', () => {
     expect(WEIBAI_CSS).toContain('--wb-surface: #f4f1e7')
     expect(WEIBAI_CSS).toContain('--wb-surface: #1f2522')
@@ -119,5 +135,17 @@ describe('WeibaiPanel local workspace shell', () => {
     expect(WEIBAI_CSS).toContain('.wb-date-popover')
     expect(WEIBAI_CSS).toContain('@container wb (max-width: 880px)')
     expect(WEIBAI_CSS).not.toContain('.wb-rail {')
+  })
+
+  it('keeps the exercise tab selected state aligned with the other switch tabs across skins', () => {
+    const start = WEIBAI_CSS.indexOf('.wb-switch-tab--stealth.is-active {')
+    expect(start).toBeGreaterThan(-1)
+    const block = WEIBAI_CSS.slice(start, WEIBAI_CSS.indexOf('.wb-switch-stealth-icon', start))
+    expect(block).toContain('opacity: 1')
+    expect(block).not.toContain('background: transparent')
+    expect(block).not.toContain('box-shadow: none')
+    expect(block).not.toContain('color: var(--wb-green)')
+    expect(WEIBAI_CSS).not.toContain('.wb-switch-tab--stealth.is-active::after')
+    expect(block.indexOf('.wb-switch-tab.is-active {')).toBe(-1)
   })
 })

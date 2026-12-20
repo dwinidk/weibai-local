@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { dayKey, dayRange } from '../../src/shared/time'
-import { NoteVaultError } from '../../src/core/note-vault'
+import { NoteConflictError, NoteVaultError } from '../../src/core/note-vault'
 import type { TodoStatus } from '../../src/core/schema'
 import { TodoNotFoundError, TodoValidationError } from '../../src/core/errors'
 import type { WeibaiRuntime } from './runtime'
@@ -243,8 +243,15 @@ export function createWeibaiApiHandler(
         if (title === undefined && content === undefined) {
           throw new HttpError(400, '没有需要更新的内容')
         }
+        let baseUpdatedAt: number | undefined
+        if (body.baseUpdatedAt !== undefined && body.baseUpdatedAt !== null) {
+          if (typeof body.baseUpdatedAt !== 'number' || !Number.isFinite(body.baseUpdatedAt)) {
+            throw new HttpError(400, 'baseUpdatedAt 需要是有效的数字时间戳')
+          }
+          baseUpdatedAt = body.baseUpdatedAt
+        }
         const vault = await runtime.getVault()
-        const note = await vault.update({ id: segments[1]!, title, content })
+        const note = await vault.update({ id: segments[1]!, title, content, baseUpdatedAt })
         sendJson(res, 200, { note })
         return
       }
@@ -254,7 +261,8 @@ export function createWeibaiApiHandler(
       const message = err instanceof Error ? err.message : String(err)
       let status = err instanceof HttpError ? err.status : 500
       if (!(err instanceof HttpError)) {
-        if (err instanceof NoteVaultError) status = /不存在/.test(message) ? 404 : 400
+        if (err instanceof NoteConflictError) status = 409
+        else if (err instanceof NoteVaultError) status = /不存在/.test(message) ? 404 : 400
         else if (err instanceof TodoNotFoundError) status = 404
         else if (err instanceof TodoValidationError) status = 400
       }

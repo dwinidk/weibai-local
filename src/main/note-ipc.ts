@@ -13,6 +13,7 @@ import type {
   NotesManagerRequest
 } from '../shared/notes'
 import type { NoteVault } from '../core/note-vault'
+import type { ExternalDocStore } from '../core/external-docs'
 
 export interface NoteIpcHandle {
   dispose(): void
@@ -20,6 +21,7 @@ export interface NoteIpcHandle {
 
 interface NoteIpcOptions {
   vault: NoteVault
+  externalDocs?: ExternalDocStore
   getShellWindow: () => BrowserWindow | null
   openNotesManager: (request: NotesManagerRequest) => void
   closeNotesManager: () => void
@@ -115,6 +117,10 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
     const ext = requireString(record.ext, '图片格式不正确')
     const data = toBuffer(record.data)
     if (!data) throw new Error('图片数据不正确')
+    // 外部文档使用 ext_ 前缀的会话 id，图片写到原文件旁的 <文件名>.assets 目录。
+    if (id.startsWith('ext_') && options.externalDocs) {
+      return options.externalDocs.saveImage(id, data, ext)
+    }
     return vault.saveImage(id, data, ext)
   })
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearSavedNoteDraft, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
+import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
 
 function installSessionStorage() {
   const values = new Map<string, string>()
@@ -43,5 +43,22 @@ describe('unsaved note draft', () => {
     expect(() => writeSavedNoteDraft({ noteId: 'x', title: 't', content: 'c' })).not.toThrow()
     expect(() => clearSavedNoteDraft()).not.toThrow()
     expect(readSavedNoteDraft()).toBeNull()
+  })
+  it("keeps the base version in drafts and includes it only when finite", () => {
+    const { values } = installSessionStorage()
+    const draft = { noteId: "note-1", title: "标题", content: "正文", baseUpdatedAt: 1720000000123 }
+    writeSavedNoteDraft(draft)
+    expect(readSavedNoteDraft()).toEqual(draft)
+
+    expect(noteSavePayload("标题", "正文", 1720000000123)).toEqual({
+      title: "标题",
+      content: "正文",
+      baseUpdatedAt: 1720000000123
+    })
+    expect(noteSavePayload("标题", "正文", null)).toEqual({ title: "标题", content: "正文" })
+    expect(noteSavePayload("标题", "正文", Number.NaN)).toEqual({ title: "标题", content: "正文" })
+
+    values.set("weibai-dsh-plugin:unsaved-note", JSON.stringify({ ...draft, baseUpdatedAt: "bad" }))
+    expect(readSavedNoteDraft()).toEqual({ noteId: "note-1", title: "标题", content: "正文" })
   })
 })

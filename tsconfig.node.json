@@ -8,8 +8,9 @@
     "src/main/**/*",
     "src/core/**/*",
     "src/preload/**/*",
-    "src/shared/**/*",
+    "src/shared/**/*.ts",
     "electron.vite.config.ts",
     "vitest.config.ts"
-  ]
+  ],
+  "exclude": ["src/shared/focus-game-ui.test.ts"]
 }
