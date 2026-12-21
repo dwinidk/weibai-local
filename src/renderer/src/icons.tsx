@@ -63,6 +63,14 @@ export function FocusLayoutIcon() {
   )
 }
 
+export function FolderIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 7.5a1.5 1.5 0 0 1 1.5-1.5h4.2l2 2h7.8a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z" />
+    </svg>
+  )
+}
+
 export function MinimizeIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">

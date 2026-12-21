@@ -1,6 +1,7 @@
 import { ipcMain, type BrowserWindow } from 'electron'
 import type { AppPrefs, PrefsPatch } from '../shared/types'
 import { isHomeView, isSkin, isThemeMode, type PrefsStore } from './prefs'
+import { isSenderAllowed } from './sender'
 
 export interface PrefsIpcHandle {
   dispose(): void
@@ -8,11 +9,11 @@ export interface PrefsIpcHandle {
 
 export function registerPrefsIpc(
   store: PrefsStore,
-  getWindow: () => BrowserWindow | null
+  getWindow: () => BrowserWindow | null,
+  getNotesWindow?: () => BrowserWindow | null
 ): PrefsIpcHandle {
   const assertSender = (sender: Electron.WebContents): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || sender !== win.webContents) {
+    if (!isSenderAllowed(sender, [getWindow, getNotesWindow])) {
       throw new Error('未授权的偏好请求')
     }
   }

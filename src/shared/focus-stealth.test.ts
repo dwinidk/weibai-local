@@ -35,7 +35,7 @@ function metrics(samples: readonly FocusDotSample[]) {
 
 describe('磁贴三点隐晦提示 · 游戏信号', () => {
   it('运行中始终 active；放松拍回落到 0，收紧拍上提，收 50% 只做半程', () => {
-    const rest = getFocusStealthSignal(viewAt(1_300))
+    const rest = getFocusStealthSignal(viewAt(1_800))
     expect(rest).toEqual({ active: true, phase: 'rest', target: 0, boss: false, pressed: false })
 
     const tighten = getFocusStealthSignal(viewAt(100))
@@ -44,6 +44,14 @@ describe('磁贴三点隐晦提示 · 游戏信号', () => {
     const half = getFocusStealthSignal(viewAt(48_050))
     expect(half).toMatchObject({ active: true, phase: 'half', boss: false })
     expect(half.target).toBeCloseTo(0.55, 5)
+  })
+
+  it('张/舒展动作让三点回落摊开，即使按住 J 也不会误上提', () => {
+    const openHold = viewAt(1_200)
+    expect(openHold.hintDirection).toBe('open')
+    expect(getFocusStealthSignal(openHold)).toEqual({ active: true, phase: 'rest', target: 0, boss: false, pressed: false })
+    const opened = pressFocusRun(tickFocusRun(startFocusRun(0), 1_150), 1_150, 'open')
+    expect(getFocusStealthSignal(viewAt(1_150, opened))).toEqual({ active: true, phase: 'rest', target: 0, boss: false, pressed: true })
   })
 
   it('第四关老板路过时压低提拉幅度并标记 boss，离开后恢复', () => {

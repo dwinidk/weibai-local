@@ -43,7 +43,8 @@ import type {
   ShellState,
   Theme,
   TileDockTarget,
-  TileDragSpace
+  TileDragSpace,
+  WindowRole
 } from './types'
 
 export interface ImageViewerRequest {
@@ -58,6 +59,7 @@ export interface TodoAttachmentUpload {
 }
 
 export interface AppApi {
+  readonly windowRole: WindowRole
   readonly initialTheme: Theme
   readonly viewerRequest: ImageViewerRequest | null
   openImageViewer(request: ImageViewerRequest): void
@@ -85,6 +87,9 @@ export interface AppApi {
   chooseNoteVault(): Promise<NoteVaultState | null>
   getExternalDoc(id: string): Promise<ExternalDocRecord | null>
   saveExternalDoc(input: ExternalDocSaveInput): Promise<ExternalDocRecord>
+  revealNoteInFolder(id: string): Promise<boolean>
+  revealExternalDocInFolder(id: string): Promise<boolean>
+  openNoteVaultFolder(): Promise<boolean>
   onExternalDocChanged(listener: (event: ExternalDocChangedEvent) => void): () => void
   onNotesChanged(listener: (event: NoteChangesEvent) => void): () => void
   onNotesManagerRequest(listener: (request: NotesManagerRequest) => void): () => void

@@ -1,3 +1,5 @@
+export type WindowRole = 'shell' | 'notes'
+
 export interface AppInfo {
   versions: {
     electron: string

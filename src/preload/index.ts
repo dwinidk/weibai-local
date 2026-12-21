@@ -45,15 +45,22 @@ import type {
   ShellState,
   Theme,
   TileDockTarget,
-  TileDragSpace
+  TileDragSpace,
+  WindowRole
 } from '../shared/types'
 
 const THEME_ARG_PREFIX = '--weibai-theme='
 const VIEWER_ARG_PREFIX = '--weibai-viewer='
+const WINDOW_ARG_PREFIX = '--weibai-window='
 
 function readInitialTheme(): Theme {
   const arg = process.argv.find((value) => value.startsWith(THEME_ARG_PREFIX))
   return arg?.slice(THEME_ARG_PREFIX.length) === 'night' ? 'night' : 'day'
+}
+
+function readWindowRole(): WindowRole {
+  const arg = process.argv.find((value) => value.startsWith(WINDOW_ARG_PREFIX))
+  return arg?.slice(WINDOW_ARG_PREFIX.length) === 'notes' ? 'notes' : 'shell'
 }
 
 function readViewerRequest(): ImageViewerRequest | null {
@@ -77,6 +84,7 @@ function readViewerRequest(): ImageViewerRequest | null {
 }
 
 const api: AppApi = {
+  windowRole: readWindowRole(),
   initialTheme: readInitialTheme(),
   viewerRequest: readViewerRequest(),
   openImageViewer: (request: ImageViewerRequest) => {
@@ -124,6 +132,12 @@ const api: AppApi = {
     ipcRenderer.invoke('external-doc:get', id) as Promise<ExternalDocRecord | null>,
   saveExternalDoc: (input: ExternalDocSaveInput) =>
     ipcRenderer.invoke('external-doc:save', input) as Promise<ExternalDocRecord>,
+  revealNoteInFolder: (id: string) =>
+    ipcRenderer.invoke('notes:reveal-note', id) as Promise<boolean>,
+  revealExternalDocInFolder: (id: string) =>
+    ipcRenderer.invoke('external-doc:reveal-in-folder', id) as Promise<boolean>,
+  openNoteVaultFolder: () =>
+    ipcRenderer.invoke('notes:open-vault-folder') as Promise<boolean>,
   onExternalDocChanged: (listener: (event: ExternalDocChangedEvent) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: ExternalDocChangedEvent): void =>
       listener(payload)

@@ -1,9 +1,22 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react'
 import dayjs from 'dayjs'
 import type {
   ExternalDocRecord,
   MarkdownDefaultState,
   NoteFolderNode,
+  NoteMeta,
   NoteRecord,
   NoteTrashItem,
   NotesManagerRequest
@@ -16,6 +29,7 @@ import {
   BrandMark,
   CloseIcon,
   FocusLayoutIcon,
+  FolderIcon,
   MaximizeIcon,
   MinimizeIcon,
   PlusIcon,
@@ -24,6 +38,7 @@ import {
   TrashIcon
 } from './icons'
 import { useNotes } from './useNotes'
+import { readDeviceProfile } from '../../shared/device-profile'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 
@@ -32,6 +47,11 @@ const ROOT_FOLDER = '__root__'
 const AUTOSAVE_DELAY = 700
 const FOCUS_PREF_KEY = 'weibai.notes.focusWriting'
 const OUTLINE_LINE = 84
+// Milkdown 需要把整篇 Markdown 解析成 ProseMirror 文档并创建同样多的 DOM 节点，
+// 几万字的大笔记首次打开会明显变慢；超过阈值时先进入轻量 Markdown 编辑，可一键切换富文本。
+const LARGE_NOTE_LITE_CHARS = 20_000
+const BALANCED_NOTE_LITE_CHARS = 12_000
+const LOW_POWER_NOTE_LITE_CHARS = 8_000
 
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error'
 type ListMode = 'notes' | 'trash'
@@ -84,6 +104,8 @@ export default function NotesManager({
   const [folderDraft, setFolderDraft] = useState('')
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [editorReadyEpoch, setEditorReadyEpoch] = useState(0)
+  const [deviceProfile] = useState(readDeviceProfile)
+  const [richEditorNoteId, setRichEditorNoteId] = useState<string | null>(null)
   const [vaultError, setVaultError] = useState('')
   const [toast, setToast] = useState('')
   const [windowMaximized, setWindowMaximized] = useState(false)
@@ -99,10 +121,12 @@ export default function NotesManager({
   const focusTitleRef = useRef(false)
   const requestHandlerRef = useRef<(request: NotesManagerRequest) => void>(() => undefined)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const topbarMaximizedRef = useRef(false)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
   const outlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollAnimRef = useRef<number | null>(null)
+  const selectNoteRef = useRef<(id: string) => void>(() => undefined)
 
   const [focusMode, setFocusMode] = useState(readFocusPref)
   const [outline, setOutline] = useState<OutlineItem[]>([])
@@ -115,20 +139,32 @@ export default function NotesManager({
   const folders = data?.folders ?? []
   const flatFolders = useMemo(() => flattenFolders(folders), [folders])
 
+  // 搜索输入保持即时响应；列表过滤与重排可以被 React 延后到空闲帧执行。
+  const deferredQuery = useDeferredValue(query)
+  const searchableNotes = useMemo(
+    () =>
+      notes.map((note) => ({
+        note,
+        haystack: `${note.title}\n${note.excerpt}\n${note.folder}\n${note.file}`.toLowerCase()
+      })),
+    [notes]
+  )
+
   const filteredNotes = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return notes.filter((note) => {
+    const keyword = deferredQuery.trim().toLowerCase()
+    const matched: NoteMeta[] = []
+    for (const item of searchableNotes) {
+      const note = item.note
       if (folderFilter === ROOT_FOLDER) {
-        if (note.folder !== '') return false
+        if (note.folder !== '') continue
       } else if (folderFilter !== ALL_FOLDERS) {
-        if (!(note.folder === folderFilter || note.folder.startsWith(`${folderFilter}/`))) {
-          return false
-        }
+        if (!(note.folder === folderFilter || note.folder.startsWith(`${folderFilter}/`))) continue
       }
-      if (!keyword) return true
-      return `${note.title}\n${note.excerpt}\n${note.folder}`.toLowerCase().includes(keyword)
-    })
-  }, [folderFilter, notes, query])
+      if (keyword && !item.haystack.includes(keyword)) continue
+      matched.push(note)
+    }
+    return matched
+  }, [deferredQuery, folderFilter, searchableNotes])
 
   function showToast(message: string): void {
     setToast(message)
@@ -194,16 +230,12 @@ export default function NotesManager({
 
   useEffect(() => {
     document.title = '未白 — 笔记'
-    const first = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => window.api.notifyShellLayoutReady())
-    })
     void window.api
       .getPrefs()
       .then((prefs) => {
         document.documentElement.dataset.skin = prefs.skin
       })
       .catch(() => undefined)
-    return () => window.cancelAnimationFrame(first)
   }, [])
 
   function applySelected(
@@ -601,6 +633,56 @@ export default function NotesManager({
       // 窗口已关闭或切换瞬间忽略，状态事件会继续同步。
     }
   }
+  async function revealCurrentInFolder(): Promise<void> {
+    const external = externalRef.current
+    const current = selectedRef.current
+    if (!external && !current) return
+    try {
+      const opened = external
+        ? await window.api.revealExternalDocInFolder(external.id)
+        : await window.api.revealNoteInFolder(current!.id)
+      if (!opened) {
+        showToast(external ? '外部文件不存在或已被移动' : '笔记文件不存在，可能已被移动')
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '无法打开文件所在目录')
+    }
+  }
+
+  async function openVaultFolder(): Promise<void> {
+    try {
+      const opened = await window.api.openNoteVaultFolder()
+      if (!opened) showToast('无法打开笔记库文件夹')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '无法打开笔记库文件夹')
+    }
+  }
+
+  async function handleTopbarPointerDown(event: ReactPointerEvent<HTMLElement>): Promise<void> {
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, input, select, textarea, a, [role="button"]')) return
+    try {
+      topbarMaximizedRef.current = (await window.api.getNotesWindowState()).maximized
+    } catch {
+      // 窗口切换瞬间忽略。
+    }
+  }
+
+  async function handleTopbarDoubleClick(event: ReactMouseEvent<HTMLElement>): Promise<void> {
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, input, select, textarea, a, [role="button"]')) return
+    try {
+      const current = await window.api.getNotesWindowState()
+      // 原生标题栏若已经处理了这次双击（状态相对按下时已变化），不再重复切换。
+      if (current.maximized !== topbarMaximizedRef.current) return
+      const state = await window.api.toggleMaximizeNotesWindow()
+      setWindowMaximized(state.maximized)
+    } catch {
+      // 窗口已关闭或切换瞬间忽略，状态事件会继续同步。
+    }
+  }
 
   const handleEditorReady = useCallback(() => {
     setEditorReadyEpoch((value) => value + 1)
@@ -808,6 +890,12 @@ export default function NotesManager({
     })
   }, [])
 
+  useEffect(() => {
+    // 所有监听器注册完成后再通知主进程派发待打开的笔记，避免冷启动打开文件时丢事件。
+    const frame = window.requestAnimationFrame(() => window.api.notifyNotesReady())
+    return () => window.cancelAnimationFrame(frame)
+  }, [])
+
   requestHandlerRef.current = (request) => {
     if (request.externalDocId) {
       void openExternalDoc(request.externalDocId)
@@ -842,6 +930,25 @@ export default function NotesManager({
     }
   }
 
+  const liteThreshold = deviceProfile.lowPower
+    ? LOW_POWER_NOTE_LITE_CHARS
+    : deviceProfile.balanced
+      ? BALANCED_NOTE_LITE_CHARS
+      : LARGE_NOTE_LITE_CHARS
+  const largeLibraryNote = Boolean(
+    selected && !externalDoc && selected.content.length >= liteThreshold
+  )
+  const liteEditorActive = Boolean(
+    largeLibraryNote && selected && selected.id !== richEditorNoteId
+  )
+
+  selectNoteRef.current = (id) => {
+    void selectNote(id)
+  }
+  const handleSelectNote = useCallback((id: string) => {
+    selectNoteRef.current(id)
+  }, [])
+
   const currentFolderLabel =
     folderFilter === ALL_FOLDERS
       ? '全部笔记'
@@ -874,7 +981,11 @@ export default function NotesManager({
 
   return (
     <div className={`notes-manager${focusMode ? ' is-focus' : ''}`}>
-      <header className="nm-topbar">
+      <header
+        className="nm-topbar"
+        onPointerDown={(event) => void handleTopbarPointerDown(event)}
+        onDoubleClick={(event) => void handleTopbarDoubleClick(event)}
+      >
         <div className="nm-brand">
           <BrandMark variant="notes" />
           <span className="nm-brand__name">未白</span>
@@ -1008,15 +1119,26 @@ export default function NotesManager({
               <TrashIcon />
               <span className="nm-folder__name">回收站</span>
             </button>
-            <button
-              type="button"
-              className="nm-vault"
-              title={data?.vaultPath ?? ''}
-              onClick={() => void changeVault()}
-            >
-              <span>笔记位置</span>
-              <strong>{data?.vaultPath ?? '读取中…'}</strong>
-            </button>
+            <div className="nm-vault-row">
+              <button
+                type="button"
+                className="nm-vault"
+                title={`${data?.vaultPath ?? ''}\n点击可更改笔记保存位置`}
+                onClick={() => void changeVault()}
+              >
+                <span>笔记位置</span>
+                <strong>{data?.vaultPath ?? '读取中…'}</strong>
+              </button>
+              <button
+                type="button"
+                className="nm-vault__open"
+                aria-label="打开笔记库文件夹"
+                title="在资源管理器中打开笔记库文件夹"
+                onClick={() => void openVaultFolder()}
+              >
+                <FolderIcon />
+              </button>
+            </div>
             <button
               type="button"
               className="nm-vault nm-default-app"
@@ -1096,24 +1218,12 @@ export default function NotesManager({
                 ) : (
                   <ul className="nm-notes">
                     {filteredNotes.map((note) => (
-                      <li key={note.id}>
-                        <button
-                          type="button"
-                          className={`nm-note${selected?.id === note.id ? ' is-active' : ''}`}
-                          onClick={() => void selectNote(note.id)}
-                        >
-                          <span className="nm-note__title">{note.title}</span>
-                          <span className="nm-note__excerpt">{note.excerpt || '空白笔记'}</span>
-                          <span className="nm-note__meta">
-                            {note.thumbnailUrl && (
-                              <img src={note.thumbnailUrl} alt="" loading="lazy" decoding="async" />
-                            )}
-                            <i>{note.folder || '根目录'}</i>
-                            <span aria-hidden="true">·</span>
-                            <time>{formatTime(note.updatedAt)}</time>
-                          </span>
-                        </button>
-                      </li>
+                      <NoteListItem
+                        key={note.id}
+                        note={note}
+                        active={selected?.id === note.id}
+                        onSelect={handleSelectNote}
+                      />
                     ))}
                   </ul>
                 )}
@@ -1178,6 +1288,19 @@ export default function NotesManager({
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      className="nm-reveal"
+                      title={
+                        externalDoc
+                          ? `在资源管理器中显示原文件：${externalDoc.path}`
+                          : `在资源管理器中显示这篇笔记的文件：${selected.file}`
+                      }
+                      onClick={() => void revealCurrentInFolder()}
+                    >
+                      <FolderIcon />
+                      在文件夹中显示
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1188,6 +1311,9 @@ export default function NotesManager({
                     外部文件 · {externalDoc.path} · 保存会直接写回原文件
                   </span>
                   <span className="nm-banner__actions">
+                    <button type="button" onClick={() => void revealCurrentInFolder()}>
+                      在文件夹中显示
+                    </button>
                     <button type="button" onClick={() => void importExternalToVault()}>
                       导入到笔记库
                     </button>
@@ -1233,33 +1359,65 @@ export default function NotesManager({
                 </div>
               )}
 
-              <Suspense fallback={<div className="note-editor note-editor--loading" aria-hidden="true" />}>
-                <NoteEditor
-                  noteId={selected.id}
-                  syncToken={`${selected.id}:${editorEpoch}`}
-                  initialMarkdown={
-                    externalDoc
-                      ? toExternalEditorMarkdown(selected.content, selected.id)
-                      : toEditorMarkdown(selected.content, selected)
-                  }
-                  onChange={(markdown) => {
-                    const current = selectedRef.current
-                    if (!current) return
-                    const external = externalRef.current
-                    const stored = external
-                      ? fromExternalEditorMarkdown(markdown, external.id)
-                      : toStorageMarkdown(markdown, current)
-                    markDirty(titleRef.current, stored)
-                  }}
-                  onError={(message) => showToast(message)}
-                  onReady={handleEditorReady}
-                />
-              </Suspense>
+              {liteEditorActive ? (
+                <div className="note-editor note-editor--lite">
+                  <div className="note-editor__lite-bar">
+                    <span>
+                      <b>轻量模式</b> · 大文档直接编辑 Markdown，打开和输入更快
+                    </span>
+                    <button
+                      type="button"
+                      className="note-editor__lite-switch"
+                      onClick={() => setRichEditorNoteId(selected.id)}
+                    >
+                      切换富文本排版
+                    </button>
+                  </div>
+                  <textarea
+                    className="note-editor__lite-input"
+                    aria-label="Markdown 正文"
+                    spellCheck
+                    value={draftContent}
+                    onChange={(event) => markDirty(titleRef.current, event.target.value)}
+                  />
+                </div>
+              ) : (
+                <Suspense fallback={<div className="note-editor note-editor--loading" aria-hidden="true" />}>
+                  <NoteEditor
+                    noteId={selected.id}
+                    syncToken={`${selected.id}:${editorEpoch}`}
+                    initialMarkdown={
+                      externalDoc
+                        ? toExternalEditorMarkdown(selected.content, selected.id)
+                        : toEditorMarkdown(largeLibraryNote ? draftContent : selected.content, selected)
+                    }
+                    onChange={(markdown) => {
+                      const current = selectedRef.current
+                      if (!current) return
+                      const external = externalRef.current
+                      const stored = external
+                        ? fromExternalEditorMarkdown(markdown, external.id)
+                        : toStorageMarkdown(markdown, current)
+                      markDirty(titleRef.current, stored)
+                    }}
+                    onError={(message) => showToast(message)}
+                    onReady={handleEditorReady}
+                  />
+                </Suspense>
+              )}
 
               <footer className="nm-doc-foot">
                 <div className="nm-doc-foot__inner">
                   <span>{characterCount} 字</span>
-                  <span>{externalDoc ? externalDoc.path : selected.file}</span>
+                  <button
+                    type="button"
+                    className="nm-doc-foot__path"
+                    title={`在资源管理器中显示：${externalDoc ? externalDoc.path : selected.file}`}
+                    onClick={() => void revealCurrentInFolder()}
+                  >
+                    <FolderIcon />
+                    <span>{externalDoc ? externalDoc.path : selected.file}</span>
+                  </button>
                 </div>
               </footer>
             </>
@@ -1271,7 +1429,7 @@ export default function NotesManager({
               <p className="nm-empty__hint">
                 {mode === 'trash'
                   ? '在左侧列表中选择恢复或彻底删除。'
-                  : '笔记以 Markdown 文件保存在本机，可直接用文本编辑器打开。'}
+                  : '笔记以 Markdown 文件保存在本机，文件名跟随笔记标题，可直接用文本编辑器打开。'}
               </p>
               {mode === 'notes' && (
                 <button type="button" className="nm-empty__action" onClick={() => void createNote()}>
@@ -1335,6 +1493,38 @@ export default function NotesManager({
     </div>
   )
 }
+
+interface NoteListItemProps {
+  note: NoteMeta
+  active: boolean
+  onSelect(id: string): void
+}
+
+/**
+ * 单条笔记行只在自身数据或选中态变化时重绘；几百篇笔记的列表在勾选、切页、搜索时
+ * 不会因为父组件重渲染而把全部行重新创建一遍。
+ */
+const NoteListItem = memo(function NoteListItem({ note, active, onSelect }: NoteListItemProps) {
+  return (
+    <li>
+      <button
+        type="button"
+        className={`nm-note${active ? ' is-active' : ''}`}
+        title={note.file}
+        onClick={() => onSelect(note.id)}
+      >
+        <span className="nm-note__title">{note.title}</span>
+        <span className="nm-note__excerpt">{note.excerpt || '空白笔记'}</span>
+        <span className="nm-note__meta">
+          {note.thumbnailUrl && <img src={note.thumbnailUrl} alt="" loading="lazy" decoding="async" />}
+          <i>{note.folder || '根目录'}</i>
+          <span aria-hidden="true">·</span>
+          <time>{formatTime(note.updatedAt)}</time>
+        </span>
+      </button>
+    </li>
+  )
+})
 
 function FolderTree({
   nodes,

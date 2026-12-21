@@ -132,10 +132,11 @@ function cueLift(label: string): { readonly base: number; readonly phase: FocusS
 export function getFocusStealthSignal(frame: FocusView | null | undefined): FocusStealthSignal {
   if (!frame || frame.finished) return INACTIVE_SIGNAL
   const boss = frame.boss === 'near'
-  if (!frame.hintActive) {
+  // 「张/舒展」是主动打开，三点回落摊开；只有「提」动作才聚拢上提。
+  if (!frame.hintActive || frame.hintDirection === 'open') {
     return { active: true, phase: 'rest', target: 0, boss, pressed: frame.pressed }
   }
-  const cue = cueLift(frame.hintLabel)
+  const cue = cueLift(frame.hintFlavor ?? frame.hintLabel)
   // 老板在旁时把提拉幅度压到 82%，动作更小、更低调；跟拍按住时给一点点额外回应。
   const bossScale = boss ? 0.82 : 1
   const follow = frame.pressed ? 0.04 : 0

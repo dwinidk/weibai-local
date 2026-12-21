@@ -17,8 +17,114 @@ export const FOCUS_PERFECT_WINDOW_MS = 80
 export const FOCUS_RELEASE_GRACE_MS = 100
 export const FOCUS_RAIL_LEAD_MS = 1_350
 
+/* ── 难度徽标：1 Grok（轻松）/ 2 Claude Code（标准）/ 3 ChatGPT（挑战）──────
+   97 个原始提拍拍点保持不变；难度决定提动作的丰富度、张（放松）出现的频率与判定宽容度。
+   默认难度 2 的标准窗口沿用旧版 300 / 80 / 100ms，与既有最佳纪录口径兼容。 */
+export type FocusDifficulty = 1 | 2 | 3
+export type FocusDifficultyName = 'Grok' | 'Claude Code' | 'ChatGPT'
+
+export interface FocusDifficultySpec {
+  readonly id: FocusDifficulty
+  readonly name: FocusDifficultyName
+  /** 含档位的完整名称，例如「难度 1 · Grok」。 */
+  readonly label: string
+  readonly description: string
+  readonly hitWindowMs: number
+  readonly perfectWindowMs: number
+  readonly releaseGraceMs: number
+  readonly railLeadMs: number
+}
+
+export const FOCUS_DEFAULT_DIFFICULTY: FocusDifficulty = 2
+
+export const FOCUS_DIFFICULTIES: readonly FocusDifficultySpec[] = [
+  {
+    id: 1,
+    name: 'Grok',
+    label: '难度 1 · Grok',
+    description: '主练提：短提与长提，少量长张放松；判定最宽、预告最早。',
+    hitWindowMs: 400,
+    perfectWindowMs: 120,
+    releaseGraceMs: 180,
+    railLeadMs: 1_650
+  },
+  {
+    id: 2,
+    name: 'Claude Code',
+    label: '难度 2 · Claude Code',
+    description: '加入连拍与阶梯提，长张收尾；张明显减少，标准节奏窗口。',
+    hitWindowMs: 300,
+    perfectWindowMs: 80,
+    releaseGraceMs: 100,
+    railLeadMs: 1_350
+  },
+  {
+    id: 3,
+    name: 'ChatGPT',
+    label: '难度 3 · ChatGPT',
+    description: '完整动作：强提、阶梯张与更克制的放松；判定更紧、方块更快。',
+    hitWindowMs: 240,
+    perfectWindowMs: 55,
+    releaseGraceMs: 75,
+    railLeadMs: 1_100
+  }
+]
+
+export function getFocusDifficultySpec(difficulty: FocusDifficulty): FocusDifficultySpec {
+  return FOCUS_DIFFICULTIES.find((item) => item.id === difficulty) ?? FOCUS_DIFFICULTIES[1]!
+}
+
+export function nextFocusDifficulty(difficulty: FocusDifficulty): FocusDifficulty {
+  return (difficulty === 3 ? 1 : difficulty + 1) as FocusDifficulty
+}
+
+export function sanitizeFocusDifficulty(value: unknown): FocusDifficulty {
+  return value === 1 || value === 3 ? value : FOCUS_DEFAULT_DIFFICULTY
+}
+
 export type FocusTone = 'green' | 'cyan' | 'violet' | 'rose' | 'gold'
 export type FocusCueKind = 'tap' | 'hold'
+export type FocusDirection = 'lift' | 'open'
+
+/** 八种节拍动作：四种基础动作 + 连拍 / 两种阶梯 / 强提顶峰。行为由 cues 的 tap / hold 决定。 */
+export type FocusActionKind =
+  | 'quick-lift'
+  | 'quick-open'
+  | 'hold-lift'
+  | 'hold-open'
+  | 'flutter'
+  | 'stairs-up'
+  | 'stairs-down'
+  | 'peak-lift'
+
+export interface FocusActionMeta {
+  readonly action: FocusActionKind
+  readonly direction: FocusDirection
+  readonly label: string
+  readonly glyph: '↑' | '↓' | '★'
+  readonly railLabel: string
+  readonly countsAsLift: boolean
+}
+
+/** 动作元数据：本地卡片版、DSH 宽版与音游动作轨共用，避免两端对同一动作画法不一致。 */
+export const FOCUS_ACTION_META: Readonly<Record<FocusActionKind, FocusActionMeta>> = {
+  'quick-lift': { action: 'quick-lift', direction: 'lift', label: '短提', glyph: '↑', railLabel: '↑ 短提', countsAsLift: true },
+  'quick-open': { action: 'quick-open', direction: 'open', label: '短张', glyph: '↓', railLabel: '↓ 短张', countsAsLift: false },
+  'hold-lift': { action: 'hold-lift', direction: 'lift', label: '长提', glyph: '↑', railLabel: '↑ 长提', countsAsLift: true },
+  'hold-open': { action: 'hold-open', direction: 'open', label: '长张', glyph: '↓', railLabel: '↓ 长张', countsAsLift: false },
+  flutter: { action: 'flutter', direction: 'lift', label: '连拍', glyph: '↑', railLabel: '↑ 连拍', countsAsLift: true },
+  'stairs-up': { action: 'stairs-up', direction: 'lift', label: '阶梯提', glyph: '↑', railLabel: '↑ 阶梯提', countsAsLift: true },
+  'stairs-down': { action: 'stairs-down', direction: 'open', label: '阶梯张', glyph: '↓', railLabel: '↓ 阶梯张', countsAsLift: false },
+  'peak-lift': { action: 'peak-lift', direction: 'lift', label: '强提', glyph: '★', railLabel: '★ 强提', countsAsLift: true }
+}
+
+export function getFocusActionMeta(action: FocusActionKind): FocusActionMeta {
+  return FOCUS_ACTION_META[action]
+}
+
+export function getFocusActionLabel(action: FocusActionKind): string {
+  return FOCUS_ACTION_META[action].label
+}
 export type FocusGrade = 'perfect' | 'good' | 'miss'
 
 export interface FocusLevel {
@@ -95,7 +201,12 @@ export interface FocusCue {
   readonly id: string
   /** 1-based，与 FOCUS_LEVELS.number 对应。 */
   readonly level: 1 | 2 | 3 | 4 | 5
+  /** 输入时长：点按或按住。 */
   readonly kind: FocusCueKind
+  /** 八种节拍动作；决定轨道形态、动画与按键方向。 */
+  readonly action: FocusActionKind
+  /** 提/收紧（F、红 Don）或张/舒展（J、蓝 Katsu）。 */
+  readonly direction: FocusDirection
   /** 从整局开始的绝对毫秒数：点按命中点，或按住指令的起压时刻。 */
   readonly at: number
   /** 点按等于 at；续力／台阶指令为应保持到的时刻。 */
@@ -103,7 +214,7 @@ export interface FocusCue {
   readonly labels: readonly string[]
 }
 
-function buildFocusChart(): FocusCue[] {
+function buildLiftCues(): FocusCue[] {
   const cues: FocusCue[] = []
   let serial = 0
   const levelAt = (index: number): FocusLevel => FOCUS_LEVELS[index]!
@@ -121,6 +232,8 @@ function buildFocusChart(): FocusCue[] {
       id: `${level.id}-${String(serial).padStart(2, '0')}`,
       level: level.number,
       kind,
+      action: 'quick-lift',
+      direction: 'lift',
       at,
       endAt: at + durationMs,
       labels: [label]
@@ -200,8 +313,159 @@ function buildFocusChart(): FocusCue[] {
   return cues
 }
 
-export const FOCUS_CHART: readonly FocusCue[] = buildFocusChart()
-const FOCUS_CUE_BY_ID = new Map(FOCUS_CHART.map((cue) => [cue.id, cue]))
+const PEAK_HOLDS = new Set(['冲黄金!', '冲钻石!', '冲王者!', '终极6拍!', '最后封神!'])
+const STAIRS_HOLDS = new Set(['拉满!', '顶峰停', '核心提拉'])
+
+/** 原始 97 个提拍只生成一次；每个难度只重新分配动作，不改拍点、时长和风味标签。 */
+const RAW_FOCUS_LIFTS: readonly FocusCue[] = buildLiftCues()
+
+/** 按难度分配提动作：1 Grok 只保留短提/长提；2 Claude Code 加入连拍/阶梯提；3 ChatGPT 含强提。 */
+function assignLiftActions(cues: readonly FocusCue[], difficulty: FocusDifficulty): FocusCue[] {
+  return cues.map((cue, index) => {
+    const prev = cues[index - 1]
+    const next = cues[index + 1]
+    const label = cue.labels[0] ?? ''
+    let action: FocusActionKind = 'quick-lift'
+    if (cue.kind === 'tap') {
+      if (difficulty === 1) {
+        action = 'quick-lift'
+      } else {
+        const nearPrev = Boolean(prev && prev.kind === 'tap' && cue.at - prev.at <= FOCUS_BEAT_MS + 0.5)
+        const nearNextTap = Boolean(next && next.kind === 'tap' && next.at - cue.at <= FOCUS_BEAT_MS + 0.5)
+        const nearNextHold = Boolean(next && next.kind === 'hold' && next.at - cue.at <= FOCUS_BEAT_MS + 0.5)
+        if (difficulty === 3 && cue.level === 5 && label === '快收!' && nearNextHold) action = 'peak-lift'
+        else if (label === '收50%') action = 'quick-lift'
+        else if (label.startsWith('快收') || nearPrev || nearNextTap) action = 'flutter'
+        else action = 'quick-lift'
+      }
+    } else if (difficulty === 1) {
+      action = 'hold-lift'
+    } else if (difficulty === 3 && PEAK_HOLDS.has(label)) {
+      action = 'peak-lift'
+    } else if (STAIRS_HOLDS.has(label)) {
+      action = 'stairs-up'
+    } else {
+      action = 'hold-lift'
+    }
+    return { ...cue, action, direction: FOCUS_ACTION_META[action].direction }
+  })
+}
+
+/**
+ * 张（放松）大幅减量：不再在每个提拍后派生 Katsu，只在真正的休息点出现——
+ * - 长保持结束后空隙 ≥700ms：补一条长张；3 级在阶梯提后补反向阶梯张；
+ * - 一组连拍（或孤立拍）结束、且不在同组下一拍后：最多补一条短张 / 长张；
+ * 难度 1 只保留长保持后的长张；难度 2 不含阶梯张；难度 3 才出现完整 8 动作。
+ */
+function buildOpenCues(lifts: readonly FocusCue[], difficulty: FocusDifficulty): FocusCue[] {
+  const opens: FocusCue[] = []
+  let serial = 0
+  const push = (
+    source: FocusCue,
+    start: number,
+    kind: FocusCueKind,
+    action: FocusActionKind,
+    label: string,
+    durationMs: number
+  ): void => {
+    serial += 1
+    opens.push({
+      id: source.id + '-open-' + String(serial).padStart(3, '0'),
+      level: source.level,
+      kind,
+      action,
+      direction: 'open',
+      at: start,
+      endAt: start + durationMs,
+      labels: [label]
+    })
+  }
+  for (let index = 0; index < lifts.length; index += 1) {
+    const cue = lifts[index]!
+    const next = lifts[index + 1]
+    const nextOrEnd = next ? next.at : FOCUS_GAME_DURATION_MS
+    if (cue.kind === 'hold') {
+      const openStart = cue.endAt
+      const gap = nextOrEnd - openStart
+      if (gap < 220) continue
+      if (difficulty === 3 && cue.action === 'stairs-up' && gap >= 260) {
+        const duration = Math.max(240, Math.min(520, Math.floor(gap - 140)))
+        push(cue, openStart, 'hold', 'stairs-down', '阶梯张', duration)
+      } else if (gap >= 700) {
+        const duration = Math.min(600, Math.floor(gap - 160))
+        push(cue, openStart, 'hold', 'hold-open', '长张', duration)
+      }
+      continue
+    }
+    // 张只留真正的休息点：1 级不派生任何点按张；2 级只在连拍组后有 ≥700ms 的长休息时补长张；
+    // 3 级另给每个孤立的「收50%」后补一拍短张，作为两段提之间唯一的一次舒展。
+    if (difficulty === 1) continue
+    const prev = lifts[index - 1]
+    const nextInSameRun = Boolean(next && next.kind === 'tap' && next.at - cue.at <= FOCUS_BEAT_MS + 0.5)
+    if (nextInSameRun) continue
+    const partOfRun = Boolean(prev && prev.kind === 'tap' && cue.at - prev.at <= FOCUS_BEAT_MS + 0.5)
+    const openStart = cue.at + FOCUS_BEAT_MS / 2
+    if (openStart >= FOCUS_GAME_DURATION_MS) continue
+    const gap = nextOrEnd - openStart
+    if (gap >= 700) {
+      const duration = Math.min(560, Math.floor(gap - 160))
+      push(cue, openStart, 'hold', 'hold-open', '长张', duration)
+    } else if (difficulty === 3 && !partOfRun && gap >= 140 && next?.kind === 'hold') {
+      push(cue, openStart, 'tap', 'quick-open', '短张', 0)
+    }
+  }
+  return opens
+}
+
+export interface FocusChartBundle {
+  readonly difficulty: FocusDifficulty
+  readonly spec: FocusDifficultySpec
+  readonly lifts: readonly FocusCue[]
+  readonly opens: readonly FocusCue[]
+  readonly notes: readonly FocusCue[]
+  readonly totalLifts: number
+  readonly totalOpens: number
+  readonly totalNotes: number
+  readonly cueById: ReadonlyMap<string, FocusCue>
+}
+
+const FOCUS_BUNDLES = new Map<FocusDifficulty, FocusChartBundle>()
+
+/** 难度对应的共享谱面包（97 提 + 按难度减少的张）；结果缓存，状态机与两端视图共用。 */
+export function getFocusChartBundle(difficulty: FocusDifficulty = FOCUS_DEFAULT_DIFFICULTY): FocusChartBundle {
+  const cached = FOCUS_BUNDLES.get(difficulty)
+  if (cached) return cached
+  const spec = getFocusDifficultySpec(difficulty)
+  const lifts = assignLiftActions(RAW_FOCUS_LIFTS, difficulty)
+  const opens = buildOpenCues(lifts, difficulty)
+  const notes = [...lifts, ...opens].sort((a, b) => {
+    if (a.at !== b.at) return a.at - b.at
+    if (a.direction !== b.direction) return a.direction === 'lift' ? -1 : 1
+    return a.id.localeCompare(b.id)
+  })
+  const bundle: FocusChartBundle = {
+    difficulty,
+    spec,
+    lifts,
+    opens,
+    notes,
+    totalLifts: lifts.length,
+    totalOpens: opens.length,
+    totalNotes: notes.length,
+    cueById: new Map(notes.map((cue) => [cue.id, cue]))
+  }
+  FOCUS_BUNDLES.set(difficulty, bundle)
+  return bundle
+}
+
+/** 默认（难度 2 · Claude Code）导出保持旧 API 可用；需要其他难度时用 getFocusChartBundle(difficulty)。 */
+export const FOCUS_CHART: readonly FocusCue[] = getFocusChartBundle(FOCUS_DEFAULT_DIFFICULTY).lifts
+export const FOCUS_OPEN_CHART: readonly FocusCue[] = getFocusChartBundle(FOCUS_DEFAULT_DIFFICULTY).opens
+export const FOCUS_NOTE_CHART: readonly FocusCue[] = getFocusChartBundle(FOCUS_DEFAULT_DIFFICULTY).notes
+export const FOCUS_TOTAL_LIFTS = FOCUS_CHART.length
+export const FOCUS_TOTAL_OPENS = FOCUS_OPEN_CHART.length
+export const FOCUS_TOTAL_NOTES = FOCUS_NOTE_CHART.length
+
 
 export interface FocusRankMark {
   readonly level: 1 | 2 | 3 | 4 | 5
@@ -282,16 +546,31 @@ export interface FocusFeedback {
   readonly text: string
   readonly cueId?: string
   readonly at: number
+  readonly action?: FocusActionKind
+  readonly direction?: FocusDirection
+  readonly grade?: FocusGrade
+  /** 这一次命中是否来自用户当拍按下（同步按键）；自动结算 / 松手收尾为 false。 */
+  readonly synced?: boolean
 }
 
 export interface FocusRun {
   readonly phase: 'running' | 'finished'
   readonly startedAt: number
+  /** 当前这一局选择的难度；状态机据此选择谱面与判定窗口。 */
+  readonly difficulty: FocusDifficulty
+  /** 任一动作键处于按下状态（磁贴隐晦提示与 SVG 兼容字段）。 */
   readonly pressed: boolean
-  readonly activeHoldId: string | null
-  readonly activeHoldGrade: 'perfect' | 'good' | null
+  readonly pressedLift: boolean
+  readonly pressedOpen: boolean
+  readonly activeLiftHoldId: string | null
+  readonly activeOpenHoldId: string | null
+  readonly activeLiftHoldGrade: 'perfect' | 'good' | null
+  readonly activeOpenHoldGrade: 'perfect' | 'good' | null
   readonly results: Readonly<Record<string, FocusCueResult>>
+  /** 节拍发力：只统计「提」动作，保持 97 上限与旧纪录兼容。 */
   readonly hits: number
+  /** 放松到位：统计「张」动作，参与连击与判定，不占发力次数。 */
+  readonly openHits: number
   readonly perfect: number
   readonly good: number
   readonly misses: number
@@ -301,15 +580,21 @@ export interface FocusRun {
   readonly feedbackSeq: number
 }
 
-export function startFocusRun(startedAt: number): FocusRun {
+export function startFocusRun(startedAt: number, difficulty: FocusDifficulty = FOCUS_DEFAULT_DIFFICULTY): FocusRun {
   return {
     phase: 'running',
     startedAt,
+    difficulty,
     pressed: false,
-    activeHoldId: null,
-    activeHoldGrade: null,
+    pressedLift: false,
+    pressedOpen: false,
+    activeLiftHoldId: null,
+    activeOpenHoldId: null,
+    activeLiftHoldGrade: null,
+    activeOpenHoldGrade: null,
     results: {},
     hits: 0,
+    openHits: 0,
     perfect: 0,
     good: 0,
     misses: 0,
@@ -320,13 +605,29 @@ export function startFocusRun(startedAt: number): FocusRun {
   }
 }
 
-function nextFeedback(run: FocusRun, kind: FocusFeedbackKind, text: string, now: number, cue?: FocusCue): FocusRun {
+function nextFeedback(run: FocusRun, kind: FocusFeedbackKind, text: string, now: number, cue?: FocusCue, synced = false): FocusRun {
   const seq = run.feedbackSeq + 1
   return {
     ...run,
     feedbackSeq: seq,
-    feedback: { seq, kind, text, at: now, ...(cue ? { cueId: cue.id } : {}) }
+    feedback: {
+      seq,
+      kind,
+      text,
+      at: now,
+      ...(cue ? { cueId: cue.id, action: cue.action, direction: cue.direction } : {}),
+      ...(synced ? { synced: true } : {})
+    }
   }
+}
+
+function feedbackTextFor(cue: FocusCue, grade: 'perfect' | 'good'): string {
+  if (cue.direction === 'open') {
+    if (cue.kind === 'hold') return grade === 'perfect' ? '舒展开了' : '张开了'
+    return grade === 'perfect' ? '舒展到位' : '跟上了'
+  }
+  if (cue.kind === 'hold') return grade === 'perfect' ? '稳住了！' : '提住了'
+  return grade === 'perfect' ? '到位！' : '跟上节拍'
 }
 
 function resolveHit(
@@ -334,19 +635,22 @@ function resolveHit(
   cue: FocusCue,
   grade: 'perfect' | 'good',
   now: number,
-  offsetMs: number
+  offsetMs: number,
+  synced = false
 ): FocusRun {
+  const lift = cue.direction === 'lift'
   const combo = run.combo + 1
   const scored: FocusRun = {
     ...run,
     results: { ...run.results, [cue.id]: { grade, resolvedAt: now, offsetMs } },
-    hits: run.hits + 1,
+    hits: run.hits + (lift ? 1 : 0),
+    openHits: run.openHits + (lift ? 0 : 1),
     perfect: run.perfect + (grade === 'perfect' ? 1 : 0),
     good: run.good + (grade === 'good' ? 1 : 0),
     combo,
     bestCombo: Math.max(run.bestCombo, combo)
   }
-  return nextFeedback(scored, grade, grade === 'perfect' ? '到位！' : '跟上节拍', now, cue)
+  return nextFeedback(scored, grade, feedbackTextFor(cue, grade), now, cue, synced)
 }
 
 function resolveMiss(run: FocusRun, cue: FocusCue, now: number, text = '漏拍了'): FocusRun {
@@ -356,28 +660,39 @@ function resolveMiss(run: FocusRun, cue: FocusCue, now: number, text = '漏拍�
     misses: run.misses + 1,
     combo: 0
   }
-  return nextFeedback(missed, 'miss', text, now, cue)
+  const next = nextFeedback(missed, 'miss', text, now, cue)
+  return { ...next, feedback: next.feedback ? { ...next.feedback, grade: 'miss' } : null }
 }
 
 export function tickFocusRun(run: FocusRun, now: number): FocusRun {
   if (run.phase !== 'running') return run
   const elapsed = now - run.startedAt
   if (elapsed < 0) return run
+  const bundle = getFocusChartBundle(run.difficulty)
+  const spec = bundle.spec
   let next = run
 
-  if (next.activeHoldId !== null) {
-    const cue = FOCUS_CUE_BY_ID.get(next.activeHoldId)
+  if (next.activeLiftHoldId !== null) {
+    const cue = bundle.cueById.get(next.activeLiftHoldId)
     if (cue && elapsed >= cue.endAt) {
-      const grade = next.activeHoldGrade ?? 'good'
-      next = resolveHit({ ...next, activeHoldId: null, activeHoldGrade: null }, cue, grade, now, 0)
+      const grade = next.activeLiftHoldGrade ?? 'good'
+      next = resolveHit({ ...next, activeLiftHoldId: null, activeLiftHoldGrade: null }, cue, grade, now, 0)
+    }
+  }
+  if (next.activeOpenHoldId !== null) {
+    const cue = bundle.cueById.get(next.activeOpenHoldId)
+    if (cue && elapsed >= cue.endAt) {
+      const grade = next.activeOpenHoldGrade ?? 'good'
+      next = resolveHit({ ...next, activeOpenHoldId: null, activeOpenHoldGrade: null }, cue, grade, now, 0)
     }
   }
 
-  for (const cue of FOCUS_CHART) {
+  for (const cue of bundle.notes) {
     if (next.results[cue.id]) continue
-    if (next.activeHoldId === cue.id) continue
+    const activeHold = cue.direction === 'lift' ? next.activeLiftHoldId : next.activeOpenHoldId
+    if (activeHold === cue.id) continue
     if (cue.kind === 'tap') {
-      if (elapsed > cue.at + FOCUS_HIT_WINDOW_MS) next = resolveMiss(next, cue, now)
+      if (elapsed > cue.at + spec.hitWindowMs) next = resolveMiss(next, cue, now)
       continue
     }
     // 续力指令在整段持续窗内都可以跟上；只有到结束仍未开始才算漏拍。
@@ -385,65 +700,92 @@ export function tickFocusRun(run: FocusRun, now: number): FocusRun {
   }
 
   if (elapsed >= FOCUS_GAME_DURATION_MS) {
-    next = { ...next, phase: 'finished', pressed: false, activeHoldId: null, activeHoldGrade: null }
+    next = {
+      ...next,
+      phase: 'finished',
+      pressed: false,
+      pressedLift: false,
+      pressedOpen: false,
+      activeLiftHoldId: null,
+      activeOpenHoldId: null,
+      activeLiftHoldGrade: null,
+      activeOpenHoldGrade: null
+    }
   }
   return next
 }
 
-function gradeForOffset(offsetMs: number): 'perfect' | 'good' {
-  return Math.abs(offsetMs) <= FOCUS_PERFECT_WINDOW_MS ? 'perfect' : 'good'
+function gradeForOffset(offsetMs: number, spec: FocusDifficultySpec): 'perfect' | 'good' {
+  return Math.abs(offsetMs) <= spec.perfectWindowMs ? 'perfect' : 'good'
 }
 
-export function pressFocusRun(run: FocusRun, now: number): FocusRun {
-  const ticked = tickFocusRun(run, now)
-  if (ticked.phase !== 'running' || ticked.pressed) return ticked
-  const elapsed = now - ticked.startedAt
-  const pending = FOCUS_CHART.filter((candidate) => !ticked.results[candidate.id] && ticked.activeHoldId !== candidate.id)
-  // 正在持续窗（或提前 300ms 内）的续力优先；其余情况按谱面顺序匹配点按，晚一点反应也能算到当前拍。
-  const holdCue = pending.find((candidate) =>
-    candidate.kind === 'hold' && elapsed >= candidate.at - FOCUS_HIT_WINDOW_MS && elapsed < candidate.endAt
-  )
-  const cue = holdCue ?? pending.find((candidate) =>
-    candidate.kind === 'tap' && elapsed >= candidate.at - FOCUS_HIT_WINDOW_MS && elapsed <= candidate.at + FOCUS_HIT_WINDOW_MS
-  )
-  if (!cue) {
-    return { ...nextFeedback(ticked, 'air', '', now), pressed: true }
-  }
-  const offset = elapsed - cue.at
-  const grade = gradeForOffset(offset)
-  if (cue.kind === 'tap') {
-    return resolveHit({ ...ticked, pressed: true }, cue, grade, now, offset)
-  }
-  const holding = { ...ticked, pressed: true, activeHoldId: cue.id, activeHoldGrade: grade }
-  return nextFeedback(holding, 'hold', getFocusCueLabel(cue, elapsed), now, cue)
-}
-
-export function releaseFocusRun(run: FocusRun, now: number): FocusRun {
+export function pressFocusRun(run: FocusRun, now: number, direction: FocusDirection = 'lift'): FocusRun {
   const ticked = tickFocusRun(run, now)
   if (ticked.phase !== 'running') return ticked
-  if (!ticked.pressed && ticked.activeHoldId === null) return ticked
-  if (ticked.activeHoldId !== null) {
-    const cue = FOCUS_CUE_BY_ID.get(ticked.activeHoldId)
-    const cleared: FocusRun = { ...ticked, pressed: false, activeHoldId: null, activeHoldGrade: null }
+  if (direction === 'lift' ? ticked.pressedLift : ticked.pressedOpen) return ticked
+  const elapsed = now - ticked.startedAt
+  const bundle = getFocusChartBundle(ticked.difficulty)
+  const spec = bundle.spec
+  const activeHold = direction === 'lift' ? ticked.activeLiftHoldId : ticked.activeOpenHoldId
+  const pending = bundle.notes.filter(
+    (candidate) => candidate.direction === direction && !ticked.results[candidate.id] && activeHold !== candidate.id
+  )
+  // 当前按键方向上的续力优先；其余按谱面顺序匹配同方向点按。
+  const holdCue = pending.find((candidate) =>
+    candidate.kind === 'hold' && elapsed >= candidate.at - spec.hitWindowMs && elapsed < candidate.endAt
+  )
+  const tapCue = pending.find((candidate) =>
+    candidate.kind === 'tap' && elapsed >= candidate.at - spec.hitWindowMs && elapsed <= candidate.at + spec.hitWindowMs
+  )
+  const cue = holdCue ?? tapCue
+  const markedPressed: FocusRun = direction === 'lift'
+    ? { ...ticked, pressedLift: true, pressed: true }
+    : { ...ticked, pressedOpen: true, pressed: true }
+  if (!cue) return nextFeedback(markedPressed, 'air', '', now)
+  const offset = elapsed - cue.at
+  const grade = gradeForOffset(offset, spec)
+  if (cue.kind === 'tap') return resolveHit(markedPressed, cue, grade, now, offset, true)
+  const holding: FocusRun = direction === 'lift'
+    ? { ...markedPressed, activeLiftHoldId: cue.id, activeLiftHoldGrade: grade }
+    : { ...markedPressed, activeOpenHoldId: cue.id, activeOpenHoldGrade: grade }
+  return nextFeedback(holding, 'hold', getFocusActionLabel(cue.action), now, cue, true)
+}
+
+export function releaseFocusRun(run: FocusRun, now: number, direction: FocusDirection = 'lift'): FocusRun {
+  const ticked = tickFocusRun(run, now)
+  if (ticked.phase !== 'running') return ticked
+  const pressed = direction === 'lift' ? ticked.pressedLift : ticked.pressedOpen
+  const activeId = direction === 'lift' ? ticked.activeLiftHoldId : ticked.activeOpenHoldId
+  if (!pressed && activeId === null) return ticked
+  if (activeId !== null) {
+    const bundle = getFocusChartBundle(ticked.difficulty)
+    const spec = bundle.spec
+    const cue = bundle.cueById.get(activeId)
+    const gradeAtStart = direction === 'lift' ? ticked.activeLiftHoldGrade : ticked.activeOpenHoldGrade
+    const cleared: FocusRun = direction === 'lift'
+      ? { ...ticked, pressedLift: false, pressed: ticked.pressedOpen, activeLiftHoldId: null, activeLiftHoldGrade: null }
+      : { ...ticked, pressedOpen: false, pressed: ticked.pressedLift, activeOpenHoldId: null, activeOpenHoldGrade: null }
     if (cue) {
-      if (now >= cue.endAt - FOCUS_RELEASE_GRACE_MS) {
-        const grade = ticked.activeHoldGrade === 'perfect' && now >= cue.endAt ? 'perfect' : 'good'
+      if (now >= cue.endAt - spec.releaseGraceMs) {
+        const grade = gradeAtStart === 'perfect' && now >= cue.endAt ? 'perfect' : 'good'
         return resolveHit(cleared, cue, grade, now, 0)
       }
-      return resolveMiss(cleared, cue, now, '松早了 · 再提住一点')
+      return resolveMiss(cleared, cue, now, direction === 'lift' ? '松早了 · 再提住一点' : '张早了 · 再舒展一点')
     }
     return cleared
   }
-  return { ...ticked, pressed: false }
+  return direction === 'lift'
+    ? { ...ticked, pressedLift: false, pressed: ticked.pressedOpen }
+    : { ...ticked, pressedOpen: false, pressed: ticked.pressedLift }
 }
 
 /**
- * 卡片被收起 / 失焦时只松开「按住」输入，不结算当前续力拍：
- * 这次提住仍由时间轴在 endAt 自动完成，避免把老板键误判成「松早了」。
+ * 卡片被收起 / 失焦时只松开按住输入，不结算进行中的续力拍：
+ * 这次提/张仍由时间轴在 endAt 自动完成，避免把老板键误判成提前松手。
  */
 export function suspendFocusPress(run: FocusRun): FocusRun {
-  if (!run.pressed) return run
-  return { ...run, pressed: false }
+  if (!run.pressed && !run.pressedLift && !run.pressedOpen) return run
+  return { ...run, pressed: false, pressedLift: false, pressedOpen: false }
 }
 
 /**
@@ -459,10 +801,14 @@ export type FocusRailState = 'upcoming' | 'ready' | 'holding' | 'perfect' | 'goo
 
 export interface FocusRailItem {
   readonly cue: FocusCue
+  readonly action: FocusActionKind
+  readonly direction: FocusDirection
   readonly label: string
   /** 0 在轨道顶端，1 正好压在判定线上。 */
   readonly progress: number
   readonly state: FocusRailState
+  readonly active: boolean
+  readonly holdProgress: number | null
 }
 
 export interface FocusFeedbackView extends FocusFeedback {
@@ -472,6 +818,8 @@ export interface FocusFeedbackView extends FocusFeedback {
 export interface FocusView {
   readonly now: number
   readonly elapsedMs: number
+  readonly difficulty: FocusDifficulty
+  readonly difficultyName: FocusDifficultyName
   readonly remainingMs: number
   readonly elapsedLabel: string
   readonly timerLabel: string
@@ -479,18 +827,27 @@ export interface FocusView {
   readonly percent: number
   readonly headline: string
   readonly hintLabel: string
+  /** 原谱面风味标签（如「提住」「收50%」「王者保持」），用于磁贴隐晦提示强度与无障碍说明。 */
+  readonly hintFlavor: string | null
+  readonly hintAction: FocusActionKind | null
+  readonly hintDirection: FocusDirection | null
   readonly hintActive: boolean
   readonly boss: 'near' | 'none'
   readonly beatPhase: number
   readonly rail: readonly FocusRailItem[]
   readonly feedback: FocusFeedbackView | null
   readonly hits: number
+  readonly openHits: number
+  readonly openTotal: number
+  readonly totalNotes: number
   readonly perfect: number
   readonly good: number
   readonly misses: number
   readonly combo: number
   readonly bestCombo: number
   readonly pressed: boolean
+  readonly pressedLift: boolean
+  readonly pressedOpen: boolean
   readonly finished: boolean
 }
 
@@ -499,59 +856,91 @@ function isCueVisuallyActive(cue: FocusCue, elapsedMs: number): boolean {
   return elapsedMs >= cue.at && elapsedMs < cue.endAt
 }
 
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value))
+}
+
 export function getFocusView(run: FocusRun, now: number): FocusView {
+  const bundle = getFocusChartBundle(run.difficulty)
+  const spec = bundle.spec
   const rawElapsed = now - run.startedAt
   const elapsedMs = Math.max(0, Math.min(FOCUS_GAME_DURATION_MS, rawElapsed))
-  const remainingMs = Math.max(0, FOCUS_GAME_DURATION_MS - elapsedMs)
+  const remainingMs = FOCUS_GAME_DURATION_MS - elapsedMs
   const level = getFocusLevel(elapsedMs)
   const percent = getFocusPercent(elapsedMs)
   const clockNow = run.startedAt + elapsedMs
 
   const recentFeedback = run.feedback && now - run.feedback.at >= 0 && now - run.feedback.at <= 240 ? run.feedback : null
-  const holdingCue = run.activeHoldId ? FOCUS_CUE_BY_ID.get(run.activeHoldId) : undefined
+  const activeHolds = [run.activeLiftHoldId, run.activeOpenHoldId]
+    .map((id) => (id ? bundle.cueById.get(id) : undefined))
+    .filter((cue): cue is FocusCue => Boolean(cue))
+    .sort((a, b) => b.at - a.at)
   const playing = run.phase === 'running'
-  // 和视频一样由时间轴自动点亮主提示、底部状态与小人核心；不要求人对 0.15 秒的闪烁做反应。
-  const autoCue = playing ? FOCUS_CHART.find((cue) => isCueVisuallyActive(cue, elapsedMs)) : undefined
-  let hintCue: FocusCue | undefined = playing ? (holdingCue ?? autoCue) : undefined
+  // 跟练模式：主提示与小人由时间轴自动点亮，不要求人对 0.18 秒闪烁即时反应。
+  const autoCue = playing ? bundle.notes.find((cue) => isCueVisuallyActive(cue, elapsedMs)) : undefined
+  let hintCue: FocusCue | undefined = playing ? (activeHolds[0] ?? autoCue) : undefined
   if (!hintCue && playing && recentFeedback && recentFeedback.cueId && recentFeedback.kind !== 'miss' && recentFeedback.kind !== 'air') {
-    const hitCue = FOCUS_CUE_BY_ID.get(recentFeedback.cueId)
-    if (hitCue?.kind === 'tap') hintCue = hitCue
+    hintCue = bundle.cueById.get(recentFeedback.cueId)
   }
   const hintActive = Boolean(hintCue) && playing
-  const hintLabel = hintActive && hintCue ? getFocusCueLabel(hintCue, elapsedMs) : '放松'
-  const headline = hintActive ? hintLabel : '放松'
+  const hintMeta = hintCue ? getFocusActionMeta(hintCue.action) : null
+  const hintLabel = hintActive && hintMeta ? hintMeta.label : '放松'
+  const hintFlavor = hintActive && hintCue ? (hintCue.labels[0] ?? null) : null
+  const headline = hintLabel
 
   // 视频里的老板提示覆盖第四关前 12 秒；第 10 秒的持续拍就叫「老板走了」。
   const boss: FocusView['boss'] = elapsedMs >= 72_000 && elapsedMs < 84_000 ? 'near' : 'none'
 
   const rail: FocusRailItem[] = []
-  for (const cue of FOCUS_CHART) {
+  for (const cue of bundle.notes) {
+    const meta = getFocusActionMeta(cue.action)
     const result = run.results[cue.id]
     if (result) {
       const age = now - result.resolvedAt
       if (age >= 0 && age <= FOCUS_RESULT_VISUAL_MS) {
-        rail.push({ cue, label: getFocusCueLabel(cue, elapsedMs), progress: 1, state: result.grade })
+        rail.push({ cue, action: cue.action, direction: cue.direction, label: meta.railLabel, progress: 1, state: result.grade, active: false, holdProgress: null })
       }
       continue
     }
-    if (run.activeHoldId === cue.id) {
-      rail.push({ cue, label: getFocusCueLabel(cue, elapsedMs), progress: 1, state: 'holding' })
+    const activeHoldId = cue.direction === 'lift' ? run.activeLiftHoldId : run.activeOpenHoldId
+    if (activeHoldId === cue.id) {
+      const holdProgress = clamp01((elapsedMs - cue.at) / Math.max(1, cue.endAt - cue.at))
+      rail.push({ cue, action: cue.action, direction: cue.direction, label: meta.railLabel, progress: 1, state: 'holding', active: true, holdProgress })
       continue
     }
     if (run.phase !== 'running') continue
     if (isCueVisuallyActive(cue, elapsedMs)) {
-      rail.push({ cue, label: getFocusCueLabel(cue, elapsedMs), progress: 1, state: cue.kind === 'hold' ? 'holding' : 'ready' })
+      const holdProgress = cue.kind === 'hold' ? clamp01((elapsedMs - cue.at) / Math.max(1, cue.endAt - cue.at)) : null
+      rail.push({
+        cue,
+        action: cue.action,
+        direction: cue.direction,
+        label: meta.railLabel,
+        progress: 1,
+        state: cue.kind === 'hold' ? 'holding' : 'ready',
+        active: true,
+        holdProgress
+      })
       continue
     }
-    if (cue.kind === 'tap' && elapsedMs >= cue.at + FOCUS_TAP_VISUAL_MS && elapsedMs <= cue.at + FOCUS_HIT_WINDOW_MS) {
-      // 点按提示脉冲结束后继续留在判定线上渐暗到漏拍，不要中途卸载再闪现。
-      rail.push({ cue, label: getFocusCueLabel(cue, elapsedMs), progress: 1, state: 'upcoming' })
+    if (cue.kind === 'tap' && elapsedMs >= cue.at + FOCUS_TAP_VISUAL_MS && elapsedMs <= cue.at + spec.hitWindowMs) {
+      // 点按提示脉冲结束后继续留在判定线上渐暗到漏拍，不中途消失再闪现。
+      rail.push({ cue, action: cue.action, direction: cue.direction, label: meta.railLabel, progress: 1, state: 'upcoming', active: false, holdProgress: null })
       continue
     }
     const delta = cue.at - elapsedMs
-    if (delta > FOCUS_RAIL_LEAD_MS || delta < 0) continue
-    const progress = 1 - delta / FOCUS_RAIL_LEAD_MS
-    rail.push({ cue, label: getFocusCueLabel(cue, elapsedMs), progress, state: delta <= FOCUS_HIT_WINDOW_MS ? 'ready' : 'upcoming' })
+    if (delta > spec.railLeadMs || delta < 0) continue
+    const progress = 1 - delta / spec.railLeadMs
+    rail.push({
+      cue,
+      action: cue.action,
+      direction: cue.direction,
+      label: meta.railLabel,
+      progress,
+      state: delta <= spec.hitWindowMs ? 'ready' : 'upcoming',
+      active: false,
+      holdProgress: null
+    })
   }
 
   const feedback: FocusFeedbackView | null =
@@ -562,6 +951,8 @@ export function getFocusView(run: FocusRun, now: number): FocusView {
   return {
     now: clockNow,
     elapsedMs,
+    difficulty: run.difficulty,
+    difficultyName: spec.name,
     remainingMs,
     elapsedLabel: formatFocusElapsed(elapsedMs),
     timerLabel: formatFocusCountdown(remainingMs),
@@ -569,18 +960,26 @@ export function getFocusView(run: FocusRun, now: number): FocusView {
     percent,
     headline,
     hintLabel,
+    hintFlavor,
+    hintAction: hintActive && hintCue ? hintCue.action : null,
+    hintDirection: hintActive && hintCue ? hintCue.direction : null,
     hintActive,
     boss,
     beatPhase: (elapsedMs % FOCUS_BEAT_MS) / FOCUS_BEAT_MS,
     rail,
     feedback,
     hits: run.hits,
+    openHits: run.openHits,
+    openTotal: bundle.totalOpens,
+    totalNotes: bundle.totalNotes,
     perfect: run.perfect,
     good: run.good,
     misses: run.misses,
     combo: run.combo,
     bestCombo: run.bestCombo,
     pressed: run.pressed,
+    pressedLift: run.pressedLift,
+    pressedOpen: run.pressedOpen,
     finished: run.phase === 'finished'
   }
 }

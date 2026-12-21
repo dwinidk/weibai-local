@@ -62,6 +62,7 @@ async function bootstrap(): Promise<void> {
   console.log(`[main] 数据目录: ${dataDir.dir}（${dataDir.mode}）`)
 
   const prefs = await PrefsStore.create(dataDir.dir)
+  const currentTheme = () => resolveTheme(prefs.get().theme, nativeTheme.shouldUseDarkColors)
   store = new TodoStore(dataDir.dir)
   const storeState = await store.init()
   registerAttachmentProtocol(store)
@@ -123,25 +124,31 @@ async function bootstrap(): Promise<void> {
 
   registerIpcHandlers(() => ({ mcpUrl: `http://127.0.0.1:${activeMcp.state().port ?? 0}/mcp` }))
 
-  shell = await ShellController.create(resolveTheme(prefs.get().theme, nativeTheme.shouldUseDarkColors))
-  appIpc = registerAppIpc(() => shell?.win ?? null)
-  viewerIpc = registerImageViewerIpc(
+  shell = await ShellController.create(currentTheme(), currentTheme)
+  appIpc = registerAppIpc(
     () => shell?.win ?? null,
-    () => resolveTheme(prefs.get().theme, nativeTheme.shouldUseDarkColors)
+    () => shell?.notesWindow ?? null
   )
-  prefsIpc = registerPrefsIpc(prefs, () => shell?.win ?? null)
+  viewerIpc = registerImageViewerIpc(() => shell?.win ?? null, currentTheme)
+  prefsIpc = registerPrefsIpc(
+    prefs,
+    () => shell?.win ?? null,
+    () => shell?.notesWindow ?? null
+  )
   todoIpc = registerTodoIpc(store, () => shell?.win ?? null)
   const activeShell = shell
   noteIpc = registerNoteIpc({
     vault,
     externalDocs: docs,
     getShellWindow: () => shell?.win ?? null,
+    getNotesWindow: () => shell?.notesWindow ?? null,
     openNotesManager: (request) => activeShell.openNotesManager(request),
     closeNotesManager: () => activeShell.closeNotesManager()
   })
   externalIpc = registerExternalDocIpc({
     store: docs,
-    getShellWindow: () => shell?.win ?? null
+    getShellWindow: () => shell?.win ?? null,
+    getNotesWindow: () => shell?.notesWindow ?? null
   })
   // 渲染层完成监听注册后会发 notes:renderer-ready，此时才能安全派发待打开文件。
   rendererReady = false
@@ -462,12 +469,12 @@ if (!hasSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       const file = primaryMarkdownPath(commandLine, { startIndex: 1, cwd: workingDirectory })
       if (file) queueOpenPath(file)
-      const win = shell?.win
+      const win = shell?.notesWindow ?? shell?.win
       if (!win || win.isDestroyed()) return
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
-      win.moveTop()
+      if (win === shell?.win) win.moveTop()
     })
   }
   void bootstrap().catch((err: unknown) => {

@@ -14,6 +14,9 @@ export const DOCK_PANEL_WIDTH = 420
 export const DOCK_SHADOW_GUTTER = 56
 export const DOCK_WIDTH = STRIP_WIDTH + DOCK_PANEL_WIDTH
 export const DEFAULT_OFFSET_RATIO = 0.35
+// 笔记窗口可自由缩放，但保留足以容纳三栏工作区的最小尺寸。
+export const NOTES_MIN_WIDTH = 720
+export const NOTES_MIN_HEIGHT = 480
 
 export function clampRatio(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_OFFSET_RATIO

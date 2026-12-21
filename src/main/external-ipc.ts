@@ -1,6 +1,8 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { ipcMain, type BrowserWindow } from 'electron'
 import type { ExternalDocRecord, ExternalDocSaveInput } from '../shared/notes'
 import type { ExternalDocStore } from '../core/external-docs'
+import { revealFileInFolder } from './reveal'
+import { isSenderAllowed, liveWindows } from './sender'
 
 export interface ExternalDocIpcHandle {
   dispose(): void
@@ -9,6 +11,7 @@ export interface ExternalDocIpcHandle {
 interface ExternalDocIpcOptions {
   store: ExternalDocStore
   getShellWindow: () => BrowserWindow | null
+  getNotesWindow?: () => BrowserWindow | null
 }
 
 const EXTERNAL_ID = /^ext_[0-9a-f]{12}$/
@@ -16,8 +19,7 @@ const EXTERNAL_ID = /^ext_[0-9a-f]{12}$/
 export function registerExternalDocIpc(options: ExternalDocIpcOptions): ExternalDocIpcHandle {
   const { store } = options
   const assertAllowed = (sender: Electron.WebContents): void => {
-    const shellWin = options.getShellWindow()
-    if (!shellWin || shellWin.isDestroyed() || sender !== shellWin.webContents) {
+    if (!isSenderAllowed(sender, [options.getShellWindow, options.getNotesWindow])) {
       throw new Error('未授权的外部文档请求')
     }
   }
@@ -33,10 +35,17 @@ export function registerExternalDocIpc(options: ExternalDocIpcOptions): External
     return store.save(parseSaveInput(value))
   })
 
+  ipcMain.handle('external-doc:reveal-in-folder', async (event, id: unknown): Promise<boolean> => {
+    assertAllowed(event.sender)
+    if (typeof id !== 'string' || !EXTERNAL_ID.test(id)) return false
+    const doc = await store.get(id)
+    if (!doc) return false
+    return revealFileInFolder(doc.path)
+  })
+
   const unsubscribe = store.subscribe((change) => {
-    const shellWin = options.getShellWindow()
-    if (shellWin && !shellWin.isDestroyed()) {
-      shellWin.webContents.send('external-doc:changed', change)
+    for (const win of liveWindows(options.getShellWindow, options.getNotesWindow ?? (() => null))) {
+      win.webContents.send('external-doc:changed', change)
     }
   })
 
@@ -45,6 +54,7 @@ export function registerExternalDocIpc(options: ExternalDocIpcOptions): External
       unsubscribe()
       ipcMain.removeHandler('external-doc:get')
       ipcMain.removeHandler('external-doc:save')
+      ipcMain.removeHandler('external-doc:reveal-in-folder')
     }
   }
 }

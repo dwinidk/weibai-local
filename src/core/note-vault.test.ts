@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -28,7 +28,8 @@ describe('NoteVault', () => {
     })
 
     expect(note.folder).toBe('项目/海外车联网')
-    expect(note.file).toMatch(/^项目\/海外车联网\/\d{4}-\d{2}-\d{2}-[0-9a-f]+\.md$/)
+    expect(note.file).toBe('项目/海外车联网/周会记录.md')
+    expect(vault.filePath(note.id)).toBe(join(vault.vaultPath(), '项目', '海外车联网', '周会记录.md'))
     const raw = await readFile(join(vault.vaultPath(), note.file), 'utf8')
     expect(raw).toContain(`id: ${note.id}`)
     expect(raw).toContain('title: "周会记录"')
@@ -261,6 +262,93 @@ describe('NoteVault', () => {
       baseUpdatedAt: updated.updatedAt
     })
     expect(final.content).toBe('v3')
+  })
+
+  it('同名文章自动追加序号，不覆盖已有笔记', async () => {
+    const first = await vault.create({ title: '周会记录', content: '第一份' })
+    const second = await vault.create({ title: '周会记录', content: '第二份' })
+
+    expect(first.file).toBe('未分类/周会记录.md')
+    expect(second.file).toBe('未分类/周会记录 (2).md')
+    expect(vault.get(first.id)?.content).toBe('第一份')
+    expect(vault.get(second.id)?.content).toBe('第二份')
+  })
+
+  it('修改标题时同步重命名文件、图片目录和正文图片链接', async () => {
+    const note = await vault.create({ title: '旧标题', content: '正文', folder: '项目' })
+    const image = await vault.saveImage(note.id, Buffer.from('png-under-title'), 'png')
+    await vault.update({ id: note.id, content: `正文\n\n${image.markdown}` })
+
+    const updated = await vault.update({
+      id: note.id,
+      title: '新标题',
+      content: `正文\n\n${image.markdown}`
+    })
+
+    expect(updated.id).toBe(note.id)
+    expect(updated.file).toBe('项目/新标题.md')
+    expect(updated.content).toContain('./新标题.assets/')
+    expect(updated.content).not.toContain('./旧标题.assets/')
+    await expect(access(join(vault.vaultPath(), '项目', '旧标题.md'))).rejects.toThrow()
+    await expect(access(join(vault.vaultPath(), '项目', '旧标题.assets'))).rejects.toThrow()
+    const asset = join(vault.vaultPath(), '项目', '新标题.assets', image.file)
+    expect(await readFile(asset, 'utf8')).toBe('png-under-title')
+    const raw = await readFile(join(vault.vaultPath(), '项目', '新标题.md'), 'utf8')
+    expect(raw).toContain('title: "新标题"')
+    expect(raw).toContain('./新标题.assets/')
+    expect(raw).not.toContain('./旧标题.assets/')
+    expect(vault.resolveIdByPath(join(vault.vaultPath(), '项目', '新标题.md'))).toBe(note.id)
+  })
+
+  it('标题中的非法文件名字符和系统保留名会被安全处理', async () => {
+    const special = await vault.create({ title: 'A:B/C*D?E"F<G>H|I.', content: '' })
+    expect(special.file).toBe('未分类/A B C D E F G H I.md')
+    const reserved = await vault.create({ title: 'CON', content: '' })
+    expect(reserved.file).toBe('未分类/_CON.md')
+  })
+
+  it('标题仅大小写变化时也能完成文件重命名', async () => {
+    const note = await vault.create({ title: 'alpha', content: 'x' })
+    const updated = await vault.update({ id: note.id, title: 'Alpha' })
+    expect(updated.file).toBe('未分类/Alpha.md')
+    expect(vault.get(note.id)?.file).toBe('未分类/Alpha.md')
+  })
+
+  it('打开笔记库时把旧版日期短编号文件迁移为文章标题文件名', async () => {
+    await vault.dispose()
+    const notesRoot = join(dir, 'notes')
+    const legacyBase = '2026-12-19-29797eb0'
+    const legacyDir = join(notesRoot, '资料')
+    await mkdir(join(legacyDir, `${legacyBase}.assets`), { recursive: true })
+    await writeFile(join(legacyDir, `${legacyBase}.assets`, 'a.png'), 'legacy-png', 'utf8')
+    await writeFile(
+      join(legacyDir, `${legacyBase}.md`),
+      [
+        '---',
+        'id: nt_legacy001',
+        'title: "旧版文章"',
+        'created: 2026-12-19T00:00:00.000Z',
+        'updated: 2026-12-19T00:00:00.000Z',
+        '---',
+        '',
+        '正文',
+        '',
+        `![图片](./${legacyBase}.assets/a.png)`
+      ].join('\n'),
+      'utf8'
+    )
+
+    vault = new NoteVault(dir)
+    await vault.init()
+    const migrated = vault.get('nt_legacy001')
+    expect(migrated?.file).toBe('资料/旧版文章.md')
+    expect(migrated?.content).toContain('./旧版文章.assets/a.png')
+    await expect(access(join(legacyDir, `${legacyBase}.md`))).rejects.toThrow()
+    await expect(access(join(legacyDir, `${legacyBase}.assets`))).rejects.toThrow()
+    expect(await readFile(join(legacyDir, '旧版文章.assets', 'a.png'), 'utf8')).toBe('legacy-png')
+    const raw = await readFile(join(legacyDir, '旧版文章.md'), 'utf8')
+    expect(raw).toContain('./旧版文章.assets/a.png')
+    expect(raw).not.toContain(`./${legacyBase}.assets/`)
   })
 })
 

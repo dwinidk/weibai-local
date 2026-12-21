@@ -65,3 +65,22 @@ try {
 }
 
 console.log(`[dist:local] 完成：${target}`)
+
+// 每次本地打包后自动同步稳定安装位置并校验桌面快捷方式。
+// 在受限 / 低完整性终端里这一步可能没有写权限：此时 release 产物仍成功生成，只提示用户另行运行 deploy:local / update-installed。
+if (process.env.WEIBAI_SKIP_DEPLOY !== '1') {
+  console.log('[dist:local] 同步安装副本并校验桌面快捷方式...')
+  const deployed = spawnSync('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    path.join(root, 'scripts', 'deploy-local.ps1'),
+    '-Source',
+    target
+  ], { cwd: root, stdio: 'inherit' })
+  if (deployed.error || deployed.status !== 0) {
+    console.warn('[dist:local] release 产物已生成，但安装副本 / 桌面快捷方式没有自动更新。')
+    console.warn('[dist:local] 请完全退出未白后双击 release\\update-installed.cmd，或在普通终端运行 npm run deploy:local。')
+  }
+}

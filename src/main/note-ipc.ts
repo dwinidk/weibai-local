@@ -14,6 +14,8 @@ import type {
 } from '../shared/notes'
 import type { NoteVault } from '../core/note-vault'
 import type { ExternalDocStore } from '../core/external-docs'
+import { openFolderInExplorer, revealFileInFolder } from './reveal'
+import { isSenderAllowed, liveWindows } from './sender'
 
 export interface NoteIpcHandle {
   dispose(): void
@@ -23,6 +25,7 @@ interface NoteIpcOptions {
   vault: NoteVault
   externalDocs?: ExternalDocStore
   getShellWindow: () => BrowserWindow | null
+  getNotesWindow?: () => BrowserWindow | null
   openNotesManager: (request: NotesManagerRequest) => void
   closeNotesManager: () => void
 }
@@ -30,16 +33,18 @@ interface NoteIpcOptions {
 export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
   const { vault } = options
 
-  // 外壳与笔记管理共用同一渲染进程，仅接受外壳窗口的请求。
+  // 外壳的笔记概览和独立笔记管理窗口都会访问笔记接口，只接受这两个窗口的请求。
   const assertAllowed = (sender: Electron.WebContents): void => {
-    const shellWin = options.getShellWindow()
-    if (!shellWin || shellWin.isDestroyed() || sender !== shellWin.webContents) {
+    if (!isSenderAllowed(sender, [options.getShellWindow, options.getNotesWindow])) {
       throw new Error('未授权的笔记请求')
     }
   }
 
   const assertShell = (sender: Electron.WebContents): void => {
-    assertAllowed(sender)
+    const shellWin = options.getShellWindow()
+    if (!shellWin || shellWin.isDestroyed() || sender !== shellWin.webContents) {
+      throw new Error('未授权的笔记请求')
+    }
   }
 
   const state = (): NoteVaultState => ({
@@ -162,6 +167,20 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
     return state()
   })
 
+  ipcMain.handle('notes:reveal-note', async (event, id: unknown): Promise<boolean> => {
+    assertAllowed(event.sender)
+    const file = vault.filePath(requireString(id, '笔记编号不正确'))
+    if (!file) return false
+    return revealFileInFolder(file)
+  })
+
+  ipcMain.handle('notes:open-vault-folder', async (event): Promise<boolean> => {
+    assertAllowed(event.sender)
+    const root = vault.vaultPath()
+    if (!root) return false
+    return openFolderInExplorer(root)
+  })
+
   ipcMain.on('notes:open-manager', (event, payload: unknown) => {
     assertShell(event.sender)
     const request = sanitizeManagerRequest(payload)
@@ -175,9 +194,8 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
   })
 
   const unsubscribe = vault.subscribe((revision) => {
-    const shellWin = options.getShellWindow()
-    if (shellWin && !shellWin.isDestroyed()) {
-      shellWin.webContents.send('notes:changed', { revision })
+    for (const win of liveWindows(options.getShellWindow, options.getNotesWindow ?? (() => null))) {
+      win.webContents.send('notes:changed', { revision })
     }
   })
 
@@ -199,6 +217,8 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       ipcMain.removeHandler('notes:image-pick')
       ipcMain.removeHandler('notes:vault-state')
       ipcMain.removeHandler('notes:vault-choose')
+      ipcMain.removeHandler('notes:reveal-note')
+      ipcMain.removeHandler('notes:open-vault-folder')
       ipcMain.removeAllListeners('notes:open-manager')
       ipcMain.removeAllListeners('notes:close-manager')
     }
@@ -238,7 +258,14 @@ function sanitizeManagerRequest(value: unknown): NotesManagerRequest | null {
   if (record.noteId !== null && typeof record.noteId !== 'string') return null
   if (typeof record.create !== 'boolean') return null
   if (record.noteId !== null && (record.noteId as string).length > 80) return null
-  return { noteId: record.noteId as string | null, create: record.create }
+  const request: NotesManagerRequest = {
+    noteId: record.noteId as string | null,
+    create: record.create
+  }
+  if (typeof record.externalDocId === 'string' && /^ext_[0-9a-f]{12}$/.test(record.externalDocId)) {
+    request.externalDocId = record.externalDocId
+  }
+  return request
 }
 
 function requireString(value: unknown, message: string): string {

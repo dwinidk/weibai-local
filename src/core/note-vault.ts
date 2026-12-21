@@ -26,7 +26,11 @@ const MAX_NOTE_BYTES = 4 * 1024 * 1024
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const MAX_TITLE_LENGTH = 200
 const MAX_FOLDER_DEPTH = 8
-
+const MAX_FILE_STEM_LENGTH = 80
+// 扫描时并发读取文件元数据：低配机械盘上并行 I/O 比逐文件串行等待快得多。
+const SCAN_CONCURRENCY = 8
+const LEGACY_FILE_STEM = /^\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/i
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(?:\..*)?$/i
 interface VaultConfig {
   version: 1
   root: string | null
@@ -43,6 +47,21 @@ interface ParsedFile {
   createdAt: number
   updatedAt: number
   content: string
+}
+
+/** 单次扫描缓存：只有文件元数据变化时才重新读取、解析正文。 */
+interface ScanCacheEntry {
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+  birthtimeMs: number
+  meta: NoteMeta
+  content: string
+}
+
+interface ScannedNote {
+  rel: string
+  cache: ScanCacheEntry
 }
 
 interface TrashMeta {
@@ -74,6 +93,7 @@ export class NoteVault {
   private root = ''
   private entries = new Map<string, NoteEntry>()
   private folders = new Set<string>()
+  private scanCache = new Map<string, ScanCacheEntry>()
   private revision = 0
   private initialized = false
   private error: string | null = null
@@ -158,6 +178,13 @@ export class NoteVault {
     return { ...entry.meta, content: entry.content }
   }
 
+  /** 返回笔记 Markdown 文件的绝对路径，供「在文件夹中显示」等桌面操作使用。 */
+  filePath(id: string): string | null {
+    const entry = this.entries.get(id)
+    if (!entry) return null
+    return this.absNotePath(entry.meta.file)
+  }
+
   /** 返回绝对路径对应的库内笔记 id；不在笔记库内或未被索引时返回 null。 */
   resolveIdByPath(filePath: string): string | null {
     if (!this.root) return null
@@ -181,9 +208,9 @@ export class NoteVault {
       await mkdir(folderAbs, { recursive: true })
       const now = Date.now()
       const id = this.nextId()
-      const file = `${dateKey(now)}-${id.slice(3, 11)}.md`
+      const targetBase = await this.uniqueFileStem(folderAbs, noteFileStem(title))
+      const file = `${targetBase}.md`
       const absolute = join(folderAbs, file)
-      const targetBase = basename(file, extname(file))
       let content = normalizeContent(input.content ?? '')
       if (source) {
         const sourceBase = basename(source.meta.file, extname(source.meta.file))
@@ -232,11 +259,27 @@ export class NoteVault {
       if (input.baseUpdatedAt !== undefined && input.baseUpdatedAt !== entry.meta.updatedAt) {
         throw new NoteConflictError()
       }
-      const absolute = join(this.root, entry.meta.file)
       await this.saveHistory(entry)
       const now = Date.now()
       const title = input.title === undefined ? entry.meta.title : sanitizeTitle(input.title)
-      const content = input.content === undefined ? entry.content : sanitizeContent(input.content)
+      let content = input.content === undefined ? entry.content : sanitizeContent(input.content)
+      const oldBase = basename(entry.meta.file, extname(entry.meta.file))
+      let relFile = entry.meta.file
+      // 文件名跟随文章标题；旧版按「日期-短编号」命名的笔记在首次保存时也迁移为标题名。
+      if (title !== entry.meta.title || isLegacyAutoFileStem(oldBase)) {
+        const folderAbs = dirname(this.absNotePath(entry.meta.file))
+        const stem = await this.uniqueFileStem(folderAbs, noteFileStem(title), oldBase)
+        if (stem !== oldBase) {
+          const relDir = toPosix(dirname(entry.meta.file))
+          relFile = relDir === '.' ? `${stem}.md` : `${relDir}/${stem}.md`
+        }
+      }
+      let storage: { assetsMoved: boolean } | null = null
+      if (relFile !== entry.meta.file) {
+        const nextBase = basename(relFile, extname(relFile))
+        content = retargetAssetLinks(content, oldBase, nextBase)
+        storage = await this.renameEntryStorage(entry.meta.file, relFile)
+      }
       const parsed: ParsedFile = {
         id: entry.meta.id,
         title,
@@ -244,12 +287,18 @@ export class NoteVault {
         updatedAt: now,
         content
       }
-      await atomicWriteText(absolute, renderNote(parsed))
-      const info = await stat(absolute)
+      try {
+        await atomicWriteText(this.absNotePath(relFile), renderNote(parsed))
+      } catch (err) {
+        if (storage) await this.rollbackEntryStorage(entry.meta.file, relFile, storage.assetsMoved)
+        throw err
+      }
+      const info = await stat(this.absNotePath(relFile))
       parsed.updatedAt = Math.max(now, info.mtimeMs)
-      const meta = this.metaFor(parsed, entry.meta.file)
+      const meta = this.metaFor(parsed, relFile)
       entry.meta = meta
       entry.content = content
+      this.scanCache.delete(relFile)
       this.bumpRevision()
       return { ...meta, content }
     })
@@ -309,6 +358,7 @@ export class NoteVault {
         throw err
       }
       this.entries.delete(id)
+      this.scanCache.delete(entry.meta.file)
       this.bumpRevision()
       return true
     })
@@ -347,6 +397,8 @@ export class NoteVault {
         throw err
       }
       const relFile = toPosix(relative(this.root, target))
+      this.scanCache.delete(toPosix(relative(this.root, source)))
+      this.scanCache.delete(relFile)
       entry.meta = { ...entry.meta, folder, file: relFile }
       this.touchFolders(folder)
       this.bumpRevision()
@@ -376,12 +428,14 @@ export class NoteVault {
     for (const entry of this.entries.values()) {
       const title = entry.meta.title.toLowerCase()
       const folder = entry.meta.folder.toLowerCase()
+      const file = entry.meta.file.toLowerCase()
       const content = entry.content.toLowerCase()
-      const haystack = `${title}\n${folder}\n${content}`
+      const haystack = `${title}\n${folder}\n${file}\n${content}`
       if (!tokens.every((token) => haystack.includes(token))) continue
       let score = 0
       for (const token of tokens) {
         if (title.includes(token)) score += 8
+        if (file.includes(token)) score += 4
         if (folder.includes(token)) score += 3
         if (content.includes(token)) score += 1
       }
@@ -503,32 +557,26 @@ export class NoteVault {
       const targetFolder = this.resolveFolder(restoredFolder)
       await mkdir(targetFolder, { recursive: true })
       let originalName = ''
+      let trashedTitle = item.title
       try {
         const meta = JSON.parse(await readFile(join(trashDir, 'meta.json'), 'utf8')) as TrashMeta
+        if (typeof meta.title === 'string') trashedTitle = meta.title
         if (typeof meta.fileName === 'string' && /^[^\\/]+\.md$/i.test(meta.fileName)) {
           originalName = basename(meta.fileName)
         }
       } catch {
-        // 旧版回收站没有原始文件名，退回按日期命名。
+        // 旧版回收站可能缺少完整元数据，按标题重新生成文件名。
       }
-      const fallbackName = `${dateKey(Date.now())}-${id.slice(3, 11) || 'note'}.md`
-      const preferredName = originalName || fallbackName
-      const extension = extname(preferredName) || '.md'
-      const stem = basename(preferredName, extension)
-      const idSuffix = id.replace(/^nt_/, '').slice(0, 8) || 'copy'
-      let targetFile = preferredName
-      let attempt = 0
-      // 笔记文件和同名 .assets 目录都要避开，否则改名恢复时可能覆盖已有图片目录。
-      while (
-        (await pathExists(join(targetFolder, targetFile))) ||
-        (await pathExists(join(targetFolder, `${basename(targetFile, extname(targetFile))}.assets`)))
-      ) {
-        attempt += 1
-        const suffix = attempt === 1 ? idSuffix : `${idSuffix}-${attempt}`
-        targetFile = `${stem}-${suffix}${extension}`
-      }
+      const originalStem = originalName ? basename(originalName, extname(originalName)) : ''
+      const preferredStem =
+        originalStem && !isLegacyAutoFileStem(originalStem)
+          ? originalStem
+          : noteFileStem(trashedTitle)
+      // 笔记文件和同名 .assets 目录都要避开，否则恢复时可能覆盖已有图片目录。
+      const stem = await this.uniqueFileStem(targetFolder, preferredStem)
+      const targetFile = `${stem}.md`
       const targetPath = join(targetFolder, targetFile)
-      const newBase = basename(targetFile, extname(targetFile))
+      const newBase = stem
       const trashNames = await readdir(trashDir)
       const assetDir = trashNames.find((name) => name.endsWith('.assets')) ?? null
       const oldBase = assetDir ? assetDir.slice(0, -'.assets'.length) : ''
@@ -556,6 +604,7 @@ export class NoteVault {
         throw err
       }
       await rm(trashDir, { recursive: true, force: true })
+      this.scanCache.clear()
       await this.scan()
       return true
     })
@@ -635,7 +684,111 @@ export class NoteVault {
     this.watcher?.close()
     this.watcher = null
     await this.queue.catch(() => undefined)
+    this.scanCache.clear()
     this.listeners.clear()
+  }
+
+  private absNotePath(relFile: string): string {
+    return join(this.root, ...relFile.split('/'))
+  }
+
+  /** 在指定目录里找到不冲突的文件名主干，同时避开已有 .md 与同名 .assets 目录。 */
+  private async uniqueFileStem(
+    folderAbs: string,
+    desiredStem: string,
+    selfStem?: string
+  ): Promise<string> {
+    for (let attempt = 1; attempt <= 999; attempt += 1) {
+      const stem = attempt === 1 ? desiredStem : `${desiredStem} (${attempt})`
+      const isSelf = selfStem !== undefined && sameFileStem(stem, selfStem)
+      const fileBlocked = !isSelf && (await pathExists(join(folderAbs, `${stem}.md`)))
+      const assetsBlocked = !isSelf && (await pathExists(join(folderAbs, `${stem}.assets`)))
+      if (!fileBlocked && !assetsBlocked) return stem
+    }
+    throw new NoteVaultError('无法生成不重复的笔记文件名')
+  }
+
+  /** 把笔记文件及其同名 .assets 目录一起改名；返回附件目录是否被移动，供失败时回滚。 */
+  private async renameEntryStorage(
+    oldRel: string,
+    newRel: string
+  ): Promise<{ assetsMoved: boolean }> {
+    const oldAbs = this.absNotePath(oldRel)
+    const newAbs = this.absNotePath(newRel)
+    const oldBase = basename(oldRel, extname(oldRel))
+    const newBase = basename(newRel, extname(newRel))
+    const oldAssets = join(dirname(oldAbs), `${oldBase}.assets`)
+    const newAssets = join(dirname(newAbs), `${newBase}.assets`)
+    await renamePath(oldAbs, newAbs)
+    this.scanCache.delete(oldRel)
+    this.scanCache.delete(newRel)
+    let assetsMoved = false
+    try {
+      if (await pathExists(oldAssets)) {
+        await renamePath(oldAssets, newAssets)
+        assetsMoved = true
+      }
+    } catch (err) {
+      await renamePath(newAbs, oldAbs).catch(() => undefined)
+      throw err
+    }
+    return { assetsMoved }
+  }
+
+  private async rollbackEntryStorage(
+    oldRel: string,
+    newRel: string,
+    assetsMoved: boolean
+  ): Promise<void> {
+    const oldAbs = this.absNotePath(oldRel)
+    const newAbs = this.absNotePath(newRel)
+    const oldBase = basename(oldRel, extname(oldRel))
+    const newBase = basename(newRel, extname(newRel))
+    const oldAssets = join(dirname(oldAbs), `${oldBase}.assets`)
+    const newAssets = join(dirname(newAbs), `${newBase}.assets`)
+    if (assetsMoved) await renamePath(newAssets, oldAssets).catch(() => undefined)
+    await renamePath(newAbs, oldAbs).catch(() => undefined)
+    this.scanCache.delete(oldRel)
+    this.scanCache.delete(newRel)
+  }
+
+  /** 旧版按「日期-短编号」命名的笔记在打开库时迁移为文章标题文件名。 */
+  private async migrateLegacyFileNames(): Promise<void> {
+    let changed = false
+    for (const entry of [...this.entries.values()]) {
+      const oldRel = entry.meta.file
+      const oldBase = basename(oldRel, extname(oldRel))
+      if (!isLegacyAutoFileStem(oldBase)) continue
+      const desired = noteFileStem(entry.meta.title)
+      if (desired === oldBase) continue
+      try {
+        const folderAbs = dirname(this.absNotePath(oldRel))
+        const stem = await this.uniqueFileStem(folderAbs, desired, oldBase)
+        if (stem === oldBase) continue
+        const relDir = toPosix(dirname(oldRel))
+        const newRel = relDir === '.' ? `${stem}.md` : `${relDir}/${stem}.md`
+        const storage = await this.renameEntryStorage(oldRel, newRel)
+        try {
+          const nextContent = retargetAssetLinks(entry.content, oldBase, stem)
+          if (nextContent !== entry.content) {
+            const raw = await readFile(this.absNotePath(newRel), 'utf8')
+            const rewritten = raw
+              .split(`./${oldBase}.assets/`)
+              .join(`./${stem}.assets/`)
+            if (rewritten !== raw) await atomicWriteText(this.absNotePath(newRel), rewritten)
+            entry.content = nextContent
+          }
+          entry.meta = { ...entry.meta, file: newRel }
+          changed = true
+        } catch (err) {
+          await this.rollbackEntryStorage(oldRel, newRel, storage.assetsMoved)
+          throw err
+        }
+      } catch (err) {
+        console.warn(`[notes] 旧笔记按标题重命名失败: ${oldRel}`, err)
+      }
+    }
+    if (changed && this.initialized) this.bumpRevision()
   }
 
   private async loadConfig(): Promise<string | null> {
@@ -659,7 +812,9 @@ export class NoteVault {
     this.initialized = false
     this.entries.clear()
     this.folders.clear()
+    this.scanCache.clear()
     await this.scan()
+    await this.migrateLegacyFileNames()
     this.startWatcher()
   }
 
@@ -687,18 +842,78 @@ export class NoteVault {
     if (!this.root) return
     const entries = new Map<string, NoteEntry>()
     const folders = new Set<string>()
-    await this.walk(this.root, '', entries, folders)
+    const files: string[] = []
+    // 先收集目录树（只有 readdir），再并发读取所有笔记元数据，最后按原顺序归并。
+    await this.collectNoteFiles(this.root, '', files, folders)
+    const scanned: Array<ScannedNote | null> = new Array(files.length).fill(null)
+    await mapWithConcurrency(files, SCAN_CONCURRENCY, async (rel, index) => {
+      const relPosix = toPosix(rel)
+      const absolute = this.absNotePath(relPosix)
+      try {
+        const info = await stat(absolute)
+        if (info.size > MAX_NOTE_BYTES) {
+          console.warn(`[notes] 跳过超过 4MB 的笔记: ${rel}`)
+          return
+        }
+        const cached = this.scanCache.get(relPosix)
+        let baseMeta: NoteMeta
+        let content: string
+        if (
+          cached &&
+          cached.size === info.size &&
+          cached.mtimeMs === info.mtimeMs &&
+          cached.ctimeMs === info.ctimeMs &&
+          cached.birthtimeMs === info.birthtimeMs
+        ) {
+          // 未变化的笔记直接复用上次扫描结果，避免每次保存都把整个笔记库重新读一遍。
+          baseMeta = cached.meta
+          content = cached.content
+        } else {
+          const raw = await readFile(absolute, 'utf8')
+          const parsed = parseNote(raw, relPosix, info.mtimeMs, info.birthtimeMs)
+          baseMeta = this.metaFor(parsed, relPosix)
+          content = parsed.content
+        }
+        scanned[index] = {
+          rel: relPosix,
+          cache: {
+            size: info.size,
+            mtimeMs: info.mtimeMs,
+            ctimeMs: info.ctimeMs,
+            birthtimeMs: info.birthtimeMs,
+            meta: baseMeta,
+            content
+          }
+        }
+      } catch (err) {
+        console.warn(`[notes] 读取笔记失败: ${rel}`, err)
+      }
+    })
+
+    const nextCache = new Map<string, ScanCacheEntry>()
+    for (const file of scanned) {
+      if (!file) continue
+      nextCache.set(file.rel, file.cache)
+      let meta = file.cache.meta
+      if (entries.has(meta.id)) {
+        const id = `note_${createHash('sha1').update(file.rel).digest('hex').slice(0, 10)}`
+        const image = firstImage(file.cache.content)
+        meta = { ...meta, id, thumbnailUrl: image ? noteAssetUrl(id, image, 128) : null }
+      }
+      entries.set(meta.id, { meta, content: file.cache.content })
+    }
     const changed = this.entriesChanged(entries)
     this.entries = entries
     this.folders = folders
+    this.scanCache = nextCache
     if (this.initialized && changed) this.bumpRevision()
     this.initialized = true
   }
 
-  private async walk(
+  private async collectNoteFiles(
     dir: string,
     relDir: string,
-    entries: Map<string, NoteEntry>,
+    files: string[],
     folders: Set<string>
   ): Promise<void> {
     let items
@@ -716,38 +931,12 @@ export class NoteVault {
         // 笔记同名的 .assets 目录属于图片附件，不参与文件夹树。
         if (item.name.toLowerCase().endsWith('.assets')) continue
         folders.add(toPosix(rel))
-        await this.walk(absolute, rel, entries, folders)
+        await this.collectNoteFiles(absolute, rel, files, folders)
         continue
       }
       if (!item.isFile() || !/\.md$/i.test(item.name)) continue
-      try {
-        const info = await stat(absolute)
-        if (info.size > MAX_NOTE_BYTES) {
-          console.warn(`[notes] 跳过超过 4MB 的笔记: ${rel}`)
-          continue
-        }
-        const parsed = await this.readNoteFile(absolute, toPosix(rel))
-        let meta = parsed.meta
-        if (entries.has(meta.id)) {
-          const id = `note_${createHash('sha1').update(toPosix(rel)).digest('hex').slice(0, 10)}`
-          const image = firstImage(parsed.content)
-          meta = { ...meta, id, thumbnailUrl: image ? noteAssetUrl(id, image, 128) : null }
-        }
-        entries.set(meta.id, { meta, content: parsed.content })
-      } catch (err) {
-        console.warn(`[notes] 读取笔记失败: ${rel}`, err)
-      }
+      files.push(rel)
     }
-  }
-
-  private async readNoteFile(
-    absolute: string,
-    relFile: string
-  ): Promise<{ meta: NoteMeta; content: string }> {
-    const raw = await readFile(absolute, 'utf8')
-    const info = await stat(absolute)
-    const parsed = parseNote(raw, relFile, info.mtimeMs, info.birthtimeMs)
-    return { meta: this.metaFor(parsed, relFile), content: parsed.content }
   }
 
   private metaFor(parsed: ParsedFile, relFile: string): NoteMeta {
@@ -1243,11 +1432,74 @@ function runGrepWorker(
   })
 }
 
-function dateKey(value: number): string {
-  const date = new Date(value)
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+/** 把文章标题转换为适合各平台文件系统的文件名主干。 */
+function noteFileStem(title: string): string {
+  let stem = title
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[<>:"\\/|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .trim()
+  if (stem.length > MAX_FILE_STEM_LENGTH) {
+    stem = Array.from(stem)
+      .slice(0, MAX_FILE_STEM_LENGTH)
+      .join('')
+      .replace(/[\s.]+$/g, '')
+  }
+  if (!stem || /^\.+$/.test(stem)) stem = '未命名笔记'
+  // 保留名加前导下划线：仅在末尾追加下划线时，COM1.txt_ 仍会被 Windows 当作设备名。
+  if (WINDOWS_RESERVED_NAME.test(stem)) stem = `_${stem}`
+  return stem
+}
+
+function isLegacyAutoFileStem(stem: string): boolean {
+  return LEGACY_FILE_STEM.test(stem)
+}
+
+function sameFileStem(a: string, b: string): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b
+}
+
+/** 仅大小写不同的改名在 Windows / macOS 上需要临时名中转，否则会被当成原路径。 */
+async function renamePath(from: string, to: string): Promise<void> {
+  if (from === to) return
+  const caseOnly =
+    (process.platform === 'win32' || process.platform === 'darwin') &&
+    from.toLowerCase() === to.toLowerCase()
+  if (!caseOnly) {
+    await rename(from, to)
+    return
+  }
+  const temp = join(dirname(from), `.weibai-rename-${randomUUID()}`)
+  await rename(from, temp)
+  try {
+    await rename(temp, to)
+  } catch (err) {
+    await rename(temp, from).catch(() => undefined)
+    throw err
+  }
+}
+
+async function mapWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return
+  let cursor = 0
+  const workerCount = Math.min(Math.max(1, limit), items.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      await task(items[index]!, index)
+    }
+  })
+  await Promise.all(workers)
 }
 
 function toPosix(value: string): string {

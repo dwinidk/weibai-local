@@ -1,10 +1,19 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { FOCUS_CHART, FOCUS_LEVELS } from '../../src/shared/focus-game'
+import {
+  FOCUS_ACTION_META,
+  FOCUS_CHART,
+  FOCUS_LEVELS,
+  FOCUS_NOTE_CHART,
+  FOCUS_OPEN_CHART,
+  FOCUS_TOTAL_OPENS,
+  getFocusChartBundle
+} from '../../src/shared/focus-game'
 import {
   FocusWorkbench,
   buildFocusActionBars,
+  getFocusActionBarsForDifficulty,
   getFocusActionMoment,
   getFocusRankTrackState,
   getVisibleFocusActionBars
@@ -12,7 +21,7 @@ import {
 import { WEIBAI_CSS } from './styles'
 
 describe('FocusWorkbench (DSH exercise page)', () => {
-  it('renders the idle workbench with only the two action labels in the preview rail', () => {
+  it('renders the idle workbench with a four-note preview of the Taiko-like action set', () => {
     const html = renderToStaticMarkup(React.createElement(FocusWorkbench))
     expect(html).toContain('wb-tg-root')
     expect(html).toContain('data-wb-focus-mode="idle"')
@@ -24,10 +33,18 @@ describe('FocusWorkbench (DSH exercise page)', () => {
     expect(html).toContain('悄悄<em>缩肛</em>')
     expect(html).toContain('TIGANG / DESK RESET')
     expect(html).toContain('坐着就能做的两分钟练习。')
+    expect(html).toContain('跟着节拍短提、长提，少量舒展；右上角切换难度与音乐。')
+    expect(html).toContain('音乐在右侧可切换 / 静音 · 随时可收起')
+    expect(html).toContain('data-wb-focus-difficulty="2"')
+    expect(html).toContain('难度 2')
+    expect(html).toContain('focus-difficulty-mark--2')
+    expect(html).toContain('data-wb-focus-music="ode"')
+    // 难度按钮与共享小人的臀部 Logo 使用同一份品牌路径。
+    expect((html.match(/data-brand="claude-code"/g) ?? []).length).toBe(2)
+    expect(html).toContain('欢乐颂')
     expect(html).toContain('02:00')
     expect(html).toContain('120')
     expect(html).toContain('开始练习')
-    expect(html).toContain('静音运行 · 随时可收起')
     expect(html).toContain('节奏面板')
     expect(html).toContain('/ RHYTHM')
     expect(html).toContain('准备就绪')
@@ -38,8 +55,25 @@ describe('FocusWorkbench (DSH exercise page)', () => {
     expect(html).toContain('剩余时间')
     expect(html).toContain('当前动作')
     expect(html).toContain('等待开始')
-    expect(html).toContain('↑ 收紧')
-    expect(html).toContain('↓ 放松')
+    expect(html).toContain('wb-tg-note is-preview is-quick-lift')
+    expect(html).toContain('wb-tg-note is-preview is-quick-open')
+    expect(html).toContain('wb-tg-note is-preview is-hold-lift is-lift is-hold')
+    expect(html).toContain('wb-tg-note is-preview is-peak-lift')
+    for (const label of ['短提', '短张', '长提', '强提']) expect(html).toContain(label)
+    expect(html).toContain('wb-tg-note is-preview is-quick-lift')
+    expect(html).toContain('wb-tg-hitzone')
+    expect(html).toContain('wb-tg-lane__legend')
+    expect(html).toContain('focus-mark--lift')
+    expect(html).toContain('focus-mark--open')
+    expect(html).toContain('focus-mark__chrys')
+    expect(html).toContain('focus-mark__sun')
+    expect(html).toContain('focus-mark__rays--in')
+    expect(html).toContain('focus-mark__rays--out')
+    expect(html).toContain('按住到长条走完')
+    expect(html).toContain('wb-tg-pad--lift')
+    expect(html).toContain('wb-tg-pad--open')
+    expect(html).toContain('>F</kbd>')
+    expect(html).toContain('>J</kbd>')
     expect(html).toContain('收起卡片')
     expect(html).not.toContain('收工位小游戏')
     expect(html).not.toContain('aria-label="收起工位小游戏"')
@@ -77,7 +111,7 @@ describe('FocusWorkbench (DSH exercise page)', () => {
     expect(html).toContain('开始练习')
   })
 
-  it('ships one accent per skin and the running-focus action rail styles', () => {
+  it('ships six skin palettes, semantic lift/open/peak tokens and action note styles', () => {
     expect(WEIBAI_CSS).toContain('.wb-tg-card')
     expect(WEIBAI_CSS).toContain('--wb-tg-accent: #d9f576')
     expect(WEIBAI_CSS).toContain("data-wb-skin='fluorite'][data-wb-theme='dark'] .wb-focus-view")
@@ -87,14 +121,40 @@ describe('FocusWorkbench (DSH exercise page)', () => {
     expect(WEIBAI_CSS).toContain("data-wb-skin='mist'][data-wb-theme='dark'] .wb-focus-view")
     expect(WEIBAI_CSS).toContain('--wb-tg-accent: #c9d69b')
     expect(WEIBAI_CSS).toContain('--wb-tg-accent: #a8d9dc')
+    expect(WEIBAI_CSS).toContain('--wb-tg-lift: #ff9c7e')
+    expect(WEIBAI_CSS).toContain('--wb-tg-open: #7adad6')
+    expect(WEIBAI_CSS).toContain('--wb-tg-peak: #ffd166')
     expect(WEIBAI_CSS).toContain('grid-template-columns: 37% 63%')
     expect(WEIBAI_CSS).toContain('grid-template-columns: .85fr 1.15fr')
     expect(WEIBAI_CSS).toContain('@container wbtg (max-width: 559px)')
-    expect(WEIBAI_CSS).toContain('.wb-tg-actionbar.is-imminent { background: var(--wb-tg-accent);')
-    expect(WEIBAI_CSS).toContain('.wb-tg-actionbar.is-later { background: rgb(173 190 158 / 10%);')
+    expect(WEIBAI_CSS).toContain('.wb-tg-lane__field.is-lane')
+    expect(WEIBAI_CSS).toContain('.wb-tg-beatline')
+    expect(WEIBAI_CSS).toContain('.wb-tg-hitzone')
+    expect(WEIBAI_CSS).toContain('.wb-tg-lane__legend')
+    expect(WEIBAI_CSS).toContain('@keyframes wb-tg-token-hit')
+    expect(WEIBAI_CSS).toContain('.focus-figure__logo')
+    expect(WEIBAI_CSS).toContain('--ff-lift: var(--wb-tg-lift)')
+    expect(WEIBAI_CSS).toContain('--ff-open: var(--wb-tg-open)')
+    expect(WEIBAI_CSS).toContain('.wb-tg-targetflash')
+    expect(WEIBAI_CSS).toContain('@keyframes focus-rays-in')
+    expect(WEIBAI_CSS).toContain('@keyframes wb-tg-target-flash')
+    expect(WEIBAI_CSS).toContain('.wb-tg-note.is-quick-lift')
+    expect(WEIBAI_CSS).toContain('.wb-tg-note.is-quick-open')
+    expect(WEIBAI_CSS).toContain('.wb-tg-note.is-stairs-up')
+    expect(WEIBAI_CSS).toContain('.wb-tg-note.is-stairs-down')
+    expect(WEIBAI_CSS).toContain('.wb-tg-note.is-peak-lift')
+    expect(WEIBAI_CSS).toContain('.wb-tg-pad--lift')
+    expect(WEIBAI_CSS).toContain('.wb-tg-pad--open')
+    expect(WEIBAI_CSS).toContain('.focus-figure__feedback.is-peak-lift')
     expect(WEIBAI_CSS).toContain('.wb-tg-runstage')
     expect(WEIBAI_CSS).toContain('.wb-tg-collapse')
     expect(WEIBAI_CSS).toContain('.wb-tg-worktitle')
+    expect(WEIBAI_CSS).toContain('.wb-tg-difficulty')
+    expect(WEIBAI_CSS).toContain('.wb-tg-difficulty.is-level-1')
+    expect(WEIBAI_CSS).toContain('.wb-tg-difficulty.is-level-3')
+    expect(WEIBAI_CSS).toContain('.wb-tg-musicbtn')
+    expect(WEIBAI_CSS).toContain('.wb-tg-lane__tools')
+    expect(WEIBAI_CSS).toContain('.focus-difficulty-mark')
   })
 
   it('maps existing 24s stage boundaries to the rank track, including frozen pause state', () => {
@@ -134,61 +194,84 @@ describe('FocusWorkbench (DSH exercise page)', () => {
     expect(finished.stages[4]?.itemClass).toContain('is-current')
   })
 
-  it('derives only ↑ 收紧 / ↓ 放松 action bars and never puts flavour cues on the rail', () => {
+  it('builds action bars for all eight actions on difficulty 3 while default difficulty trims Katsu', () => {
     const bars = buildFocusActionBars()
-    expect(bars.length).toBeGreaterThan(FOCUS_CHART.length)
-    expect(bars.every((bar) => bar.label === '↑ 收紧' || bar.label === '↓ 放松')).toBe(true)
-    expect(new Set(bars.map((bar) => bar.label))).toEqual(new Set(['↑ 收紧', '↓ 放松']))
-    for (const forbidden of ['准备晋级', '快收', '提住', '收50%', '拉满', '老板走了', '王者保持', '冲王者']) {
-      expect(bars.some((bar) => bar.label.includes(forbidden))).toBe(false)
+    expect(bars).toHaveLength(FOCUS_NOTE_CHART.length)
+    expect(bars.filter((bar) => bar.direction === 'lift')).toHaveLength(FOCUS_CHART.length)
+    expect(bars.filter((bar) => bar.direction === 'open')).toHaveLength(FOCUS_OPEN_CHART.length)
+    expect(FOCUS_TOTAL_OPENS).toBe(21)
+    expect(FOCUS_TOTAL_OPENS).toBeLessThan(93)
+    expect(new Set(bars.map((bar) => bar.action)).size).toBe(5)
+    const fullBars = getFocusActionBarsForDifficulty(3)
+    const fullBundle = getFocusChartBundle(3)
+    expect(fullBars).toHaveLength(fullBundle.totalNotes)
+    expect(fullBundle.totalOpens).toBe(39)
+    expect(new Set(fullBars.map((bar) => bar.action)).size).toBe(8)
+    for (const meta of Object.values(FOCUS_ACTION_META)) {
+      expect(fullBars.some((bar) => bar.action === meta.action && bar.label === meta.railLabel)).toBe(true)
     }
-    const contractStarts = bars.filter((bar) => bar.kind === 'contract').map((bar) => bar.start)
-    expect(contractStarts).toEqual(FOCUS_CHART.map((cue) => cue.at))
-    expect(bars[0]).toMatchObject({ kind: 'contract', start: 0, label: '↑ 收紧' })
-    // LV1 第一拍 1.15s 保持结束 → 2s 下一拍之前有明确放松段。
-    expect(bars.some((bar) => bar.kind === 'relax' && bar.start === 1_150)).toBe(true)
-    // LV4 的 1.65s 长保持结束、2s 下一拍之前有 350ms 放松段。
-    expect(bars.some((bar) => bar.kind === 'relax' && bar.start === 73_650)).toBe(true)
-    // LV2 三连 0/500/1000ms 快收之间不插入 180ms 的放松条；三连结束后的 820ms 空隙才出现 ↓ 放松。
-    expect(bars.some((bar) => bar.kind === 'relax' && bar.start > 24_000 && bar.start < 25_000)).toBe(false)
-    expect(bars.some((bar) => bar.kind === 'relax' && bar.start === 25_180)).toBe(true)
+    for (const forbidden of ['准备晋级', '快收', '提住', '收50%', '拉满', '老板走了', '王者保持', '冲王者']) {
+      expect(fullBars.some((bar) => bar.label.includes(forbidden))).toBe(false)
+    }
+    expect(bars[0]).toMatchObject({ action: 'hold-lift', direction: 'lift', kind: 'hold', start: 0, endAt: 1_150, label: '↑ 长提' })
+    const firstOpen = bars.find((bar) => bar.direction === 'open')!
+    expect(firstOpen).toMatchObject({ action: 'hold-open', start: 1_150, endAt: 1_750, label: '↓ 长张' })
+    expect(fullBars.find((bar) => bar.action === 'quick-open')).toMatchObject({ kind: 'tap', label: '↓ 短张' })
+    expect(fullBars.find((bar) => bar.action === 'stairs-up')?.label).toBe('↑ 阶梯提')
+    expect(fullBars.find((bar) => bar.action === 'stairs-down')?.label).toBe('↓ 阶梯张')
+    expect(fullBars.find((bar) => bar.action === 'peak-lift')?.label).toBe('★ 强提')
   })
 
-  it('turns action bars into stable 保持收紧 / 保持放松 text for the countdown row and figure', () => {
-    expect(getFocusActionMoment(0)).toMatchObject({ kind: 'contract', label: '保持收紧' })
-    expect(getFocusActionMoment(1_149).label).toBe('保持收紧')
-    expect(getFocusActionMoment(1_150)).toMatchObject({ kind: 'relax', label: '保持放松' })
-    expect(getFocusActionMoment(1_999).label).toBe('保持放松')
-    expect(getFocusActionMoment(2_000).label).toBe('保持收紧')
-    // LV2 快收连拍中途保持收紧，群组结束后切到保持放松。
-    expect(getFocusActionMoment(24_000).label).toBe('保持收紧')
-    expect(getFocusActionMoment(24_180).label).toBe('保持收紧')
-    expect(getFocusActionMoment(25_180).label).toBe('保持放松')
-    expect(getFocusActionMoment(26_000).label).toBe('保持收紧')
-    // LV4 长保持之间 350ms 的短暂放松也可读。
-    expect(getFocusActionMoment(73_800).label).toBe('保持放松')
-    expect(getFocusActionMoment(74_000).label).toBe('保持收紧')
+  it('turns action bars into concrete current-action labels and hold progress', () => {
+    expect(getFocusActionMoment(0)).toMatchObject({ action: 'hold-lift', direction: 'lift', label: '长提', holding: true })
+    expect(getFocusActionMoment(1_149)).toMatchObject({ action: 'hold-lift', label: '长提', holding: true })
+    expect(getFocusActionMoment(1_150)).toMatchObject({ action: 'hold-open', direction: 'open', label: '长张', holding: true })
+    expect(getFocusActionMoment(1_500).holdProgress).toBeGreaterThan(0.5)
+    expect(getFocusActionMoment(1_800)).toMatchObject({ action: 'hold-open', holding: false })
+    expect(getFocusActionMoment(2_000)).toMatchObject({ action: 'hold-lift', label: '长提', holding: true })
+    // LV2 连拍：默认难度只保留提拍，不再每个 250ms 补张。
+    expect(getFocusActionMoment(24_000)).toMatchObject({ action: 'flutter', label: '连拍' })
+    expect(getFocusActionMoment(24_250)).not.toMatchObject({ action: 'quick-open' })
+    expect(getFocusActionMoment(24_500)).toMatchObject({ action: 'flutter', label: '连拍' })
+    // 难度 3 才在两段提之间补一拍短张；随后接阶梯提。
+    const fullBars = getFocusActionBarsForDifficulty(3)
+    expect(getFocusActionMoment(48_250, fullBars)).toMatchObject({ action: 'quick-open', label: '短张' })
+    expect(getFocusActionMoment(48_500, fullBars)).toMatchObject({ action: 'stairs-up', label: '阶梯提' })
+    // 长休息才回到中性「放松」；最后一轮动作结束后保持放松直到计时结束。
+    expect(getFocusActionMoment(119_000)).toMatchObject({ action: null, label: '放松' })
   })
 
-  it('marks exactly the next approaching bar as the single accent action and drops passed bars', () => {
+  it('marks exactly one next/active bar as accent and pins active holds on the hit line', () => {
     const atStart = getVisibleFocusActionBars(0)
-    expect(atStart.every((bar) => bar.label === '↑ 收紧' || bar.label === '↓ 放松')).toBe(true)
     expect(atStart.filter((bar) => bar.imminent)).toHaveLength(1)
-    expect(atStart[0]).toMatchObject({ kind: 'contract', start: 0, deltaMs: 0, imminent: true, progress: 1 })
+    expect(atStart[0]).toMatchObject({ action: 'hold-lift', direction: 'lift', kind: 'hold', start: 0, deltaMs: 0, active: true, progress: 1, holdProgress: 0, imminent: true })
+    expect(atStart.some((bar) => bar.action === 'hold-open' && bar.start === 1_150 && !bar.active)).toBe(true)
 
-    const midGap = getVisibleFocusActionBars(500)
-    expect(midGap.some((bar) => bar.start === 0)).toBe(false)
-    expect(midGap.filter((bar) => bar.imminent)).toHaveLength(1)
-    expect(midGap[0]).toMatchObject({ kind: 'relax', start: 1_150, imminent: true })
-    expect(midGap[0]?.deltaMs).toBe(650)
+    const midHold = getVisibleFocusActionBars(575)
+    const active = midHold.find((bar) => bar.start === 0)!
+    expect(active).toMatchObject({ active: true, deltaMs: 0, progress: 1, passed: false })
+    expect(active.holdProgress).toBeCloseTo(0.5, 2)
+    expect(midHold.filter((bar) => bar.imminent)).toHaveLength(1)
 
-    const crossing = getVisibleFocusActionBars(1_150)
-    expect(crossing.filter((bar) => bar.imminent)).toHaveLength(1)
-    expect(crossing.some((bar) => bar.kind === 'relax' && bar.deltaMs === 0 && bar.imminent)).toBe(true)
-    expect(crossing.some((bar) => bar.kind === 'contract' && bar.start === 2_000 && !bar.imminent)).toBe(true)
+    const atHandover = getVisibleFocusActionBars(1_150)
+    const passedLift = atHandover.find((bar) => bar.start === 0)!
+    expect(passedLift).toMatchObject({ passed: true, active: false })
+    expect(passedLift.imminent).toBe(false)
+    const openHold = atHandover.find((bar) => bar.action === 'hold-open')!
+    expect(openHold).toMatchObject({ active: true, deltaMs: 0, progress: 1, passed: false, imminent: true })
+    expect(atHandover.filter((bar) => bar.imminent)).toHaveLength(1)
 
-    const faded = getVisibleFocusActionBars(1_511)
-    expect(faded.every((bar) => bar.start !== 1_150)).toBe(true)
+    const faded = getVisibleFocusActionBars(1_520)
+    expect(faded.some((bar) => bar.start === 0)).toBe(false)
+    expect(faded.find((bar) => bar.action === 'hold-open')?.active).toBe(true)
     expect(faded.filter((bar) => bar.imminent)).toHaveLength(1)
+
+    const longOpen = getVisibleFocusActionBars(25_250)
+    expect(longOpen.some((bar) => bar.action === 'hold-open' && bar.active && bar.deltaMs === 0)).toBe(true)
+    expect(longOpen.filter((bar) => bar.imminent)).toHaveLength(1)
+    // 难度 3 的短张在对应轨道上同样钉在判定鼓面。
+    const fullLane = getVisibleFocusActionBars(48_250, getFocusActionBarsForDifficulty(3), 1_100)
+    expect(fullLane.some((bar) => bar.action === 'quick-open' && bar.active && bar.deltaMs === 0)).toBe(true)
+    expect(fullLane.filter((bar) => bar.imminent)).toHaveLength(1)
   })
 })

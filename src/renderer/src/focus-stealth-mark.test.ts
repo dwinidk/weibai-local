@@ -13,17 +13,18 @@ const signal: FocusStealthSignal = {
 }
 
 describe('收起磁贴的三点标记', () => {
-  it('输出三颗纯装饰的 SVG 椭圆，沿用 48 视口并默认渲染成 32px', () => {
+  it('输出三颗纯装饰的合成层圆点，默认渲染成 32px', () => {
     const html = renderToStaticMarkup(React.createElement(FocusStealthMark, { signal }))
     expect(html).toContain('class="strip__stealth"')
-    expect(html).toContain('viewBox="0 0 48 48"')
-    expect(html).toContain('width="32"')
+    expect(html).toContain('width:32px;height:32px')
     expect(html).toContain('data-phase="lift"')
     expect(html).toContain('data-boss="none"')
     expect(html).toContain('aria-hidden="true"')
-    expect(html).toContain('focusable="false"')
-    expect((html.match(/<ellipse/g) ?? []).length).toBe(3)
+    expect(html).not.toContain('<svg')
     expect((html.match(/class="strip__stealth-dot"/g) ?? []).length).toBe(3)
+    // 禁止退回逐帧改 SVG 几何属性的实现：必须用 transform / opacity 更新。
+    expect(html).toContain('translate3d(')
+    expect(html).not.toContain('<ellipse')
   })
 
   it('支持宿主追加类名，服务端首帧也不依赖 window 或 matchMedia', () => {
@@ -32,7 +33,6 @@ describe('收起磁贴的三点标记', () => {
     )
     expect(html).toContain('class="strip__stealth is-boss"')
     expect(html).toContain('data-boss="near"')
-    expect(html).toContain('width="40"')
-    expect(html).toContain('height="40"')
+    expect(html).toContain('width:40px;height:40px')
   })
 })

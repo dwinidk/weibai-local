@@ -27,6 +27,7 @@
     "mcp:notes": "electron-vite build && node scripts/mcp-notes.mjs",
     "dist": "electron-vite build && node scripts/build-bridge.mjs && electron-builder --win portable",
     "dist:local": "node scripts/package-local.mjs",
+    "deploy:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-local.ps1",
     "plugin:build": "node scripts/build-dsh-plugin.mjs",
     "plugin:pack": "node scripts/build-dsh-plugin.mjs && npm pack ./dsh-plugin --pack-destination ./release"
   },

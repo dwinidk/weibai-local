@@ -1,7 +1,5 @@
-import { StrictMode, Suspense, lazy, useEffect, useState } from 'react'
+import { StrictMode, Suspense, lazy, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { NotesManagerRequest } from '../../shared/notes'
-import type { ShellState } from '../../shared/types'
 import App from './App'
 import './styles.css'
 
@@ -17,39 +15,20 @@ if (!container) {
 }
 
 const viewerRequest = window.api.viewerRequest
+const isNotesWindow = window.api.windowRole === 'notes'
 
-function Root() {
-  const [notesRequest, setNotesRequest] = useState<NotesManagerRequest | null>(null)
-  const [shellSeed, setShellSeed] = useState<ShellState | null>(null)
-
+function ShellRoot() {
   useEffect(() => {
-    const offRequest = window.api.onNotesManagerRequest((request) => {
-      setShellSeed(null)
-      setNotesRequest(request)
-    })
-    const offClosed = window.api.onNotesManagerClosed(() => {
-      void window.api
-        .getShellState()
-        .then((state) => {
-          setShellSeed(state)
-          setNotesRequest(null)
-        })
-        .catch(() => {
-          setShellSeed(null)
-          setNotesRequest(null)
-        })
-    })
     // 主进程可能因系统「打开方式」在冷启动时暂存了待打开文件，监听就绪后再通知它派发。
     window.api.notifyNotesReady()
-    return () => {
-      offRequest()
-      offClosed()
-    }
   }, [])
+  return <App />
+}
 
+function Root() {
   if (viewerRequest) return <ImageViewer request={viewerRequest} />
-  if (notesRequest) return <NotesManager initialRequest={notesRequest} />
-  return <App initialShell={shellSeed} />
+  if (isNotesWindow) return <NotesManager />
+  return <ShellRoot />
 }
 
 createRoot(container).render(

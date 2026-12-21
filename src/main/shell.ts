@@ -23,10 +23,9 @@ import {
   pickOuterDisplay,
   ratioFromStripY,
   stripBounds,
-  stripSize,
-  type LayoutRect
+  stripSize
 } from './window-layout'
-import { createShellWindow } from './window'
+import { createNotesWindow, createShellWindow } from './window'
 import { isImageViewerOpen } from './viewer'
 
 // 与渲染层的收起动效（340ms）留出少量缓冲，等动画结束再缩小窗口。
@@ -61,20 +60,30 @@ export class ShellController {
   private tileDragDisplayId: number | null = null
   private saveChain: Promise<void> = Promise.resolve()
   private topmostTimer: NodeJS.Timeout | null = null
-  private notesMode = false
-  private notesBackup: { bounds: LayoutRect; mode: ShellMode } | null = null
-  private allowWindowClose = false
+  private notesWin: BrowserWindow | null = null
+  private notesReady = false
+  private pendingNotesRequest: NotesManagerRequest | null = null
+  private allowNotesWindowClose = false
+  /** 打开笔记管理前外壳是否为展开态；关闭笔记后据此恢复面板。 */
+  private restoreExpandedAfterNotes = false
+  private quitting = false
+  private readonly getTheme: () => Theme
 
-  private constructor(win: BrowserWindow, prefs: ShellPrefs, prefsPath: string) {
+  private constructor(
+    win: BrowserWindow,
+    prefs: ShellPrefs,
+    prefsPath: string,
+    getTheme: () => Theme
+  ) {
     this.win = win
     this.prefs = prefs
     this.prefsPath = prefsPath
+    this.getTheme = getTheme
 
     win.on('blur', () => {
-      // 图片查看或笔记管理（复用本窗口）获得焦点时面板不应自动收起，返回后即可回到原状态。
+      // 磁贴常驻置顶；展开面板在焦点移到笔记窗口 / 其他应用时正常收回磁贴。
       if (
         this.mode === 'expanded' &&
-        !this.notesMode &&
         !win.webContents.isDevToolsOpened() &&
         !isImageViewerOpen()
       ) {
@@ -82,30 +91,56 @@ export class ShellController {
       }
     })
 
-    win.on('close', (event) => {
-      if (this.notesMode && !this.allowWindowClose) {
-        event.preventDefault()
-        this.win.webContents.send('notes:manager-before-close')
-      }
-    })
-
-    // 笔记窗口进入/退出最大化时同步给渲染层，按钮图标与窗口实际状态保持一致。
-    win.on('maximize', () => this.emitNotesWindowState())
-    win.on('unmaximize', () => this.emitNotesWindowState())
-
     this.startTopmostWatch()
     this.registerIpc()
+  }
+
+  /** 独立的笔记管理窗口；未打开时为 null。 */
+  get notesWindow(): BrowserWindow | null {
+    return this.notesWin && !this.notesWin.isDestroyed() ? this.notesWin : null
+  }
+
+  /** 打开笔记窗口时把外壳立即收回 36×250 磁贴并保持置顶；不隐藏窗口、不抢焦点。 */
+  private collapseToTileForNotes(): void {
+    if (this.win.isDestroyed()) return
+    this.clearAnimTimers()
+    if (this.tileDragBackup) this.cancelTileDrag()
+    const display = screen.getDisplayMatching(this.win.getBounds())
+    this.mode = 'collapsed'
+    this.win.setOpacity(1)
+    this.win.setBounds(stripBounds(display.workArea, this.prefs.edge, this.prefs.offsetRatio), false)
+    if (!this.win.isVisible()) this.win.showInactive()
+    this.win.setAlwaysOnTop(true, 'screen-saver')
+    this.win.moveTop()
+    this.emitState()
+  }
+
+  /** 保证磁贴可见并压在普通窗口之上（不主动抢键盘焦点）。 */
+  private showTileAbove(): void {
+    if (this.win.isDestroyed()) return
+    if (!this.win.isVisible()) this.win.showInactive()
+    this.win.setAlwaysOnTop(true, 'screen-saver')
+    this.win.moveTop()
+  }
+
+  /** 笔记窗口 show / focus 后仅重排 Z 序，让磁贴继续位于笔记窗口上方。 */
+  private reassertTileTopmost(): void {
+    if (this.win.isDestroyed()) return
+    if (!this.win.isVisible()) this.win.showInactive()
+    this.win.setAlwaysOnTop(true, 'screen-saver')
+    this.win.moveTop()
   }
 
   private startTopmostWatch(): void {
     this.topmostTimer = setInterval(() => {
       if (this.win.isDestroyed() || !this.win.isVisible()) return
-      // 笔记管理复用外壳窗口时保持普通窗口行为，不再抢占置顶层级。
-      if (this.notesMode) return
+      // 笔记窗口打开期间磁贴仍常驻置顶；只跳过图片查看器（它自身需要置顶）。
       // 图片查看窗口自身置顶，外壳停止抢占层级即可。
       if (isImageViewerOpen()) return
       // 拖动磁贴期间不要周期性重申置顶层级，避免 moveTop 打断拖动合成。
       if (this.tileDragBackup) return
+      // 用户正在使用外壳时窗口已经在前台，无需每秒重排 Z 序并唤醒合成器。
+      if (this.win.isFocused()) return
       this.win.moveTop()
       this.win.setAlwaysOnTop(true, 'screen-saver')
     }, TOPMOST_REFRESH_MS)
@@ -117,7 +152,10 @@ export class ShellController {
     })
   }
 
-  static async create(initialTheme: Theme = 'day'): Promise<ShellController> {
+  static async create(
+    initialTheme: Theme = 'day',
+    getTheme?: () => Theme
+  ): Promise<ShellController> {
     const prefsPath =
       process.env.TODO_SHELL_PREFS ?? join(app.getPath('userData'), 'shell-prefs.json')
     const prefs = await loadPrefs(prefsPath)
@@ -127,7 +165,7 @@ export class ShellController {
       stripBounds(display.workArea, prefs.edge, prefs.offsetRatio),
       initialTheme
     )
-    return new ShellController(win, prefs, prefsPath)
+    return new ShellController(win, prefs, prefsPath, getTheme ?? (() => initialTheme))
   }
 
   state(): ShellState {
@@ -136,85 +174,123 @@ export class ShellController {
 
   openNotesManager(request: NotesManagerRequest): void {
     if (this.win.isDestroyed()) return
-    if (this.notesMode) {
-      if (this.win.isMinimized()) this.win.restore()
-      this.win.webContents.send('notes:manager-request', request)
-      this.win.show()
-      this.win.focus()
+    const existing = this.notesWindow
+    if (existing) {
+      // 再打开另一篇笔记时，把外壳收回磁贴并让它继续压在笔记窗口上方。
+      if (this.mode === 'expanded') this.restoreExpandedAfterNotes = true
+      this.collapseToTileForNotes()
+      if (existing.isMinimized()) existing.restore()
+      this.sendNotesRequest(existing, request)
+      existing.show()
+      existing.focus()
+      existing.once('focus', () => this.reassertTileTopmost())
+      this.reassertTileTopmost()
       return
     }
-    this.clearAnimTimers()
-    this.notesBackup = { bounds: this.win.getBounds(), mode: this.mode }
-    this.notesMode = true
+
     const display = screen.getDisplayMatching(this.win.getBounds())
     const bounds = notesManagerBounds(display.workArea)
-    this.win.setOpacity(0)
-    this.win.setAlwaysOnTop(false)
-    this.win.setSkipTaskbar(false)
-    this.win.setResizable(true)
-    this.win.setMinimizable(true)
-    this.win.setMaximizable(true)
-    this.win.setTitle('未白 — 笔记')
-    this.win.setBounds(bounds, false)
-    this.win.setMinimumSize(Math.min(900, bounds.width), Math.min(600, bounds.height))
-    this.win.show()
-    this.win.focus()
-    this.win.webContents.send('notes:manager-request', request)
-    this.scheduleReveal(800)
+    this.restoreExpandedAfterNotes = this.mode === 'expanded'
+    // 笔记窗口启动时磁贴不隐藏：外壳立即收回 36×250 贴边磁贴，并保持 alwaysOnTop。
+    this.collapseToTileForNotes()
+    this.notesReady = false
+    this.pendingNotesRequest = request
+    this.allowNotesWindowClose = false
+
+    let win: BrowserWindow
+    try {
+      win = createNotesWindow(bounds, this.getTheme())
+    } catch (err) {
+      const restoreExpanded = this.restoreExpandedAfterNotes
+      this.restoreExpandedAfterNotes = false
+      this.pendingNotesRequest = null
+      if (!this.win.isDestroyed()) {
+        this.revealWindow()
+        if (restoreExpanded) this.expand()
+        else this.showTileAbove()
+      }
+      throw err
+    }
+    this.notesWin = win
+    // 笔记窗口 ready-to-show 时会 show + focus；等它抢到焦点后再把磁贴压回最上层。
+    win.once('ready-to-show', () => this.reassertTileTopmost())
+
+    // 笔记窗口进入/退出最大化时同步给渲染层，按钮图标与窗口实际状态保持一致。
+    win.on('maximize', () => this.emitNotesWindowState(win))
+    win.on('unmaximize', () => this.emitNotesWindowState(win))
+    win.on('close', (event) => {
+      if (this.quitting || this.allowNotesWindowClose) return
+      event.preventDefault()
+      if (!win.isDestroyed()) win.webContents.send('notes:manager-before-close')
+    })
+    win.webContents.on('did-start-loading', () => {
+      if (this.notesWin === win) this.notesReady = false
+    })
+    win.on('closed', () => this.handleNotesWindowClosed(win))
   }
 
   closeNotesManager(): void {
-    if (this.win.isDestroyed() || !this.notesMode) return
-    const backup = this.notesBackup
-    this.notesMode = false
-    this.notesBackup = null
-    this.clearAnimTimers()
-    this.win.setOpacity(0)
-    // 最大化或最小化状态下返回待办外壳前，先恢复普通窗口，避免把全屏尺寸带回去。
-    if (this.win.isMaximized()) this.win.unmaximize()
-    if (this.win.isMinimized()) this.win.restore()
-    this.win.setMinimumSize(0, 0)
-    this.win.setResizable(false)
-    this.win.setMinimizable(false)
-    this.win.setMaximizable(false)
-    this.win.setSkipTaskbar(true)
-    this.win.setTitle('未白')
-    if (backup) this.mode = backup.mode
-    const bounds =
-      backup?.bounds ??
-      expandedBounds(screen.getDisplayMatching(this.win.getBounds()).workArea, this.prefs.edge)
-    this.win.setBounds(bounds, false)
-    this.win.setAlwaysOnTop(true, 'screen-saver')
-    this.win.moveTop()
+    const win = this.notesWindow
+    if (!win) return
+    this.allowNotesWindowClose = true
+    win.close()
+  }
+
+  private handleNotesWindowClosed(win: BrowserWindow): void {
+    // 旧窗口的迟到 closed 事件不能影响已经重新打开的笔记窗口。
+    if (this.notesWin !== win) return
+    this.notesWin = null
+    this.notesReady = false
+    this.pendingNotesRequest = null
+    this.allowNotesWindowClose = false
+    if (this.quitting || this.win.isDestroyed()) return
+    const restoreExpanded = this.restoreExpandedAfterNotes
+    this.restoreExpandedAfterNotes = false
+    this.revealWindow()
+    if (restoreExpanded) {
+      this.expand()
+      this.reassertTileTopmost()
+      return
+    }
+    this.showTileAbove()
     this.win.focus()
     this.emitState()
-    this.win.webContents.send('notes:manager-closed')
-    this.scheduleReveal(400)
+  }
+
+  private sendNotesRequest(win: BrowserWindow, request: NotesManagerRequest): void {
+    if (this.notesReady && !win.isDestroyed()) {
+      win.webContents.send('notes:manager-request', request)
+    } else {
+      this.pendingNotesRequest = request
+    }
   }
 
   private getNotesWindowState(): NotesWindowState {
-    return { maximized: !this.win.isDestroyed() && this.win.isMaximized() }
+    const win = this.notesWindow
+    return { maximized: Boolean(win && win.isMaximized()) }
   }
 
-  private emitNotesWindowState(): void {
-    if (this.win.isDestroyed() || !this.notesMode) return
-    this.win.webContents.send('notes:window-state', this.getNotesWindowState())
+  private emitNotesWindowState(win: BrowserWindow | null = this.notesWindow): void {
+    if (!win || win.isDestroyed()) return
+    win.webContents.send('notes:window-state', this.getNotesWindowState())
   }
 
   private toggleNotesWindowMaximize(): NotesWindowState {
-    if (this.win.isDestroyed() || !this.notesMode) return { maximized: false }
-    if (this.win.isMaximized()) {
-      this.win.unmaximize()
+    const win = this.notesWindow
+    if (!win) return { maximized: false }
+    if (win.isMaximized()) {
+      win.unmaximize()
     } else {
-      this.win.maximize()
+      win.maximize()
     }
     return this.getNotesWindowState()
   }
 
   prepareQuit(): void {
-    this.allowWindowClose = true
-    this.notesMode = false
-    this.notesBackup = null
+    this.quitting = true
+    this.allowNotesWindowClose = true
+    this.restoreExpandedAfterNotes = false
+    this.pendingNotesRequest = null
     this.clearAnimTimers()
   }
 
@@ -254,19 +330,31 @@ export class ShellController {
       this.revealWindow()
     })
 
+    ipcMain.on('notes:renderer-ready', (event) => {
+      const win = this.notesWindow
+      if (!win || event.sender !== win.webContents) return
+      this.notesReady = true
+      const pending = this.pendingNotesRequest
+      this.pendingNotesRequest = null
+      if (pending && !win.isDestroyed()) {
+        win.webContents.send('notes:manager-request', pending)
+      }
+    })
+
     ipcMain.handle('notes:window-state', (event) => {
-      this.assertSender(event.sender)
+      this.assertNotesSender(event.sender)
       return this.getNotesWindowState()
     })
 
     ipcMain.on('notes:window-minimize', (event) => {
-      this.assertSender(event.sender)
-      if (!this.notesMode || this.win.isDestroyed()) return
-      this.win.minimize()
+      this.assertNotesSender(event.sender)
+      const win = this.notesWindow
+      if (!win) return
+      win.minimize()
     })
 
     ipcMain.handle('notes:window-toggle-maximize', (event) => {
-      this.assertSender(event.sender)
+      this.assertNotesSender(event.sender)
       return this.toggleNotesWindowMaximize()
     })
 
@@ -313,8 +401,14 @@ export class ShellController {
     }
   }
 
+  private assertNotesSender(sender: Electron.WebContents): void {
+    const win = this.notesWindow
+    if (!win || sender !== win.webContents) {
+      throw new Error('unexpected ipc sender')
+    }
+  }
+
   private expand(): void {
-    if (this.notesMode) return
     if (this.collapseTimer) {
       clearTimeout(this.collapseTimer)
       this.collapseTimer = null
@@ -348,7 +442,7 @@ export class ShellController {
   }
 
   private requestCollapse(): void {
-    if (this.notesMode || this.mode !== 'expanded' || this.collapseTimer) return
+    if (this.mode !== 'expanded' || this.collapseTimer) return
     this.win.webContents.send('shell:collapse-start')
     this.collapseTimer = setTimeout(() => {
       this.collapseTimer = null
@@ -357,7 +451,7 @@ export class ShellController {
   }
 
   private applyCollapsed(): void {
-    if (this.win.isDestroyed() || this.notesMode) return
+    if (this.win.isDestroyed()) return
     const display = screen.getDisplayMatching(this.win.getBounds())
     this.mode = 'collapsed'
     this.win.setBounds(stripBounds(display.workArea, this.prefs.edge, this.prefs.offsetRatio), false)
@@ -366,7 +460,6 @@ export class ShellController {
   }
 
   private beginTileDrag(): TileDragSpace {
-    if (this.notesMode) throw new Error('笔记窗口打开时无法拖动磁贴')
     if (this.collapseTimer) {
       clearTimeout(this.collapseTimer)
       this.collapseTimer = null

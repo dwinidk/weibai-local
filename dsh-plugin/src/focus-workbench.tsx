@@ -1,26 +1,46 @@
-import { useEffect, useState, type CSSProperties, type ReactElement } from 'react'
+import { Fragment, useEffect, useState, type CSSProperties, type ReactElement } from 'react'
 import {
-  FOCUS_CHART,
   FOCUS_GAME_BPM,
   FOCUS_GAME_DURATION_MS,
   FOCUS_LEVELS,
+  FOCUS_TOTAL_LIFTS,
   formatFocusCountdown,
+  getFocusActionMeta,
+  getFocusDifficultySpec,
+  nextFocusDifficulty,
+  type FocusActionKind,
+  type FocusDifficulty,
+  type FocusDirection,
   type FocusView
 } from '../../src/shared/focus-game'
 import {
+  ACTION_RAIL_LEAD_MS,
   FOCUS_ACTION_BARS,
+  FOCUS_LANE_TARGET_PCT,
   buildFocusActionBars,
+  getFocusActionBarsForDifficulty,
   getFocusActionMoment,
+  getFocusLaneBeatLines,
+  getFocusLaneNoteLayout,
   getNextFocusActionBar,
   getVisibleFocusActionBars,
   type FocusActionBarView,
   type FocusActionMoment
 } from '../../src/shared/focus-action-rail'
+import { FocusActionIcon, FocusDifficultyIcon } from '../../src/shared/focus-action-icon'
+import { FocusFigure } from '../../src/shared/focus-figure'
+import {
+  getFocusMusicLabel,
+  getFocusMusicTitle,
+  getFocusMusicTrack,
+  nextFocusMusicChoice,
+  type FocusMusicChoice
+} from '../../src/shared/focus-music'
 import { getFocusRankTrackState } from '../../src/shared/focus-rank-track'
-import { useFocusGameSession, type FocusBest, type FocusMode } from '../../src/shared/use-focus-game'
+import { useFocusGameSession, type FocusBest, type FocusMode, type FocusPadHandlers } from '../../src/shared/use-focus-game'
 import { CheckIcon } from './icons'
 
-export { FOCUS_ACTION_BARS, buildFocusActionBars, getFocusActionMoment, getNextFocusActionBar, getVisibleFocusActionBars } from '../../src/shared/focus-action-rail'
+export { FOCUS_ACTION_BARS, buildFocusActionBars, getFocusActionBarsForDifficulty, getFocusActionMoment, getNextFocusActionBar, getVisibleFocusActionBars } from '../../src/shared/focus-action-rail'
 export { getFocusRankTrackState } from '../../src/shared/focus-rank-track'
 
 export interface FocusWorkbenchProps {
@@ -29,7 +49,7 @@ export interface FocusWorkbenchProps {
 }
 
 const STAGE_COUNT = FOCUS_LEVELS.length
-const TOTAL_HITS = FOCUS_CHART.length
+const TOTAL_HITS = FOCUS_TOTAL_LIFTS
 const DURATION_CLOCK = formatFocusCountdown(FOCUS_GAME_DURATION_MS)
 const DURATION_MINUTES = Math.max(1, Math.round(FOCUS_GAME_DURATION_MS / 60_000))
 const DURATION_TEXT = DURATION_MINUTES === 2 ? '两分钟' : DURATION_MINUTES + ' 分钟'
@@ -103,15 +123,6 @@ function MuteIcon({ className }: { className?: string }): ReactElement {
   )
 }
 
-function KeyboardIcon({ className }: { className?: string }): ReactElement {
-  return (
-    <svg className={className} viewBox="0 0 18 14" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      <rect x="1.1" y="1.6" width="15.8" height="10.8" rx="2.1" />
-      <path d="M4.1 4.7h1.1M7.4 4.7h1.1M10.8 4.7h1.1M13.8 4.7h.1M4.1 7.6h1.1M13.8 7.6h.1M6.6 9.6h4.8" />
-    </svg>
-  )
-}
-
 function MinimizeIcon({ className }: { className?: string }): ReactElement {
   return (
     <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
@@ -120,123 +131,184 @@ function MinimizeIcon({ className }: { className?: string }): ReactElement {
   )
 }
 
-function WorkbenchFigure({
-  mode,
-  active,
-  holding,
-  boss,
-  variant
-}: {
-  mode: FocusMode
-  active: boolean
-  holding: boolean
-  boss: boolean
-  variant: 'paper' | 'live'
-}): ReactElement {
-  const phaseClass = mode === 'idle'
-    ? 'is-idle'
-    : mode === 'paused'
-      ? 'is-paused'
-      : mode === 'finished'
-        ? 'is-finished'
-        : 'is-running'
-  const className = [
-    'wb-tg-fig',
-    phaseClass,
-    variant === 'live' ? 'is-live' : 'is-paper',
-    active ? 'is-ready' : '',
-    holding ? 'is-holding' : '',
-    boss ? 'is-boss' : ''
-  ].filter(Boolean).join(' ')
+const PREVIEW_ACTIONS: readonly { action: FocusActionKind; left: number; bar?: number }[] = [
+  { action: 'quick-lift', left: 23 },
+  { action: 'quick-open', left: 38 },
+  { action: 'hold-lift', left: 49, bar: 20 },
+  { action: 'peak-lift', left: 82 }
+]
 
+function DshDifficultyButton({ difficulty, onCycle, active }: { difficulty: FocusDifficulty; onCycle: () => void; active: boolean }): ReactElement {
+  const spec = getFocusDifficultySpec(difficulty)
+  const nextSpec = getFocusDifficultySpec(nextFocusDifficulty(difficulty))
   return (
-    <div className={'wb-tg-figure' + (variant === 'live' ? ' wb-tg-figure--live' : '')} aria-hidden="true">
-      <span className="wb-tg-figure__tag">FIG. 01</span>
-      <svg className={className} viewBox="0 0 170 104" fill="none" focusable="false">
-        <g className="wb-tg-fig__furniture">
-          <path d="M17 59h73" />
-          <path d="M23 59v38M85 59v38" />
-          <path d="M15 97h86" className="wb-tg-fig__soft" />
-          <path d="M125 37c3 0 4 2 4 6v43" />
-          <path d="M112 88h29M119 88v9M135 88v9" />
-        </g>
-        <g className="wb-tg-fig__keys">
-          <rect x="42" y="53.5" width="4" height="2" rx=".6" />
-          <rect x="49" y="53.5" width="4" height="2" rx=".6" />
-          <rect x="56" y="53.5" width="4" height="2" rx=".6" />
-        </g>
-        <g className="wb-tg-fig__stroke">
-          <circle cx="96" cy="21" r="9.5" />
-          <path d="M96 31c-1.2 10-1.3 22 0 33" />
-          <path d="M96 42c-13 0-27 7-40 14" />
-          <path d="M96 64c-7 3-16 5-25 5" />
-          <path d="M71 69c-5 6-9 14-11 21" />
-          <path d="M61 90h14" />
-        </g>
-        <g className="wb-tg-core">
-          <circle className="wb-tg-core-halo" cx="96" cy="64" r="17" />
-          <circle className="wb-tg-core-pulse" cx="96" cy="64" r="10.2" />
-          <circle className="wb-tg-core-disc" cx="96" cy="64" r="10.2" />
-          <circle className="wb-tg-core-ring" cx="96" cy="64" r="10.2" />
-          <path className="wb-tg-core-arrow" d="m91.3 65.4 4.7-4.7 4.7 4.7" />
-        </g>
-      </svg>
-    </div>
+    <button
+      type="button"
+      className={'wb-tg-difficulty is-level-' + difficulty + (active ? ' is-active' : '')}
+      data-wb-focus-difficulty={difficulty}
+      onClick={onCycle}
+      aria-label={'当前' + spec.label + '，点击切换到' + nextSpec.label + (active ? '并重新开始本轮' : '')}
+      title={spec.label + ' · ' + spec.description + (active ? '（点击切换并重新开始本轮）' : '（点击切换难度）')}
+    >
+      <FocusDifficultyIcon level={difficulty} />
+      <span>难度 {difficulty}</span>
+    </button>
+  )
+}
+
+function DshMusicButton({ musicTrack, onCycle }: { musicTrack: FocusMusicChoice; onCycle: () => void }): ReactElement {
+  const track = getFocusMusicTrack(musicTrack)
+  return (
+    <button
+      type="button"
+      className={'wb-tg-musicbtn' + (track ? '' : ' is-off')}
+      data-wb-focus-music={musicTrack}
+      onClick={onCycle}
+      aria-label={'背景音乐：' + getFocusMusicTitle(musicTrack) + '，点击切换到' + getFocusMusicTitle(nextFocusMusicChoice(musicTrack))}
+      title={track ? track.title + ' · ' + track.composer + ' · ' + track.license + '（点击切换下一首 / 静音）' : '背景音乐已关闭（点击开启）'}
+    >
+      <b aria-hidden="true">♪</b><span>{getFocusMusicLabel(musicTrack)}</span>
+    </button>
   )
 }
 
 function RhythmLane({
   mode,
   views,
-  reducedMotion
+  reducedMotion,
+  elapsedMs,
+  leadMs,
+  musicTrack,
+  onCycleMusic,
+  hitFlash
 }: {
   mode: FocusMode
   views: readonly FocusActionBarView[]
   reducedMotion: boolean
+  elapsedMs: number
+  leadMs: number
+  musicTrack: FocusMusicChoice
+  onCycleMusic: () => void
+  hitFlash?: FocusView['feedback']
 }): ReactElement {
   const preview = mode === 'idle'
   const paused = mode === 'paused'
-  const nextView = views.find((view) => view.deltaMs >= 0) ?? views[0]
+  const activeView = views.find((view) => view.active)
+  const nextView = activeView ?? views.find((view) => !view.passed) ?? views[0]
+  const nextKind = nextView?.kind === 'hold' && nextView.active ? '保持动作' : '下一动作'
+  const hotView = views.find((view) => view.active || (!view.passed && view.deltaMs <= 120))
+  const targetClass = preview || !hotView ? '' : hotView.action === 'peak-lift' ? ' is-hit-peak' : ' is-hit-' + hotView.direction
+  const beats = preview || reducedMotion ? [] : getFocusLaneBeatLines(elapsedMs, ACTION_RAIL_LEAD_MS)
+  const fieldClass = [
+    'wb-tg-lane__field',
+    'is-lane',
+    preview ? 'is-preview' : '',
+    paused ? 'is-paused' : '',
+    targetClass.trim()
+  ].filter(Boolean).join(' ')
+  const fieldStyle = { '--wb-tg-target-x': FOCUS_LANE_TARGET_PCT + '%' } as CSSProperties
+  const laneClass = ['wb-tg-lane', preview ? 'is-preview' : '', paused ? 'is-paused' : ''].filter(Boolean).join(' ')
   return (
-    <div className={'wb-tg-lane' + (preview ? ' is-preview' : '') + (paused ? ' is-paused' : '')}>
+    <div className={laneClass}>
       <div className="wb-tg-lane__head">
         <span className="wb-tg-lane__title">跟拍轨道</span>
-        <span className="wb-tg-lane__bpm"><i aria-hidden="true" />{FOCUS_GAME_BPM} BPM</span>
+        <div className="wb-tg-lane__tools">
+          <DshMusicButton musicTrack={musicTrack} onCycle={onCycleMusic} />
+          <span className="wb-tg-lane__bpm"><i aria-hidden="true" />{FOCUS_GAME_BPM} BPM</span>
+        </div>
       </div>
-      <div className="wb-tg-lane__field" aria-hidden="true">
-        {reducedMotion && !preview ? (
-          <div className="wb-tg-lane__static">
-            <span>{paused ? '已暂停' : '下一动作'}</span>
-            <strong>{nextView ? nextView.label : '↑ 收紧'}</strong>
-          </div>
-        ) : preview ? (
+      <div className={fieldClass} aria-hidden="true" style={fieldStyle}>
+        {preview ? (
           <>
-            <span className="wb-tg-actionbar is-later is-preview" style={{ top: '24%' } as CSSProperties}>↓ 放松</span>
-            <span className="wb-tg-actionbar is-imminent is-preview" style={{ top: '52%' } as CSSProperties}>↑ 收紧</span>
+            <span className="wb-tg-hitzone" />
+            {PREVIEW_ACTIONS.map((sample) => {
+              const meta = getFocusActionMeta(sample.action)
+              const hold = sample.bar !== undefined
+              const style = {
+                left: sample.left + '%',
+                '--wb-bar-w': (sample.bar ?? 0) + '%'
+              } as CSSProperties
+              return (
+                <span key={sample.action} className={'wb-tg-note is-preview is-' + sample.action + ' is-' + meta.direction + (hold ? ' is-hold' : ' is-tap')} style={style}>
+                  {hold ? <i className="wb-tg-note__beam" /> : null}
+                  <span className="wb-tg-note__head"><FocusActionIcon className="wb-tg-note__glyph" direction={meta.direction} action={sample.action} /></span>
+                </span>
+              )
+            })}
           </>
+        ) : reducedMotion ? (
+          <div className="wb-tg-lane__static">
+            <span>{paused ? '已暂停' : nextKind}</span>
+            <strong>{nextView ? nextView.glyph + ' ' + nextView.shortLabel : '放松'}</strong>
+            {nextView?.active && nextView.kind === 'hold' ? <small>长条走完再松手</small> : nextView ? <small>按对应鼓面或 F / J</small> : null}
+          </div>
         ) : (
-          views.map((view) => {
-            const top = Math.max(0, Math.min(100, view.progress * 76))
-            const style = { top: top + '%', opacity: view.opacity } as CSSProperties
-            return (
+          <>
+            {beats.map((line) => (
+              <i
+                key={'beat-' + line.beat}
+                className={'wb-tg-beatline' + (line.measure ? ' is-measure' : '')}
+                style={{ left: line.xPct + '%', opacity: line.opacity }}
+              />
+            ))}
+            <span className="wb-tg-hitzone" />
+            {hitFlash ? (
               <span
-                key={view.id}
-                className={'wb-tg-actionbar ' + (view.imminent ? 'is-imminent' : 'is-later') + (view.passed ? ' is-passed' : '')}
-                style={style}
-              >
-                {view.label}
-              </span>
-            )
-          })
+                key={'flash-' + hitFlash.seq}
+                className={'wb-tg-targetflash is-' + (hitFlash.direction ?? 'lift') + (hitFlash.action === 'peak-lift' ? ' is-peak-lift' : '') + ' is-' + hitFlash.kind}
+              />
+            ) : null}
+            {views.map((view) => {
+              const layout = getFocusLaneNoteLayout(view, elapsedMs, ACTION_RAIL_LEAD_MS)
+              const style = {
+                left: layout.xPct + '%',
+                opacity: view.opacity,
+                '--wb-hold-progress': Math.round((view.holdProgress ?? 0) * 100) + '%'
+              } as CSSProperties
+              const className = [
+                'wb-tg-note',
+                'is-' + view.action,
+                'is-' + view.direction,
+                'is-' + view.kind,
+                view.imminent ? 'is-imminent' : 'is-later',
+                view.passed ? 'is-passed' : '',
+                view.active ? 'is-active' : '',
+                layout.headHidden ? 'is-head-hidden' : ''
+              ].filter(Boolean).join(' ')
+              return (
+                <Fragment key={view.id}>
+                  {view.kind === 'hold' ? (
+                    <i
+                      className={'wb-tg-note__beam is-' + view.action + ' is-' + view.direction + (view.active ? ' is-active' : '') + (view.passed ? ' is-passed' : '')}
+                      style={{ left: layout.xPct + '%', width: layout.barWidthPct + '%', opacity: view.passed || layout.barWidthPct <= 0 ? 0 : 1 }}
+                    />
+                  ) : null}
+                  <span className={className} style={style}>
+                    <span className="wb-tg-note__head"><FocusActionIcon className="wb-tg-note__glyph" direction={view.direction} action={view.action} /></span>
+                  </span>
+                </Fragment>
+              )
+            })}
+          </>
         )}
         <span className="wb-tg-hitline"><em>判定线</em></span>
       </div>
+      {preview ? (
+        <div className="wb-tg-lane__legend">
+          {PREVIEW_ACTIONS.map((sample) => {
+            const meta = getFocusActionMeta(sample.action)
+            return <span key={sample.action} className={'is-' + meta.direction + (sample.action === 'peak-lift' ? ' is-peak' : '')}><b>{meta.glyph}</b>{meta.label}</span>
+          })}
+          <small>F = 提 · J = 张 · 按住到长条走完</small>
+        </div>
+      ) : null}
     </div>
   )
 }
 
 function LeftPanel({
   mode,
+  difficulty,
   frame,
   best,
   action,
@@ -245,6 +317,7 @@ function LeftPanel({
   onResume
 }: {
   mode: FocusMode
+  difficulty: FocusDifficulty
   frame: FocusView | null
   best: FocusBest | null
   action: FocusActionMoment
@@ -258,7 +331,7 @@ function LeftPanel({
         <p className="wb-tg-eyebrow"><i aria-hidden="true" /><span>EP.06</span><em>/</em><span>工位练习</span></p>
         <h2 className="wb-tg-title">悄悄<em>缩肛</em></h2>
         <p className="wb-tg-kicker">TIGANG / DESK RESET</p>
-        <p className="wb-tg-lede">{'坐着就能做的' + DURATION_TEXT + '练习。'}<br />跟着提示收紧、放松，不用离开工位。</p>
+        <p className="wb-tg-lede">{'坐着就能做的' + DURATION_TEXT + '练习。'}<br />跟着节拍短提、长提，少量舒展；右上角切换难度与音乐。</p>
         <dl className="wb-tg-facts">
           <div className="wb-tg-fact">
             <dt><ClockIcon /><span>时长</span></dt>
@@ -273,7 +346,7 @@ function LeftPanel({
           <span className="wb-tg-cta__lead"><PlayIcon /><span>开始练习</span></span>
           <ArrowRightIcon />
         </button>
-        <p className="wb-tg-quiet"><MuteIcon /><span>静音运行 · 随时可收起</span></p>
+        <p className="wb-tg-quiet"><MuteIcon /><span>音乐在右侧可切换 / 静音 · 随时可收起</span></p>
         {best ? (
           <p className="wb-tg-best">本机最佳 <b>{best.hits}</b>/{TOTAL_HITS} · 最高连拍 <b>{best.bestCombo}</b> · 已练 {best.runs} 局</p>
         ) : null}
@@ -281,14 +354,26 @@ function LeftPanel({
     )
   }
 
-  const contract = action.kind === 'contract'
-  const holding = Boolean(frame?.pressed) && contract && mode === 'running'
+  const holding = (mode === 'running' || mode === 'paused') && action.holding
+  const feedback = mode === 'running' && frame ? frame.feedback : null
   const boss = Boolean(frame && mode === 'running' && frame.boss === 'near')
   return (
     <aside className="wb-tg-intro wb-tg-intro--live">
       <h2 className="wb-tg-worktitle"><span>Tigang</span> · 工位练习</h2>
       {boss ? <p className="wb-tg-bossnote" role="status">⚠ 老板路过 · 装作认真敲键盘！</p> : null}
-      <WorkbenchFigure mode={mode} active={contract && mode !== 'finished'} holding={holding} boss={boss} variant="live" />
+      <div className="wb-tg-figure wb-tg-figure--live">
+        <span className="wb-tg-figure__tag">FIG. 01</span>
+        <FocusFigure
+          phase={mode}
+          difficulty={difficulty}
+          action={action.action ?? frame?.hintAction ?? null}
+          direction={action.direction ?? frame?.hintDirection ?? null}
+          holding={holding}
+          holdProgress={action.holdProgress}
+          feedback={feedback}
+          boss={boss}
+        />
+      </div>
       {mode === 'finished' ? (
         <button type="button" className="wb-tg-cta wb-tg-cta--center" onClick={onStart}>
           <span className="wb-tg-cta__lead"><PlayIcon /><span>再来一次</span></span>
@@ -302,7 +387,7 @@ function LeftPanel({
           <span className="wb-tg-cta__lead"><PauseIcon /><span>暂停练习</span></span>
         </button>
       )}
-      <p className="wb-tg-quiet"><MuteIcon /><span>静音运行</span></p>
+      <p className="wb-tg-quiet"><MuteIcon /><span>音乐可切换 · 难度切换将重新开始本轮</span></p>
     </aside>
   )
 }
@@ -314,9 +399,10 @@ function FinishPanel({ frame, best }: { frame: FocusView; best: FocusBest | null
       <div className="wb-tg-finish__check" aria-hidden="true"><CheckIcon /></div>
       <h2 className="wb-tg-finish__title"><strong>{DURATION_CLOCK}</strong> <span>王者通关</span></h2>
       <p className="wb-tg-finish__rank">五个段位全部走完 · LV.5 盆底王者</p>
-      <p className="wb-tg-finish__summary">{'悄悄缩肛' + DURATION_TEXT + ' · 共完成 '}<b>{frame.hits}</b>{' 次节拍发力'}</p>
+      <p className="wb-tg-finish__summary">{'悄悄缩肛' + DURATION_TEXT + ' · 共完成 '}<b>{frame.hits}</b>{' 次节拍发力 · '}<b>{frame.openHits}</b>{' 次放松到位'}</p>
       <div className="wb-tg-finish__stats">
         <div><span>节拍发力</span><strong>{frame.hits}<em>/{TOTAL_HITS}</em></strong></div>
+        <div><span>放松到位</span><strong>{frame.openHits}<em>/{frame.openTotal}</em></strong></div>
         <div><span>最高连拍</span><strong>{frame.bestCombo}</strong></div>
         <div><span>完美</span><strong>{frame.perfect}</strong></div>
         <div><span>漏拍</span><strong>{frame.misses}</strong></div>
@@ -361,7 +447,22 @@ function RankTrack({ mode, frame }: { mode: FocusMode; frame: Pick<FocusView, 'e
 }
 
 export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
-  const { mode, frame, best, start, pause, resume, exit, padHandlers } = useFocusGameSession({ onExit })
+  const {
+    mode,
+    frame,
+    best,
+    difficulty,
+    difficultySpec,
+    musicTrack,
+    start,
+    pause,
+    resume,
+    exit,
+    cycleDifficulty,
+    cycleMusicTrack,
+    padHandlers,
+    openPadHandlers
+  } = useFocusGameSession({ onExit })
   const reducedMotion = usePrefersReducedMotion()
   const running = mode === 'running' && frame !== null
   const paused = mode === 'paused' && frame !== null
@@ -371,16 +472,28 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
     : running || paused
       ? frame.elapsedMs
       : 0
-  const actionMoment = getFocusActionMoment(elapsedMs)
-  const actionViews = getVisibleFocusActionBars(elapsedMs)
+  const difficultyBars = getFocusActionBarsForDifficulty(difficulty)
+  const actionMoment = getFocusActionMoment(elapsedMs, difficultyBars)
+  const actionViews = getVisibleFocusActionBars(elapsedMs, difficultyBars, difficultySpec.railLeadMs)
+  const laneFlash = running && frame?.feedback?.synced ? frame.feedback : null
   const judge = running && frame.feedback && frame.feedback.kind !== 'hold' && frame.feedback.kind !== 'air'
     ? frame.feedback
     : null
   const bossNear = Boolean(running && frame.boss === 'near')
   const statusLabel = mode === 'idle' ? '准备就绪' : mode === 'running' ? '练习中' : mode === 'paused' ? '已暂停' : '练习完成'
   const timeLabel = mode === 'idle' || !frame ? DURATION_CLOCK : frame.timerLabel
-  const actionLabel = mode === 'idle' ? '等待开始' : mode === 'paused' ? '已暂停' : actionMoment.label
-  const isTight = mode === 'running' && actionMoment.kind === 'contract'
+  const actionLabel = mode === 'idle'
+    ? '等待开始'
+    : mode === 'paused'
+      ? '已暂停'
+      : actionMoment.action
+        ? actionMoment.glyph + ' ' + actionMoment.label
+        : actionMoment.label
+  const actionNowClass = mode === 'paused'
+    ? ' is-paused'
+    : actionMoment.direction
+      ? ' is-' + actionMoment.direction + ' is-' + actionMoment.action
+      : ' is-rest'
   const tone = running || paused ? frame.level.tone : mode === 'finished' ? 'gold' : 'ready'
   const releaseActionFocus = (): void => {
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) document.activeElement.blur()
@@ -391,6 +504,14 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
   }
   const handleResume = (): void => {
     resume()
+    releaseActionFocus()
+  }
+  const handleCycleDifficulty = (): void => {
+    cycleDifficulty()
+    releaseActionFocus()
+  }
+  const handleCycleMusic = (): void => {
+    cycleMusicTrack()
     releaseActionFocus()
   }
 
@@ -407,6 +528,7 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
         <div className="wb-tg-body">
           <LeftPanel
             mode={mode}
+            difficulty={difficulty}
             frame={frame}
             best={best}
             action={actionMoment}
@@ -422,6 +544,7 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
                 <em>{finished ? '/ RESULT' : '/ RHYTHM'}</em>
               </div>
               <div className="wb-tg-panel__tools">
+                <DshDifficultyButton difficulty={difficulty} onCycle={handleCycleDifficulty} active={running || paused} />
                 <span className={'wb-tg-status is-' + mode}><i aria-hidden="true" />{statusLabel}</span>
                 <button type="button" className="wb-tg-collapse" onClick={exit} title="收起卡片，返回上一个模块">
                   <MinimizeIcon /><span>收起卡片</span>
@@ -440,7 +563,7 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
                   </div>
                   <div className="wb-tg-livebar__action">
                     <span className="wb-tg-label">当前动作</span>
-                    <strong className={'wb-tg-actionnow' + (isTight ? ' is-tight' : '') + (paused ? ' is-paused' : '')}>
+                    <strong className={'wb-tg-actionnow' + actionNowClass + (mode === 'idle' ? ' is-paused' : '')}>
                       <i aria-hidden="true" />{actionLabel}
                     </strong>
                   </div>
@@ -448,42 +571,59 @@ export function FocusWorkbench({ onExit }: FocusWorkbenchProps): ReactElement {
 
                 {mode === 'idle' ? (
                   <div className="wb-tg-stage">
-                    <WorkbenchFigure mode="idle" active={false} holding={false} boss={false} variant="paper" />
-                    <RhythmLane mode="idle" views={actionViews} reducedMotion={reducedMotion} />
+                    <div className="wb-tg-figure">
+                      <span className="wb-tg-figure__tag">FIG. 01</span>
+                      <FocusFigure phase="idle" difficulty={difficulty} />
+                    </div>
+                    <RhythmLane mode="idle" views={actionViews} reducedMotion={reducedMotion} elapsedMs={elapsedMs} leadMs={difficultySpec.railLeadMs} musicTrack={musicTrack} onCycleMusic={handleCycleMusic} />
                   </div>
                 ) : (
                   <div className="wb-tg-runstage">
-                    <RhythmLane mode={mode} views={actionViews} reducedMotion={reducedMotion} />
+                    <RhythmLane mode={mode} views={actionViews} reducedMotion={reducedMotion} elapsedMs={elapsedMs} leadMs={difficultySpec.railLeadMs} musicTrack={musicTrack} onCycleMusic={handleCycleMusic} hitFlash={laneFlash} />
                   </div>
                 )}
 
                 <footer className="wb-tg-panel__foot wb-tg-panel__foot--run">
                   {mode === 'idle' ? (
-                    <p className="wb-tg-help">点击「开始练习」，跟着动作条收紧与放松</p>
+                    <p className="wb-tg-help">点击「开始练习」：F / 左鼓面 = 提，J / 右鼓面 = 张；提为主，只有真正休息点才出现张；长条按住到走完</p>
                   ) : (
                     <div className="wb-tg-feedback-slot" aria-live="polite" aria-atomic="true">
                       {judge ? <span key={judge.seq} className={'wb-tg-judge is-' + judge.kind}>{judge.text}</span> : null}
                     </div>
                   )}
                   {running ? (
-                    <button
-                      type="button"
-                      className={'wb-tg-follow' + (frame.pressed ? ' is-pressed' : '')}
-                      data-fg-pad="true"
-                      aria-label="按住跟拍，也可按空格"
-                      aria-pressed={frame.pressed}
-                      {...padHandlers}
-                    >
-                      <KeyboardIcon /><span className="wb-tg-follow__text">按住跟拍</span><kbd>空格</kbd>
-                    </button>
+                    <div className="wb-tg-pads">
+                      <button
+                        type="button"
+                        className={'wb-tg-pad wb-tg-pad--lift' + (frame.pressedLift ? ' is-down' : '') + (actionMoment.direction === 'lift' ? ' is-next' : '')}
+                        data-fg-pad="true"
+                        aria-label={frame.pressedLift ? '正在提，按住到长提结束再松' : '提：按 F 或点击左鼓面'}
+                        aria-pressed={frame.pressedLift}
+                        {...padHandlers}
+                      >
+                        <b aria-hidden="true">↑</b><span className="wb-tg-pad__name">提</span><kbd>F</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        className={'wb-tg-pad wb-tg-pad--open' + (frame.pressedOpen ? ' is-down' : '') + (actionMoment.direction === 'open' ? ' is-next' : '')}
+                        data-fg-pad="true"
+                        aria-label={frame.pressedOpen ? '正在张，按住慢慢舒展' : '张：按 J 或点击右鼓面'}
+                        aria-pressed={frame.pressedOpen}
+                        {...openPadHandlers}
+                      >
+                        <b aria-hidden="true">↓</b><span className="wb-tg-pad__name">张</span><kbd>J</kbd>
+                      </button>
+                    </div>
                   ) : paused ? (
-                    <button type="button" className="wb-tg-follow is-disabled" disabled aria-label="已暂停，继续练习后可按空格跟拍">
-                      <KeyboardIcon /><span className="wb-tg-follow__text">按住跟拍</span><kbd>空格</kbd>
-                    </button>
+                    <div className="wb-tg-pads is-paused" aria-hidden="true">
+                      <span className="wb-tg-pad wb-tg-pad--lift is-static"><b>↑</b><span className="wb-tg-pad__name">提</span><kbd>F</kbd></span>
+                      <span className="wb-tg-pad wb-tg-pad--open is-static"><b>↓</b><span className="wb-tg-pad__name">张</span><kbd>J</kbd></span>
+                    </div>
                   ) : (
-                    <span className="wb-tg-follow is-static" aria-hidden="true">
-                      <KeyboardIcon /><span className="wb-tg-follow__text">按住跟拍</span><kbd>空格</kbd>
-                    </span>
+                    <div className="wb-tg-pads is-static" aria-hidden="true">
+                      <span className="wb-tg-pad wb-tg-pad--lift is-static"><b>↑</b><span className="wb-tg-pad__name">提</span><kbd>F</kbd></span>
+                      <span className="wb-tg-pad wb-tg-pad--open is-static"><b>↓</b><span className="wb-tg-pad__name">张</span><kbd>J</kbd></span>
+                    </div>
                   )}
                 </footer>
               </>

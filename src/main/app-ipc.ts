@@ -5,15 +5,18 @@ import {
   openDefaultAppsSettings,
   registerMarkdownAssociation
 } from './file-association'
+import { isSenderAllowed } from './sender'
 
 export interface AppIpcHandle {
   dispose(): void
 }
 
-export function registerAppIpc(getWindow: () => BrowserWindow | null): AppIpcHandle {
+export function registerAppIpc(
+  getWindow: () => BrowserWindow | null,
+  getNotesWindow?: () => BrowserWindow | null
+): AppIpcHandle {
   const assertAllowed = (sender: Electron.WebContents): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || sender !== win.webContents) {
+    if (!isSenderAllowed(sender, [getWindow, getNotesWindow])) {
       throw new Error('未授权的应用请求')
     }
   }

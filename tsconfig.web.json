@@ -6,5 +6,5 @@
     "jsx": "react-jsx"
   },
   "include": ["src/renderer/src/**/*", "src/preload/index.d.ts", "src/shared/**/*"],
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
 }

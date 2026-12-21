@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { CloseIcon, NoteIcon, PlusIcon, SearchIcon } from './icons'
 import { useNotes } from './useNotes'
@@ -14,13 +14,20 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const notes = data?.notes ?? []
-  const keyword = query.trim().toLowerCase()
+  const deferredQuery = useDeferredValue(query)
+  const keyword = deferredQuery.trim().toLowerCase()
+  const searchable = useMemo(
+    () =>
+      notes.map((note) => ({
+        note,
+        haystack: `${note.title}\n${note.excerpt}\n${note.folder}\n${note.file}`.toLowerCase()
+      })),
+    [notes]
+  )
   const filtered = useMemo(() => {
     if (!keyword) return notes
-    return notes.filter((note) =>
-      `${note.title}\n${note.excerpt}\n${note.folder}`.toLowerCase().includes(keyword)
-    )
-  }, [keyword, notes])
+    return searchable.filter((item) => item.haystack.includes(keyword)).map((item) => item.note)
+  }, [keyword, notes, searchable])
 
   return (
     <div className="notes-view">
