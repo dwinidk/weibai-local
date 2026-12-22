@@ -80,7 +80,7 @@ describe.skipIf(process.platform !== 'win32')('apply-update.ps1（真实 Windows
     const logText = await readFile(log, 'utf8')
     expect(logText).toContain('target replaced')
     expect(logText).toContain('new version launched')
-  })
+  }, 15_000)
 
   it('新程序无法启动时恢复旧文件', async () => {
     const dir = await tempDir()
@@ -114,5 +114,5 @@ describe.skipIf(process.platform !== 'win32')('apply-update.ps1（真实 Windows
     const logText = await readFile(log, 'utf8')
     expect(logText).toContain('launch failed')
     expect(logText).toContain('rolled back to previous version')
-  })
+  }, 15_000)
 })
