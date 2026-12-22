@@ -222,3 +222,12 @@ export function CorePulseIcon({ className }: { className?: string }) {
     </svg>
   )
 }
+
+export function UpdateIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M19.5 8.5V4m0 0H15m4.5 0-3.2 3.3A7.5 7.5 0 0 0 4.8 11" />
+      <path d="M4.5 15.5V20m0 0H9m-4.5 0 3.2-3.3A7.5 7.5 0 0 0 19.2 13" />
+    </svg>
+  )
+}

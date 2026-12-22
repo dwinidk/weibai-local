@@ -1,23 +1,45 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import type { Skin } from '../../shared/types'
+import type { UpdateState } from '../../shared/update'
 import { CheckIcon, ChevronRightIcon } from './icons'
 
 interface AppMenuProps {
   hasEverConnected: boolean
   skin: Skin
+  updateState: UpdateState | null
   onClose: (focusTrigger: boolean) => void
   onSelectSkin: (skin: Skin) => void
   onOpenGuide: () => void
+  onOpenUpdates: () => void
   onRefresh: () => void
   onQuit: () => void
+}
+
+function updateMenuLabel(state: UpdateState | null): string {
+  switch (state?.status) {
+    case 'checking':
+      return '正在检查更新…'
+    case 'downloading':
+      return '正在下载更新'
+    case 'ready':
+      return '重启并更新'
+    case 'available':
+      return '发现新版本'
+    case 'installing':
+      return '正在重启更新…'
+    default:
+      return '检查更新'
+  }
 }
 
 export default function AppMenu({
   hasEverConnected,
   skin,
+  updateState,
   onClose,
   onSelectSkin,
   onOpenGuide,
+  onOpenUpdates,
   onRefresh,
   onQuit
 }: AppMenuProps) {
@@ -71,6 +93,15 @@ export default function AppMenu({
     }
   }
 
+  const updateStatus = updateState?.status
+  const updateAttention =
+    updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'ready'
+  const updateMeta = updateState
+    ? updateAttention && updateState.latestVersion
+      ? `v${updateState.latestVersion}`
+      : `v${updateState.currentVersion}`
+    : ''
+
   return (
     <>
       <div
@@ -102,6 +133,23 @@ export default function AppMenu({
         >
           <span>刷新数据</span>
         </button>
+        <button
+          type="button"
+          className={`app-menu__item app-menu__item--update${
+            updateStatus === 'ready' ? ' is-ready' : ''
+          }`}
+          role="menuitem"
+          ref={(node) => {
+            itemRefs.current[2] = node
+          }}
+          onClick={onOpenUpdates}
+        >
+          <span className="app-menu__item-label">
+            {updateAttention && <i className="app-menu__dot" aria-hidden="true" />}
+            <span>{updateMenuLabel(updateState)}</span>
+          </span>
+          {updateMeta ? <span className="app-menu__meta">{updateMeta}</span> : null}
+        </button>
         <div className="app-menu__rule" role="separator" />
         <div className="app-menu__label" aria-hidden="true">
           皮肤
@@ -112,7 +160,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'paper'}
           ref={(node) => {
-            itemRefs.current[2] = node
+            itemRefs.current[3] = node
           }}
           onClick={() => onSelectSkin('paper')}
         >
@@ -127,7 +175,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'mist'}
           ref={(node) => {
-            itemRefs.current[3] = node
+            itemRefs.current[4] = node
           }}
           onClick={() => onSelectSkin('mist')}
         >
@@ -142,7 +190,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'fluorite'}
           ref={(node) => {
-            itemRefs.current[4] = node
+            itemRefs.current[5] = node
           }}
           onClick={() => onSelectSkin('fluorite')}
         >
@@ -157,7 +205,7 @@ export default function AppMenu({
           className="app-menu__item app-menu__item--danger"
           role="menuitem"
           ref={(node) => {
-            itemRefs.current[5] = node
+            itemRefs.current[6] = node
           }}
           onClick={onQuit}
         >

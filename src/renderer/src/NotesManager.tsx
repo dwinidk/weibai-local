@@ -117,6 +117,7 @@ export default function NotesManager({
   const dirtyRef = useRef(false)
   const baseUpdatedAtRef = useRef(0)
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve())
+  const saveNowRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true))
   const handledInitialRef = useRef(false)
   const focusTitleRef = useRef(false)
   const requestHandlerRef = useRef<(request: NotesManagerRequest) => void>(() => undefined)
@@ -359,6 +360,8 @@ export default function NotesManager({
     saveChainRef.current = run
     return run
   }
+
+  saveNowRef.current = saveNow
 
   async function settleBeforeLeave(): Promise<boolean> {
     const saved = await saveNow()
@@ -832,6 +835,18 @@ export default function NotesManager({
     }, AUTOSAVE_DELAY)
     return () => clearTimeout(timer)
   }, [dirty, draftTitle, draftContent, selected])
+
+  // 应用重启更新前，主进程会请求把当前草稿先完整落盘；保存冲突时拒绝重启，避免丢稿。
+  useEffect(() => {
+    return window.api.onFlushBeforeUpdate(async () => {
+      try {
+        const saved = await saveNowRef.current()
+        return saved && !dirtyRef.current
+      } catch {
+        return false
+      }
+    })
+  }, [])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {

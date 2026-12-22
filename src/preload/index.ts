@@ -48,6 +48,7 @@ import type {
   TileDragSpace,
   WindowRole
 } from '../shared/types'
+import type { UpdateRestartResult, UpdateState } from '../shared/update'
 
 const THEME_ARG_PREFIX = '--weibai-theme='
 const VIEWER_ARG_PREFIX = '--weibai-viewer='
@@ -187,6 +188,33 @@ const api: AppApi = {
   getPrefs: () => ipcRenderer.invoke('prefs:get') as Promise<AppPrefs>,
   setPrefs: (patch: PrefsPatch) => ipcRenderer.invoke('prefs:set', patch) as Promise<AppPrefs>,
   getAppInfo: () => ipcRenderer.invoke('app:get-info') as Promise<AppInfo>,
+  getUpdateState: () => ipcRenderer.invoke('updates:get-state') as Promise<UpdateState>,
+  checkForUpdates: () => ipcRenderer.invoke('updates:check') as Promise<UpdateState>,
+  retryUpdateDownload: () =>
+    ipcRenderer.invoke('updates:retry-download') as Promise<UpdateState>,
+  restartToUpdate: () =>
+    ipcRenderer.invoke('updates:restart') as Promise<UpdateRestartResult>,
+  onUpdateState: (listener: (state: UpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState): void =>
+      listener(state)
+    ipcRenderer.on('updates:state', handler)
+    return () => {
+      ipcRenderer.off('updates:state', handler)
+    }
+  },
+  onFlushBeforeUpdate: (listener: () => Promise<boolean>) => {
+    const handler = (_event: Electron.IpcRendererEvent, requestId: unknown): void => {
+      if (typeof requestId !== 'string') return
+      void Promise.resolve()
+        .then(listener)
+        .then((ok) => ipcRenderer.send('notes:flush-before-update-result', requestId, ok === true))
+        .catch(() => ipcRenderer.send('notes:flush-before-update-result', requestId, false))
+    }
+    ipcRenderer.on('notes:flush-before-update', handler)
+    return () => {
+      ipcRenderer.off('notes:flush-before-update', handler)
+    }
+  },
   getMarkdownDefaultState: () =>
     ipcRenderer.invoke('app:markdown-default-state') as Promise<MarkdownDefaultState>,
   registerMarkdownAssociation: () =>

@@ -1,0 +1,279 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import type { UpdateInstallMode } from '../../shared/update'
+import { verifyDownloadedFile } from './download'
+
+export interface InstallTarget {
+  mode: UpdateInstallMode
+  targetPath: string | null
+  hint: string | null
+}
+
+export interface ResolveInstallTargetInput {
+  isPackaged: boolean
+  platform: NodeJS.Platform
+  portableExeFile?: string
+  execPath: string
+  systemRoot?: string
+}
+
+export interface PreparePortableSwapOptions {
+  targetPath: string
+  downloadedPath: string
+  expectedSha256: string
+  version: string
+  fromVersion: string
+  updatesDir: string
+  pid?: number
+  systemRoot?: string
+  spawnImpl?: typeof spawn
+}
+
+export interface PreparedPortableSwap {
+  helperPath: string
+  stagedPath: string
+  backupPath: string
+  logPath: string
+}
+
+const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]+)?$/
+
+export function resolveInstallTarget(input: ResolveInstallTargetInput): InstallTarget {
+  if (!input.isPackaged) {
+    return {
+      mode: 'development',
+      targetPath: null,
+      hint: '开发模式不会自动替换程序；打包后的 Windows 便携版会在应用内更新，也可前往 GitHub Releases 手动下载。'
+    }
+  }
+  if (input.platform !== 'win32') {
+    return {
+      mode: 'unsupported',
+      targetPath: null,
+      hint: '应用内自动更新目前仅支持 Windows 便携版，请前往 GitHub Releases 下载新版。'
+    }
+  }
+  const portable = input.portableExeFile?.trim()
+  if (!portable) {
+    return {
+      mode: 'unsupported',
+      targetPath: null,
+      hint: '当前安装方式不支持自动替换程序，请前往 GitHub Releases 下载新版。'
+    }
+  }
+  const targetPath = resolve(portable)
+  if (!targetPath.toLowerCase().endsWith('.exe')) {
+    return {
+      mode: 'unsupported',
+      targetPath: null,
+      hint: '当前安装方式不支持自动替换程序，请前往 GitHub Releases 下载新版。'
+    }
+  }
+  return { mode: 'portable', targetPath, hint: null }
+}
+
+/**
+ * 由独立 PowerShell 进程在当前便携版退出后替换 exe 并重新启动。
+ * 脚本只包含 ASCII，路径全部从参数传入，避免中文安装路径在不同代码页下被误读。
+ */
+export function buildApplyUpdateScript(): string {
+  return [
+    "param(",
+    "  [Parameter(Mandatory = $true)][int]$WaitPid,",
+    "  [Parameter(Mandatory = $true)][string]$Target,",
+    "  [Parameter(Mandatory = $true)][string]$Staged,",
+    "  [Parameter(Mandatory = $true)][string]$Backup,",
+    "  [string]$LaunchArgs = '',",
+    "  [string]$LogPath = ''",
+    ")",
+    "",
+    "$ErrorActionPreference = 'Stop'",
+    "",
+    "function Write-UpdateLog([string]$Message) {",
+    "  if ([string]::IsNullOrEmpty($LogPath)) { return }",
+    "  try {",
+    "    Add-Content -LiteralPath $LogPath -Value ((Get-Date).ToString('yyyy-MM-ddTHH:mm:ss.fffK') + ' ' + $Message) -Encoding UTF8",
+    "  } catch { }",
+    "}",
+    "",
+    "function Start-UpdatedProcess([string]$FilePath, [string]$Arguments, [string]$WorkingDirectory) {",
+    "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
+    "  $psi.FileName = $FilePath",
+    "  $psi.WorkingDirectory = $WorkingDirectory",
+    "  if (-not [string]::IsNullOrWhiteSpace($Arguments)) { $psi.Arguments = $Arguments }",
+    "  $psi.UseShellExecute = $false",
+    "  $process = [System.Diagnostics.Process]::Start($psi)",
+    "  if ($process) { $process.Dispose() }",
+    "}",
+    "",
+    "try {",
+    "  Write-UpdateLog ('waiting for pid ' + $WaitPid)",
+    "  try { Wait-Process -Id $WaitPid -Timeout 40 -ErrorAction SilentlyContinue } catch { }",
+    "  Start-Sleep -Milliseconds 350",
+    "",
+    "  $installed = $false",
+    "  for ($attempt = 0; $attempt -lt 160 -and -not $installed; $attempt++) {",
+    "    if (-not (Test-Path -LiteralPath $Staged -PathType Leaf)) { break }",
+    "    $hadTarget = Test-Path -LiteralPath $Target -PathType Leaf",
+    "    if ($hadTarget) {",
+    "      try {",
+    "        if (Test-Path -LiteralPath $Backup -PathType Leaf) {",
+    "          Remove-Item -LiteralPath $Backup -Force -ErrorAction Stop",
+    "        }",
+    "        Move-Item -LiteralPath $Target -Destination $Backup -Force -ErrorAction Stop",
+    "      } catch {",
+    "        Start-Sleep -Milliseconds 250",
+    "        continue",
+    "      }",
+    "    }",
+    "    try {",
+    "      Move-Item -LiteralPath $Staged -Destination $Target -Force -ErrorAction Stop",
+    "      $installed = $true",
+    "    } catch {",
+    "      if ($hadTarget -and -not (Test-Path -LiteralPath $Target -PathType Leaf) -and (Test-Path -LiteralPath $Backup -PathType Leaf)) {",
+    "        try { Move-Item -LiteralPath $Backup -Destination $Target -Force -ErrorAction Stop } catch { }",
+    "      }",
+    "      Start-Sleep -Milliseconds 250",
+    "    }",
+    "  }",
+    "  if (-not $installed) { throw 'target exe is still in use or update file is unavailable' }",
+    "",
+    "  try { Unblock-File -LiteralPath $Target -ErrorAction SilentlyContinue } catch { }",
+    "  Write-UpdateLog 'target replaced'",
+    "",
+    "  $launched = $false",
+    "  try {",
+    "    $parent = Split-Path -Parent $Target",
+    "    Start-UpdatedProcess -FilePath $Target -Arguments $LaunchArgs -WorkingDirectory $parent",
+    "    $launched = $true",
+    "    Write-UpdateLog 'new version launched'",
+    "  } catch {",
+    "    Write-UpdateLog ('launch failed: ' + $_.Exception.Message)",
+    "  }",
+    "",
+    "  if (-not $launched) {",
+    "    try {",
+    "      if (Test-Path -LiteralPath $Backup -PathType Leaf) {",
+    "        if (Test-Path -LiteralPath $Target -PathType Leaf) {",
+    "          Remove-Item -LiteralPath $Target -Force -ErrorAction Stop",
+    "        }",
+    "        Move-Item -LiteralPath $Backup -Destination $Target -Force -ErrorAction Stop",
+    "        Start-UpdatedProcess -FilePath $Target -Arguments '' -WorkingDirectory (Split-Path -Parent $Target)",
+    "        Write-UpdateLog 'rolled back to previous version'",
+    "      }",
+    "    } catch {",
+    "      Write-UpdateLog ('rollback failed: ' + $_.Exception.Message)",
+    "    }",
+    "  }",
+    "} catch {",
+    "  Write-UpdateLog ('update failed: ' + $_.Exception.Message)",
+    "} finally {",
+    "  if (Test-Path -LiteralPath $Staged -PathType Leaf) {",
+    "    Remove-Item -LiteralPath $Staged -Force -ErrorAction SilentlyContinue",
+    "  }",
+    "}",
+    ""
+  ].join('\r\n')
+}
+
+function waitForSpawn(child: ChildProcess): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    child.once('error', rejectPromise)
+    child.once('spawn', () => {
+      child.unref()
+      resolvePromise()
+    })
+  })
+}
+
+export async function preparePortableSwap(
+  options: PreparePortableSwapOptions
+): Promise<PreparedPortableSwap> {
+  if (!VERSION_RE.test(options.version) || !VERSION_RE.test(options.fromVersion)) {
+    throw new Error('版本号格式不正确，无法准备更新')
+  }
+  if (!options.targetPath.toLowerCase().endsWith('.exe')) {
+    throw new Error('目标程序不是 Windows 可执行文件')
+  }
+
+  let targetInfo
+  try {
+    targetInfo = await stat(options.targetPath)
+  } catch {
+    throw new Error('找不到当前安装的未白程序，无法自动替换')
+  }
+  if (!targetInfo.isFile()) throw new Error('当前安装路径不是有效的程序文件')
+
+  let downloadedInfo
+  try {
+    downloadedInfo = await stat(options.downloadedPath)
+  } catch {
+    throw new Error('下载的更新包不存在，请重新下载')
+  }
+  if (!downloadedInfo.isFile() || downloadedInfo.size <= 0) {
+    throw new Error('下载的更新包无效，请重新下载')
+  }
+
+  const stagedPath = `${options.targetPath}.update.new`
+  const backupPath = `${options.targetPath}.bak`
+  const helperPath = join(options.updatesDir, 'apply-update.ps1')
+  const logPath = join(options.updatesDir, 'apply-update.log')
+  await mkdir(options.updatesDir, { recursive: true })
+  await rm(stagedPath, { force: true })
+  await copyFile(options.downloadedPath, stagedPath)
+
+  const stagedCheck = await verifyDownloadedFile(
+    stagedPath,
+    downloadedInfo.size,
+    options.expectedSha256
+  )
+  if (!stagedCheck.ok) {
+    await rm(stagedPath, { force: true }).catch(() => undefined)
+    throw new Error('更新包在复制到安装目录后校验失败，请重试')
+  }
+
+  await writeFile(helperPath, buildApplyUpdateScript(), 'utf8')
+  const systemRoot = options.systemRoot ?? process.env.SystemRoot ?? 'C:\\Windows'
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const spawnImpl = options.spawnImpl ?? spawn
+  const launchArgs = `--weibai-updated-from=${options.fromVersion}`
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-WindowStyle',
+    'Hidden',
+    '-File',
+    helperPath,
+    '-WaitPid',
+    String(options.pid ?? process.pid),
+    '-Target',
+    options.targetPath,
+    '-Staged',
+    stagedPath,
+    '-Backup',
+    backupPath,
+    '-LaunchArgs',
+    launchArgs,
+    '-LogPath',
+    logPath
+  ]
+
+  try {
+    const child = spawnImpl(powershell, args, {
+      cwd: options.updatesDir,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    await waitForSpawn(child)
+  } catch (err) {
+    await rm(stagedPath, { force: true }).catch(() => undefined)
+    const reason = err instanceof Error ? err.message : '无法启动更新程序'
+    throw new Error(`无法启动更新替换进程：${reason}`)
+  }
+
+  return { helperPath, stagedPath, backupPath, logPath }
+}

@@ -51,7 +51,8 @@ Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -ErrorAction SilentlyContinu
   try {
     $other = $shell.CreateShortcut($_.FullName)
     $leaf = if ($other.TargetPath) { Split-Path -Leaf $other.TargetPath } else { '' }
-    $isWeibaiExe = ($leaf -eq ($name + '-portable.exe')) -or ($leaf -eq ($name + '-0.1.0-portable.exe')) -or ($leaf -eq ($name + '.exe'))
+    $versionedPattern = '^' + [regex]::Escape($name) + '-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-portable\.exe$'
+    $isWeibaiExe = ($leaf -eq ($name + '-portable.exe')) -or ($leaf -eq ($name + '.exe')) -or ($leaf -match $versionedPattern)
     $pointsToReleaseBuild = $other.TargetPath -like '*\weibai-local\release\*'
     if (($isWeibaiExe -or $pointsToReleaseBuild) -and $_.Name.StartsWith($name)) { Remove-Item -LiteralPath $_.FullName -Force; $removed += 1 }
   } catch {}

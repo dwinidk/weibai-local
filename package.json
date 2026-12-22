@@ -1,7 +1,7 @@
 {
   "name": "weibai",
   "productName": "未白",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -29,7 +29,8 @@
     "dist:local": "node scripts/package-local.mjs",
     "deploy:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-local.ps1",
     "plugin:build": "node scripts/build-dsh-plugin.mjs",
-    "plugin:pack": "node scripts/build-dsh-plugin.mjs && npm pack ./dsh-plugin --pack-destination ./release"
+    "plugin:pack": "node scripts/build-dsh-plugin.mjs && npm pack ./dsh-plugin --pack-destination ./release",
+    "release:meta": "node scripts/generate-release-metadata.mjs"
   },
   "dependencies": {
     "@milkdown/kit": "^7.25.0",
@@ -55,6 +56,7 @@
   "build": {
     "appId": "com.weibai.app",
     "productName": "未白",
+    "npmRebuild": false,
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -80,7 +82,7 @@
           ]
         }
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.ico"
     },
     "portable": {
       "artifactName": "未白-portable.exe"

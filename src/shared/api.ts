@@ -46,6 +46,7 @@ import type {
   TileDragSpace,
   WindowRole
 } from './types'
+import type { UpdateRestartResult, UpdateState } from './update'
 
 export interface ImageViewerRequest {
   images: string[]
@@ -108,6 +109,12 @@ export interface AppApi {
   onMcpError(listener: (error: McpServiceError) => void): () => void
   onMcpKeyReset(listener: () => void): () => void
   getAppInfo(): Promise<AppInfo>
+  getUpdateState(): Promise<UpdateState>
+  checkForUpdates(): Promise<UpdateState>
+  retryUpdateDownload(): Promise<UpdateState>
+  restartToUpdate(): Promise<UpdateRestartResult>
+  onUpdateState(listener: (state: UpdateState) => void): () => void
+  onFlushBeforeUpdate(listener: () => Promise<boolean>): () => void
   getMarkdownDefaultState(): Promise<MarkdownDefaultState>
   registerMarkdownAssociation(): Promise<MarkdownRegistrationResult>
   quitApp(): void

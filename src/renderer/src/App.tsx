@@ -44,6 +44,8 @@ import { useMcpState } from './useMcpState'
 import { useMonthTodos } from './useMonthTodos'
 import { useTheme } from './useTheme'
 import { useTileDrag } from './useTileDrag'
+import { useUpdateState } from './useUpdateState'
+import UpdateOverlay from './UpdateOverlay'
 import { FocusStealthMark } from './FocusStealthMark'
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -98,6 +100,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [selectedDay, setSelectedDay] = useState(() => dayjs().format('YYYY-MM-DD'))
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
   const [mcpView, setMcpView] = useState<McpView | null>(null)
   const [mcpEntry, setMcpEntry] = useState<'menu' | 'status'>('status')
   const [flash, setFlash] = useState<FlashMessage | null>(null)
@@ -112,6 +115,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
   const { theme, skin, toggleTheme, setSkin } = useTheme()
   const mcp = useMcpState()
+  const updates = useUpdateState()
   const tile = useTileDrag({
     edge: shell.edge,
     expanded: shell.mode === 'expanded',
@@ -278,6 +282,10 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
         closeMcpView()
         return
       }
+      if (updateOpen) {
+        closeUpdates()
+        return
+      }
       if (menuOpen) {
         closeMenu(true)
         return
@@ -290,7 +298,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [calendarOpen, composerOpen, focusGameOpen, focusSession, menuOpen, mcpView, mcpEntry, searchOpen, tile.phase, tile.cancel])
+  }, [calendarOpen, composerOpen, focusGameOpen, focusSession, menuOpen, mcpView, mcpEntry, updateOpen, searchOpen, tile.phase, tile.cancel])
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 })
@@ -322,6 +330,11 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const shownProgress = view === 'month' ? monthProgress : progress
   const shownComplete = view === 'month' ? monthComplete : complete
   const mcpState = mcp.state
+  const updateState = updates.state
+  const updateAttention =
+    updateState?.status === 'available' ||
+    updateState?.status === 'downloading' ||
+    updateState?.status === 'ready'
   const statusText = flash?.text ?? (
     mcpState ? mcpStatusText(mcpState.status, mcpState.lastSyncAt, now.valueOf()) : 'MCP 正在读取状态…'
   )
@@ -334,6 +347,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
       if (focusSession === 'idle' && !stealth) setFocusGameOpen(false)
       setCalendarOpen(false)
       setMenuOpen(false)
+      setUpdateOpen(false)
       setMcpView(null)
       setComposerOpen(false)
       setEditingTodo(null)
@@ -591,6 +605,22 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     window.setTimeout(() => closeMenu(true), 120)
   }
 
+  function openUpdates(): void {
+    setMenuOpen(false)
+    setCalendarOpen(false)
+    setSearchOpen(false)
+    setComposerOpen(false)
+    setUpdateOpen(true)
+    if (updates.state?.status === 'idle') {
+      void updates.check().catch(() => undefined)
+    }
+  }
+
+  function closeUpdates(): void {
+    setUpdateOpen(false)
+    window.requestAnimationFrame(() => moreRef.current?.focus())
+  }
+
   function closeMcpView(): void {
     const entry = mcpEntry
     setMcpView(null)
@@ -754,8 +784,8 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
       >
         <div
           className="panel__view"
-          inert={mcpView !== null || composerOpen}
-          aria-hidden={mcpView !== null || composerOpen ? true : undefined}
+          inert={mcpView !== null || composerOpen || updateOpen}
+          aria-hidden={mcpView !== null || composerOpen || updateOpen ? true : undefined}
         >
           <header
             className="panel__brand"
@@ -795,16 +825,22 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
                 type="button"
                 ref={moreRef}
                 className={`icon-btn more-toggle${menuOpen ? ' is-open' : ''}`}
-                aria-label="更多操作"
+                aria-label={updateAttention ? '更多操作，有可用更新' : '更多操作'}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                title="更多"
+                title={updateAttention ? '更多 · 有可用更新' : '更多'}
                 onClick={() => {
                   setCalendarOpen(false)
                   setMenuOpen((value) => !value)
                 }}
               >
                 <MoreIcon />
+                {updateAttention && (
+                  <span
+                    className={`more-toggle__dot${updateState?.status === 'ready' ? ' is-ready' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
               {focusGameOpen ? (
                 <button
@@ -986,7 +1022,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               today={isToday}
               complete={complete}
               escapeSuspended={
-                calendarOpen || composerOpen || menuOpen || mcpView !== null
+                calendarOpen || composerOpen || menuOpen || updateOpen || mcpView !== null
               }
               onChangeStatus={changeTodoStatus}
               onDelete={deleteTodo}
@@ -1042,9 +1078,11 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           <AppMenu
             hasEverConnected={mcpState?.hasEverConnected ?? false}
             skin={skin}
+            updateState={updateState}
             onClose={closeMenu}
             onSelectSkin={selectSkin}
             onOpenGuide={openGuide}
+            onOpenUpdates={openUpdates}
             onRefresh={() => void refreshData()}
             onQuit={quitApp}
           />
@@ -1059,6 +1097,16 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             onRetry={mcp.retry}
             onReset={mcp.reset}
             onBeginWaiting={mcp.beginWaiting}
+          />
+        )}
+
+        {updateOpen && (
+          <UpdateOverlay
+            state={updates.state}
+            onClose={closeUpdates}
+            onCheck={updates.check}
+            onRetryDownload={updates.retryDownload}
+            onRestart={updates.restart}
           />
         )}
       </section>

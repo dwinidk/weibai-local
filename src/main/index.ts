@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage } from 'electron'
+import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage } from 'electron'
 import { copyFile, mkdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { registerAppIpc, type AppIpcHandle } from './app-ipc'
@@ -19,7 +19,11 @@ import { enableShotMode } from './shot'
 import { primaryMarkdownPath } from './open-files'
 import { ShellController } from './shell'
 import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
+import { flushNotesBeforeUpdate, registerUpdateIpc, type UpdateIpcHandle } from './update-ipc'
+import { resolveInstallTarget } from './updater/installer'
+import { UpdateService } from './updater/service'
 import { registerImageViewerIpc, type ImageViewerIpcHandle } from './viewer'
+import { parseUpdatedFromArg } from '../shared/update'
 
 app.setPath('userData', join(app.getPath('appData'), 'weibai'))
 
@@ -46,6 +50,8 @@ let noteIpc: NoteIpcHandle | null = null
 let todoIpc: TodoIpcHandle | null = null
 let prefsIpc: PrefsIpcHandle | null = null
 let appIpc: AppIpcHandle | null = null
+let updates: UpdateService | null = null
+let updateIpc: UpdateIpcHandle | null = null
 let viewerIpc: ImageViewerIpcHandle | null = null
 let externalDocs: ExternalDocStore | null = null
 let externalIpc: ExternalDocIpcHandle | null = null
@@ -135,6 +141,25 @@ async function bootstrap(): Promise<void> {
     () => shell?.win ?? null,
     () => shell?.notesWindow ?? null
   )
+  updates = new UpdateService({
+    currentVersion: app.getVersion(),
+    target: resolveInstallTarget({
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      portableExeFile: process.env.PORTABLE_EXECUTABLE_FILE,
+      execPath: process.execPath
+    }),
+    updatesDir: join(app.getPath('userData'), 'updates'),
+    fetchImpl: (input, init) => net.fetch(input, init),
+    quit: () => app.quit(),
+    beforeInstall: () => flushNotesBeforeUpdate(shell?.notesWindow ?? null),
+    justUpdatedFrom: parseUpdatedFromArg(process.argv, app.getVersion())
+  })
+  updateIpc = registerUpdateIpc(
+    updates,
+    () => shell?.win ?? null,
+    () => shell?.notesWindow ?? null
+  )
   todoIpc = registerTodoIpc(store, () => shell?.win ?? null)
   const activeShell = shell
   noteIpc = registerNoteIpc({
@@ -166,6 +191,7 @@ async function bootstrap(): Promise<void> {
     cwd: process.cwd()
   })
   if (firstOpenPath) queueOpenPath(firstOpenPath)
+  updates.start()
   const shotDir = process.env.TODO_SHOT_DIR
   if (shotDir) {
     enableShotMode(shell.win, shotDir, store)
@@ -434,6 +460,8 @@ app.on('before-quit', (event) => {
   todoIpc?.dispose()
   noteIpc?.dispose()
   appIpc?.dispose()
+  updateIpc?.dispose()
+  updates?.dispose()
   viewerIpc?.dispose()
   externalIpc?.dispose()
   if (rendererReadyListener) {

@@ -13,6 +13,7 @@
 - **用未白打开本地 Markdown**：支持从资源管理器接收 `.md` / `.markdown`；笔记库内文件直接打开，库外文件原地编辑并写回原文件，带冲突检测、外部修改监听与图片支持。
 - **三套皮肤**：纸张（paper）、雾蓝（mist）、荧石（fluorite），支持浅色 / 深色主题。
 - **DSH 插件**：左侧栏「未白本地版」入口、右侧栏「未白」页签，以及 16 个待办 / 笔记原生工具。
+- **从 GitHub 自动更新**：桌面便携版会在启动后自动检查 [dwinidk/weibai-local](https://github.com/dwinidk/weibai-local) 的 GitHub Releases，并每 6 小时复查一次；发现新版本后在后台下载安装包、校验 SHA-256，下载完成后可查看版本说明并确认重启更新。更新只替换程序本身，不会改动本地待办、笔记与设置。
 - **本地与隐私**：数据保存在本机数据目录，不需要登录；桌面应用和 DSH 插件读取同一份数据。
 
 八种提肛动作、动画设计与开源音游调研见 [docs/工位一分钟-提肛动作与音游动画研究.md](docs/工位一分钟-提肛动作与音游动画研究.md)，共享小人动画组件与品牌 Logo 规则见 [docs/工位一分钟-小人动画共享组件与品牌Logo.md](docs/工位一分钟-小人动画共享组件与品牌Logo.md)；本地卡片版布局与实拍验证见 [docs/工位一分钟-本地卡片版界面升级.md](docs/工位一分钟-本地卡片版界面升级.md)；DSH 宽版见 [docs/工位一分钟-DSH锻炼页界面升级.md](docs/工位一分钟-DSH锻炼页界面升级.md)。
@@ -60,7 +61,7 @@ npm run plugin:pack  # 生成 DSH 插件包
 - 桌面端：`未白-portable.exe`（固定文件名，便于注册文件关联）
 - DSH 插件：`weibai-dsh-plugin-0.7.1.tgz`
 
-**本地打包后的安装副本与桌面快捷方式**：`npm run dist:local` 在写完 `release/未白-portable.exe` 后会调用 `scripts/deploy-local.ps1`：先把产物原子替换到稳定路径 `%LOCALAPPDATA%\Programs\weibai\未白-portable.exe`，再创建 / 校验桌面 `未白.lnk` 指向这个稳定路径，并清理指向旧 `未白-0.1.0-portable.exe` 或 `weibai-local\release\` 的旧快捷方式。因此快捷方式永远不指向会过期的构建目录文件名。
+**本地打包后的安装副本与桌面快捷方式**：`npm run dist:local` 在写完 `release/未白-portable.exe` 后会调用 `scripts/deploy-local.ps1`：先把产物原子替换到稳定路径 `%LOCALAPPDATA%\Programs\weibai\未白-portable.exe`，再创建 / 校验桌面 `未白.lnk` 指向这个稳定路径，并清理指向旧 `未白-<旧版本>-portable.exe` 或 `weibai-local\release\` 的旧快捷方式。因此快捷方式永远不指向会过期的构建目录文件名。
 
 - 请在普通用户终端运行，并先**完全退出未白（含托盘）**；EXE 被占用时替换会失败，但旧安装副本和快捷方式会保持可用，不会留下半截文件。
 - 也可以直接双击项目根目录的 `deploy-local.cmd`（或 `release\update-installed.cmd`），它们会自动切换到脚本所在目录，不依赖终端当前路径。
@@ -69,6 +70,33 @@ npm run plugin:pack  # 生成 DSH 插件包
 - 若打包在受限终端 / 自动化环境里进行，安装副本和快捷方式可能无法写入：`release` 产物仍会正常生成并打印提示；之后双击 `release\update-installed.cmd` 或运行 `npm run deploy:local` 即可补上。
 - SmartScreen 仍由 Windows 对 EXE 的数字签名与信誉决定，与快捷方式修复是两件事；未签名版本的签名方案见上文 / 项目发布说明。
 
+## 从 GitHub 自动更新
+
+桌面便携版从 [`dwinidk/weibai-local`](https://github.com/dwinidk/weibai-local) 的 GitHub Releases 获取更新，更新源固定在程序内，不读取用户可修改的下载地址：
+
+- **自动检查**：打包版启动约 2.5 秒后检查一次，运行期间每 6 小时检查一次；也可以在「更多 → 检查更新」中手动检查并查看版本说明。
+- **后台下载**：发现新版本后自动下载 `Weibai-portable.exe` 到 `%APPDATA%\weibai\updates\`，按发布清单校验文件大小和 SHA-256；支持断点式重试与下次启动复用已校验的缓存。
+- **确认后替换**：下载完成后显示「重启并更新」。未白退出后由独立更新进程把安装目录里的 `未白-portable.exe` 原子替换为新版并重新打开；旧程序备份为 `未白-portable.exe.bak`，替换或启动失败时自动回滚。待办、笔记、设置与 `data\` 目录不受影响。
+- **保存草稿**：重启前会先请求笔记窗口把未保存草稿写入磁盘；若存在保存冲突或窗口无响应，会中止重启并提示先处理。
+- **查看日志**：更新替换日志位于 `%APPDATA%\weibai\updates\apply-update.log`。
+- **适用范围**：应用内自动替换仅支持 Windows 便携版；开发模式、非便携安装或非 Windows 平台只会检查版本并显示 GitHub Releases 链接，需手动下载。
+
+> **从旧版本迁移**：`0.1.0` 及更早版本没有内置更新器，需要手动安装一次 `0.2.0`（运行 `npm run dist:local`，或从 GitHub Releases 下载并放到固定安装位置）。从 `0.2.0` 起即可在应用内接收后续更新。
+
+### 发布新版本（维护者）
+
+1. 将 `package.json` 的 `version` 更新为新版本号（例如 `0.2.1`），并在 `docs/releases/v0.2.1.md` 写明更新说明（纯文本或 Markdown）。
+2. 提交到 GitHub 仓库 `main` 后推送匹配的版本标签：
+
+   ```powershell
+   git tag -a v0.2.1 -m "未白 v0.2.1"
+   git push origin v0.2.1
+   ```
+
+3. GitHub Actions（`.github/workflows/release.yml`）会执行类型检查、测试、便携版打包与发布清单生成，并创建 GitHub Release。标签必须与 `package.json` 版本一致；发布资产为 `Weibai-portable.exe` 与 `latest.json`。
+4. 需要本地生成清单时先运行 `npm run dist:local`，再运行 `npm run release:meta`；更新器固定读取最新 Release 的 `latest.json`，只有完成发布的正式 Release 才会被自动更新看到。
+
+更新包未做代码签名，Windows SmartScreen 可能按文件声誉提示；更新器只接受 `https://github.com/dwinidk/weibai-local/releases/` 下的发布资产，并在替换前校验 SHA-256。
 ## 用未白打开本地 Markdown（.md）
 
 桌面端支持从 Windows 资源管理器接收 `.md` / `.markdown` 文件（一次传入多个时只打开第一个）：
