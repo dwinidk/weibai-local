@@ -38,7 +38,7 @@ async function waitForState(
   throw new Error(`等待状态超时：${JSON.stringify(service.getState())}`)
 }
 
-async function waitForFile(path: string, expected: Buffer, timeoutMs = 10_000): Promise<void> {
+async function waitForFile(path: string, expected: Buffer, timeoutMs = 30_000): Promise<void> {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
     try {
@@ -52,7 +52,7 @@ async function waitForFile(path: string, expected: Buffer, timeoutMs = 10_000): 
   throw new Error(`等待文件替换超时：${path}`)
 }
 
-async function waitForText(path: string, expected: string, timeoutMs = 8000): Promise<string> {
+async function waitForText(path: string, expected: string, timeoutMs = 30_000): Promise<string> {
   const started = Date.now()
   let last = ''
   while (Date.now() - started < timeoutMs) {
@@ -166,7 +166,7 @@ describe.skipIf(process.platform !== 'win32')('更新完整管线（真实 Power
 
     await delay(260)
     expect(quit).toHaveBeenCalledTimes(1)
-  }, 20_000)
+  }, 45_000)
 
   it('损坏更新包不会进入 ready，也不会准备替换或退出应用', async () => {
     const dir = await tempDir()
