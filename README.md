@@ -75,7 +75,7 @@ npm run plugin:pack  # 生成 DSH 插件包
 桌面便携版从 [`dwinidk/weibai-local`](https://github.com/dwinidk/weibai-local) 的 GitHub Releases 获取更新，更新源固定在程序内，不读取用户可修改的下载地址：
 
 - **自动检查**：打包版启动约 2.5 秒后检查一次，运行期间每 6 小时检查一次；也可以在「更多 → 检查更新」中手动检查并查看版本说明。
-- **后台下载**：发现新版本后自动下载 `Weibai-portable.exe` 到 `%APPDATA%\weibai\updates\`，按发布清单校验文件大小和 SHA-256；支持断点式重试与下次启动复用已校验的缓存。
+- **后台下载**：发现新版本后自动下载 `Weibai-portable.exe` 到 `%APPDATA%\weibai\updates\`，按发布清单校验文件大小和 SHA-256；下载失败可重试，下次启动会复用已校验的完整缓存，异常退出遗留的未完成分片会自动清理。
 - **确认后替换**：下载完成后显示「重启并更新」。未白退出后由独立更新进程把安装目录里的 `未白-portable.exe` 原子替换为新版并重新打开；旧程序备份为 `未白-portable.exe.bak`，替换或启动失败时自动回滚。待办、笔记、设置与 `data\` 目录不受影响。
 - **保存草稿**：重启前会先请求笔记窗口把未保存草稿写入磁盘；若存在保存冲突或窗口无响应，会中止重启并提示先处理。
 - **查看日志**：更新替换日志位于 `%APPDATA%\weibai\updates\apply-update.log`。
@@ -85,11 +85,11 @@ npm run plugin:pack  # 生成 DSH 插件包
 
 ### 发布新版本（维护者）
 
-1. 将 `package.json` 的 `version` 更新为新版本号（例如 `0.2.1`），并在 `docs/releases/v0.2.1.md` 写明更新说明（纯文本或 Markdown）。
+1. 将 `package.json` 的 `version` 更新为新版本号（例如 `0.2.2`），并在 `docs/releases/v0.2.2.md` 写明更新说明（纯文本或 Markdown）。
 2. 提交到 GitHub 仓库 `main` 后推送匹配的版本标签：
 
    ```powershell
-   git tag -a v0.2.1 -m "未白 v0.2.1"
+   git tag -a v0.2.2 -m "未白 v0.2.2"
    git push origin v0.2.1
    ```
 

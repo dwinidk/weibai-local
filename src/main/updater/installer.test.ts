@@ -7,6 +7,8 @@ import type { ChildProcess, spawn } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildApplyUpdateScript,
+  buildUpdateLauncherScript,
+  encodeWscriptSource,
   preparePortableSwap,
   resolveInstallTarget
 } from './installer'
@@ -106,6 +108,22 @@ describe('buildApplyUpdateScript', () => {
   })
 })
 
+describe('WScript launcher', () => {
+  it('生成隐藏运行 PowerShell 的 VBScript，并按 UTF-16LE BOM 编码', () => {
+    const script = buildUpdateLauncherScript(
+      '"C:\\Program Files\\PowerShell.exe" -File "C:\\a\\b.ps1"'
+    )
+    expect(script).toContain(
+      'sh.Run """C:\\Program Files\\PowerShell.exe"" -File ""C:\\a\\b.ps1""", 0, False'
+    )
+    expect(script).toContain('CreateObject("WScript.Shell")')
+    const encoded = encodeWscriptSource(script)
+    expect([...encoded.subarray(0, 2)]).toEqual([0xff, 0xfe])
+    expect(encoded.subarray(2).toString('utf16le')).toBe(script)
+    expect(() => buildUpdateLauncherScript('bad\nline')).toThrow('换行符')
+  })
+})
+
 describe('preparePortableSwap', () => {
   async function setup(): Promise<{
     dir: string
@@ -148,23 +166,28 @@ describe('preparePortableSwap', () => {
     expect(await readFile(result.stagedPath)).toEqual(bytes)
     expect(await readFile(targetPath, 'utf8')).toBe('old-portable-binary')
     expect(result.helperPath).toBe(join(updatesDir, 'apply-update.ps1'))
+    expect(result.launcherPath).toBe(join(updatesDir, 'launch-update.vbs'))
     expect(result.backupPath).toBe(`${targetPath}.bak`)
     expect(result.logPath).toBe(join(updatesDir, 'apply-update.log'))
     const helper = await readFile(result.helperPath, 'utf8')
     expect(helper).toMatch(/^[\x00-\x7F]*$/)
+    const launcherBytes = await readFile(result.launcherPath)
+    expect([...launcherBytes.subarray(0, 2)]).toEqual([0xff, 0xfe])
+    const launcher = launcherBytes.subarray(2).toString('utf16le')
+    expect(launcher).toContain('sh.Run ')
+    expect(launcher).toContain('powershell.exe')
+    expect(launcher).toContain(result.helperPath)
+    expect(launcher).toContain(targetPath)
+    expect(launcher).toContain(result.stagedPath)
+    expect(launcher).toContain(result.backupPath)
+    expect(launcher).toContain('--weibai-updated-from=0.1.0')
+    expect(launcher).toContain(result.logPath)
+    expect(launcher).toContain('4321')
 
     expect(mock.calls).toHaveLength(1)
     const call = mock.calls[0]!
-    expect(call.command).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
-    expect(call.args).toContain(result.helperPath)
-    expect(call.args).toContain('-WaitPid')
-    expect(call.args[call.args.indexOf('-WaitPid') + 1]).toBe('4321')
-    expect(call.args[call.args.indexOf('-Target') + 1]).toBe(targetPath)
-    expect(call.args[call.args.indexOf('-Staged') + 1]).toBe(result.stagedPath)
-    expect(call.args[call.args.indexOf('-Backup') + 1]).toBe(result.backupPath)
-    expect(call.args[call.args.indexOf('-LaunchArgs') + 1]).toBe(
-      '--weibai-updated-from=0.1.0'
-    )
+    expect(call.command).toBe('C:\\Windows\\System32\\wscript.exe')
+    expect(call.args).toEqual(['//B', '//Nologo', result.launcherPath])
     expect(call.options).toMatchObject({
       cwd: updatesDir,
       detached: true,

@@ -53,6 +53,7 @@ const SHA256_RE = /^[0-9a-f]{64}$/i
 const MAX_METADATA_BYTES = 256 * 1024
 const MAX_ASSET_BYTES = 1024 * 1024 * 1024
 const MAX_NOTES_CHARS = 12_000
+const DEFAULT_CHECK_TIMEOUT_MS = 45_000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -137,7 +138,7 @@ export async function fetchLatestRelease(
   const timeout = setTimeout(() => {
     timedOut = true
     controller.abort()
-  }, options.timeoutMs ?? 20_000)
+  }, options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)
   timeout.unref?.()
 
   const cancel = (): void => controller.abort()

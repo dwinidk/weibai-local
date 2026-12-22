@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import type { FetchLike } from './release'
 
@@ -49,6 +49,29 @@ export async function verifyDownloadedFile(
   return { ok: true, reason: null, sha256: digest }
 }
 
+/**
+ * 清理上次异常退出留下的未完成分片；已完成并通过校验的缓存文件不在此列。
+ */
+export async function cleanupPartialDownloads(updatesDir: string): Promise<number> {
+  let entries
+  try {
+    entries = await readdir(updatesDir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    if (!entry.name.startsWith('weibai-') || !entry.name.includes('.exe.part-')) continue
+    try {
+      await rm(join(updatesDir, entry.name), { force: true })
+      removed += 1
+    } catch {
+      // 临时文件正被占用时留到下次清理
+    }
+  }
+  return removed
+}
 export interface DownloadVerifiedFileOptions {
   url: string
   destination: string

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { UpdateInstallMode } from '../../shared/update'
@@ -32,6 +33,7 @@ export interface PreparePortableSwapOptions {
 
 export interface PreparedPortableSwap {
   helperPath: string
+  launcherPath: string
   stagedPath: string
   backupPath: string
   logPath: string
@@ -177,6 +179,33 @@ export function buildApplyUpdateScript(): string {
   ].join('\r\n')
 }
 
+/**
+ * Windows PowerShell 5.1 在 DETACHED_PROCESS 下会直接退出而不执行脚本；
+ * 因此用 GUI 子系统的 wscript.exe 作为独立启动器，再由 WScript.Shell.Run 隐藏启动替换脚本。
+ * 启动器以 UTF-16LE + BOM 写入，确保中文安装路径不依赖系统代码页。
+ */
+function quoteCommandArg(value: string): string {
+  if (/["\r\n]/.test(value)) throw new Error('更新路径包含非法字符')
+  return `"${value}"`
+}
+
+export function buildUpdateLauncherScript(commandLine: string): string {
+  if (/[\r\n]/.test(commandLine)) throw new Error('更新启动命令包含换行符')
+  const escaped = commandLine.replace(/"/g, '""')
+  return [
+    'Option Explicit',
+    'Dim sh',
+    'Set sh = CreateObject("WScript.Shell")',
+    `sh.Run "${escaped}", 0, False`,
+    ''
+  ].join('\r\n')
+}
+
+export function encodeWscriptSource(source: string): Buffer {
+  // Windows Script Host 通过 BOM 识别 Unicode（UTF-16LE）VBScript。
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(source, 'utf16le')])
+}
+
 function waitForSpawn(child: ChildProcess): Promise<void> {
   return new Promise((resolvePromise, rejectPromise) => {
     child.once('error', rejectPromise)
@@ -218,6 +247,7 @@ export async function preparePortableSwap(
   const stagedPath = `${options.targetPath}.update.new`
   const backupPath = `${options.targetPath}.bak`
   const helperPath = join(options.updatesDir, 'apply-update.ps1')
+  const launcherPath = join(options.updatesDir, 'launch-update.vbs')
   const logPath = join(options.updatesDir, 'apply-update.log')
   await mkdir(options.updatesDir, { recursive: true })
   await rm(stagedPath, { force: true })
@@ -233,12 +263,19 @@ export async function preparePortableSwap(
     throw new Error('更新包在复制到安装目录后校验失败，请重试')
   }
 
-  await writeFile(helperPath, buildApplyUpdateScript(), 'utf8')
   const systemRoot = options.systemRoot ?? process.env.SystemRoot ?? 'C:\\Windows'
   const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const wscript = join(systemRoot, 'System32', 'wscript.exe')
+  if (!existsSync(wscript)) {
+    await rm(stagedPath, { force: true }).catch(() => undefined)
+    throw new Error('系统缺少 Windows Script Host（wscript.exe），无法启动更新程序')
+  }
+
+  await writeFile(helperPath, buildApplyUpdateScript(), 'utf8')
   const spawnImpl = options.spawnImpl ?? spawn
   const launchArgs = `--weibai-updated-from=${options.fromVersion}`
-  const args = [
+  const commandLine = [
+    quoteCommandArg(powershell),
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',
@@ -246,23 +283,24 @@ export async function preparePortableSwap(
     '-WindowStyle',
     'Hidden',
     '-File',
-    helperPath,
+    quoteCommandArg(helperPath),
     '-WaitPid',
     String(options.pid ?? process.pid),
     '-Target',
-    options.targetPath,
+    quoteCommandArg(options.targetPath),
     '-Staged',
-    stagedPath,
+    quoteCommandArg(stagedPath),
     '-Backup',
-    backupPath,
+    quoteCommandArg(backupPath),
     '-LaunchArgs',
-    launchArgs,
+    quoteCommandArg(launchArgs),
     '-LogPath',
-    logPath
-  ]
+    quoteCommandArg(logPath)
+  ].join(' ')
+  await writeFile(launcherPath, encodeWscriptSource(buildUpdateLauncherScript(commandLine)))
 
   try {
-    const child = spawnImpl(powershell, args, {
+    const child = spawnImpl(wscript, ['//B', '//Nologo', launcherPath], {
       cwd: options.updatesDir,
       detached: true,
       stdio: 'ignore',
@@ -275,5 +313,5 @@ export async function preparePortableSwap(
     throw new Error(`无法启动更新替换进程：${reason}`)
   }
 
-  return { helperPath, stagedPath, backupPath, logPath }
+  return { helperPath, launcherPath, stagedPath, backupPath, logPath }
 }

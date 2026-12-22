@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   UpdateDownloadError,
+  cleanupPartialDownloads,
   downloadVerifiedFile,
   verifyDownloadedFile
 } from './download'
@@ -218,6 +219,20 @@ describe('downloadVerifiedFile', () => {
         }
       })
     ).rejects.toThrow('更新下载已取消')
+  })
+
+  it('启动清理只删除未完成分片，保留完整缓存和无关文件', async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, 'weibai-0.2.0-win-x64-portable.exe.part-123-abc'), 'partial')
+    await writeFile(join(dir, 'weibai-0.2.0-win-x64-portable.exe.part-456-def'), 'partial-2')
+    await writeFile(join(dir, 'weibai-0.2.0-win-x64-portable.exe'), 'complete-cache')
+    await writeFile(join(dir, 'keep.txt'), 'keep')
+    await expect(cleanupPartialDownloads(dir)).resolves.toBe(2)
+    expect((await readdir(dir)).sort()).toEqual([
+      'keep.txt',
+      'weibai-0.2.0-win-x64-portable.exe'
+    ])
+    await expect(cleanupPartialDownloads(join(dir, 'missing'))).resolves.toBe(0)
   })
 
   it('校验已有文件的大小与哈希', async () => {

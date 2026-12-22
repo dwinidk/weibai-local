@@ -279,6 +279,7 @@ describe('UpdateService', () => {
     let guardOk = false
     const prepareSwapImpl = vi.fn(async (_options: PreparePortableSwapOptions) => ({
       helperPath: 'helper.ps1',
+      launcherPath: 'launch-update.vbs',
       stagedPath: 'staged.exe',
       backupPath: 'backup.exe',
       logPath: 'apply-update.log'

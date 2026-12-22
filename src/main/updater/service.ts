@@ -9,7 +9,7 @@ import {
   type UpdateRestartResult,
   type UpdateState
 } from '../../shared/update'
-import { downloadVerifiedFile, verifyDownloadedFile } from './download'
+import { cleanupPartialDownloads, downloadVerifiedFile, verifyDownloadedFile } from './download'
 import {
   preparePortableSwap,
   type InstallTarget,
@@ -106,6 +106,11 @@ export class UpdateService {
   start(): void {
     if (this.started || this.disposed) return
     this.started = true
+    void cleanupPartialDownloads(this.options.updatesDir)
+      .then((removed) => {
+        if (removed > 0) console.log(`[updates] 已清理 ${removed} 个未完成的下载临时文件`)
+      })
+      .catch(() => undefined)
     if (this.options.autoCheck === false || this.current.installMode !== 'portable') return
 
     const delay = this.options.autoCheckDelayMs ?? UPDATE_INITIAL_DELAY_MS
