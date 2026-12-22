@@ -43,6 +43,7 @@ jobs:
       - name: Build Windows portable package
         env:
           WEIBAI_SKIP_DEPLOY: '1'
+          npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
         run: npm run dist:local
 
       - name: Generate release metadata

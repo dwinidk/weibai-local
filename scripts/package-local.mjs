@@ -21,10 +21,24 @@ function run(cmd, args) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
+function ensureElectronRuntime() {
+  const electronRoot = path.join(root, 'node_modules', 'electron')
+  const sourceDist = path.join(electronRoot, 'dist')
+  if (fs.existsSync(path.join(sourceDist, 'version'))) return sourceDist
+  // electron 45 不再通过 postinstall 自动下载；首次打包或干净 CI 需要显式安装运行时。
+  console.log('[dist:local] 未检测到 Electron 运行时，正在下载…')
+  run(process.execPath, [path.join(electronRoot, 'install.js')])
+  if (!fs.existsSync(path.join(sourceDist, 'version'))) {
+    throw new Error('Electron 运行时安装后仍缺少 dist/version')
+  }
+  return sourceDist
+}
+
 function stageElectron() {
+  const sourceDist = ensureElectronRuntime()
   fs.rmSync(electronDist, { recursive: true, force: true })
   fs.mkdirSync(cacheDir, { recursive: true })
-  fs.cpSync(path.join(root, 'node_modules', 'electron', 'dist'), electronDist, {
+  fs.cpSync(sourceDist, electronDist, {
     recursive: true,
     filter: (src) => path.basename(src) !== 'default_app.asar'
   })
