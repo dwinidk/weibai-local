@@ -9,7 +9,14 @@ import {
 } from 'react'
 import dayjs from 'dayjs'
 import type { TodoAttachmentUpload } from '../../shared/api'
-import type { Attachment, CreateTodoInput, Todo, UpdateTodoPatch } from '../../shared/todo'
+import type {
+  Attachment,
+  CreateTodoInput,
+  Todo,
+  TodoPriority,
+  TodoRecurrence,
+  UpdateTodoPatch
+} from '../../shared/todo'
 import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlusIcon } from './icons'
 import './todo-composer.css'
 
@@ -49,6 +56,9 @@ interface PendingImage {
 interface TodoComposerProps {
   initialDate: string
   editingTodo?: Todo | null
+  parentOptions?: readonly Todo[]
+  noteOptions?: ReadonlyArray<{ id: string; title: string }>
+  defaultToInbox?: boolean
   onCancel: () => void
   onSaved: (todo: Todo, mode: 'create' | 'edit') => void
 }
@@ -93,6 +103,14 @@ function atDate(date: string, clock: Clock): number {
   return dayjs(date).hour(clock.hour).minute(clock.minute).second(0).millisecond(0).valueOf()
 }
 
+function clockFromTimeInput(value: string): Clock {
+  const [hourText, minuteText] = value.split(':')
+  const hour = Number(hourText)
+  const minute = Number(minuteText)
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return { hour: 0, minute: 0 }
+  return { hour: Math.min(23, Math.max(0, hour)), minute: Math.min(59, Math.max(0, minute)) }
+}
+
 function clockFromTimestamp(timestamp: number): Clock {
   const date = dayjs(timestamp)
   return { hour: date.hour(), minute: date.minute() }
@@ -118,6 +136,17 @@ function nextPendingId(): string {
   return `pending-${Date.now()}-${pendingId}`
 }
 
+function formatDateTimeInput(timestamp: number | undefined): string {
+  if (timestamp === undefined) return ''
+  return dayjs(timestamp).format('YYYY-MM-DDTHH:mm')
+}
+
+function parseDateTimeInput(value: string): number | undefined {
+  if (!value) return undefined
+  const parsed = dayjs(value)
+  return parsed.isValid() ? parsed.valueOf() : undefined
+}
+
 function preserveEditingTime(original: number | null, candidate: number): number {
   if (original === null) return candidate
   return dayjs(original).format('YYYY-MM-DD HH:mm') ===
@@ -129,34 +158,67 @@ function preserveEditingTime(original: number | null, candidate: number): number
 export default function TodoComposer({
   initialDate,
   editingTodo = null,
+  parentOptions = [],
+  noteOptions = [],
+  defaultToInbox = false,
   onCancel,
   onSaved
 }: TodoComposerProps) {
   const isEditing = editingTodo !== null
-  const anchor = editingTodo
-    ? editingTodo.kind === 'event'
-      ? editingTodo.startAt
-      : editingTodo.dueAt
-    : null
+  const editingTask = editingTodo?.kind === 'task' ? editingTodo : null
+  const editingEvent = editingTodo?.kind === 'event' ? editingTodo : null
+  const initialTaskTime = editingTask?.scheduledFor ?? editingTask?.dueAt
+  const initialDisplayTime = editingEvent?.startAt ?? initialTaskTime
+  const initialScheduleEnabled = editingTask ? editingTask.scheduledFor !== undefined : !defaultToInbox
+  const initialDeadlineEnabled = editingTask ? editingTask.dueAt !== undefined : false
   const [kind, setKind] = useState<'task' | 'event'>(() => editingTodo?.kind ?? 'task')
   const [title, setTitle] = useState(() => editingTodo?.title ?? '')
   const [description, setDescription] = useState(() => editingTodo?.description ?? '')
   const [date, setDate] = useState(() =>
-    anchor !== null ? dayjs(anchor).format('YYYY-MM-DD') : initialDate
+    initialDisplayTime !== undefined ? dayjs(initialDisplayTime).format('YYYY-MM-DD') : initialDate
   )
   const [taskClock, setTaskClock] = useState<Clock>(() =>
-    editingTodo?.kind === 'task'
-      ? clockFromTimestamp(editingTodo.dueAt)
+    editingTask?.scheduledFor !== undefined
+      ? clockFromTimestamp(editingTask.scheduledFor)
       : defaultTaskClock(initialDate)
   )
+  const [scheduleEnabled, setScheduleEnabled] = useState(initialScheduleEnabled)
+  const [scheduleAllDay, setScheduleAllDay] = useState(() => editingTask?.scheduledAllDay === true)
+  const [deadlineEnabled, setDeadlineEnabled] = useState(initialDeadlineEnabled)
+  const [deadlineDate, setDeadlineDate] = useState(() =>
+    editingTask?.dueAt !== undefined
+      ? dayjs(editingTask.dueAt).format('YYYY-MM-DD')
+      : initialDate
+  )
+  const [deadlineClock, setDeadlineClock] = useState<Clock>(() =>
+    editingTask?.dueAt !== undefined
+      ? clockFromTimestamp(editingTask.dueAt)
+      : defaultTaskClock(initialDate)
+  )
+  const [deadlineAllDay, setDeadlineAllDay] = useState(() => editingTask?.dueAllDay === true)
+  const [priority, setPriority] = useState<TodoPriority>(() => editingTodo?.priority ?? 0)
+  const [parentId, setParentId] = useState(() => editingTodo?.parentId ?? '')
+  const [noteId, setNoteId] = useState(() => editingTodo?.noteId ?? '')
+  const [remindEnabled, setRemindEnabled] = useState(
+    () => editingTodo?.remindAt !== undefined
+  )
+  const [remindInput, setRemindInput] = useState(() =>
+    formatDateTimeInput(editingTodo?.remindAt)
+  )
+  const [recurrenceFrequency, setRecurrenceFrequency] = useState<
+    '' | TodoRecurrence['frequency']
+  >(() => editingTask?.recurrence?.frequency ?? '')
+  const [recurrenceInterval, setRecurrenceInterval] = useState(
+    () => editingTask?.recurrence?.interval ?? 1
+  )
   const [eventStart, setEventStart] = useState<Clock>(() =>
-    editingTodo?.kind === 'event'
-      ? clockFromTimestamp(editingTodo.startAt)
+    editingEvent
+      ? clockFromTimestamp(editingEvent.startAt)
       : defaultEventStart(initialDate)
   )
   const [eventEnd, setEventEnd] = useState<Clock>(() =>
-    editingTodo?.kind === 'event'
-      ? clockFromTimestamp(editingTodo.endAt)
+    editingEvent
+      ? clockFromTimestamp(editingEvent.endAt)
       : plusOneHour(defaultEventStart(initialDate))
   )
   const [existingAttachments, setExistingAttachments] = useState<Attachment[]>(
@@ -190,20 +252,42 @@ export default function TodoComposer({
   const tomorrow = dayjs().add(1, 'day').format('YYYY-MM-DD')
   const dayAfter = dayjs().add(2, 'day').format('YYYY-MM-DD')
   const startAt = preserveEditingTime(
-    editingTodo?.kind === 'event' ? editingTodo.startAt : null,
+    editingEvent?.startAt ?? null,
     atDate(date, eventStart)
   )
   const endAt = preserveEditingTime(
-    editingTodo?.kind === 'event' ? editingTodo.endAt : null,
+    editingEvent?.endAt ?? null,
     atDate(date, eventEnd)
   )
-  const taskDueAt = preserveEditingTime(
-    editingTodo?.kind === 'task' ? editingTodo.dueAt : null,
-    atDate(date, taskClock)
-  )
+  const taskScheduledAt = scheduleEnabled
+    ? scheduleAllDay
+      ? dayjs(date).startOf('day').valueOf()
+      : atDate(date, taskClock)
+    : undefined
+  const taskDeadlineAt = deadlineEnabled
+    ? deadlineAllDay
+      ? dayjs(deadlineDate).endOf('day').valueOf()
+      : atDate(deadlineDate, deadlineClock)
+    : undefined
+  const reminderAt = remindEnabled ? parseDateTimeInput(remindInput) : undefined
+  const reminderInvalid = remindEnabled && remindInput !== '' && reminderAt === undefined
+  const recurrence: TodoRecurrence | undefined =
+    kind === 'task' && recurrenceFrequency !== ''
+      ? { frequency: recurrenceFrequency, interval: recurrenceInterval }
+      : undefined
   const eventInvalid = kind === 'event' && endAt <= startAt
   const titleInvalid = attempted && title.trim() === ''
   const attachmentCount = existingAttachments.length + pendingFiles.length
+  const editingHasChildren = editingTodo
+    ? parentOptions.some((todo) => todo.parentId === editingTodo.id && todo.deletedAt === undefined)
+    : false
+  const parentCandidates = parentOptions.filter(
+    (todo) =>
+      todo.kind === 'task' &&
+      todo.deletedAt === undefined &&
+      todo.id !== editingTodo?.id &&
+      todo.parentId === undefined
+  )
 
   function requestClose(): void {
     if (!submitting) onCancel()
@@ -346,12 +430,24 @@ export default function TodoComposer({
     const trimmedDescription = description.trim()
     const base = {
       title: title.trim(),
-      description: trimmedDescription
+      description: trimmedDescription,
+      priority
     }
+    const originalParentId = editingTask?.parentId ?? ''
     const uploads: TodoAttachmentUpload[] = pendingFiles.map((item) => ({
       name: item.name,
       data: item.data
     }))
+    if (reminderInvalid) {
+      setError('提醒时间格式不正确')
+      setSubmitting(false)
+      return
+    }
+    if (kind === 'task' && recurrence && taskScheduledAt === undefined && taskDeadlineAt === undefined) {
+      setError('重复任务需要计划日或截止日')
+      setSubmitting(false)
+      return
+    }
 
     try {
       let todo: Todo
@@ -360,21 +456,55 @@ export default function TodoComposer({
           kind === 'task'
             ? {
                 ...base,
-                dueAt: taskDueAt,
+                scheduledFor: scheduleEnabled ? taskScheduledAt ?? null : null,
+                scheduledAllDay: scheduleEnabled ? scheduleAllDay : null,
+                dueAt: deadlineEnabled ? taskDeadlineAt ?? null : null,
+                dueAllDay: deadlineEnabled ? deadlineAllDay : null,
+                remindAt: remindEnabled ? reminderAt ?? null : null,
+                ...(parentId !== originalParentId ? { parentId: parentId || null } : {}),
+                noteId: noteId || null,
+                recurrence: recurrence ?? null,
                 attachments: existingAttachments
               }
             : {
                 ...base,
                 startAt,
                 endAt,
+                remindAt: remindEnabled ? reminderAt ?? null : null,
+                noteId: noteId || null,
                 attachments: existingAttachments
               }
-        todo = await window.api.updateTodo(editingTodo.id, patch, uploads)
+        todo = await window.api.updateTodo(
+          editingTodo.id,
+          patch,
+          uploads,
+          editingTodo.version
+        )
       } else {
         const input: CreateTodoInput =
           kind === 'task'
-            ? { kind: 'task', dueAt: taskDueAt, ...base }
-            : { kind: 'event', startAt, endAt, ...base }
+            ? {
+                kind: 'task',
+                ...base,
+                ...(scheduleEnabled && taskScheduledAt !== undefined
+                  ? { scheduledFor: taskScheduledAt, scheduledAllDay: scheduleAllDay }
+                  : {}),
+                ...(deadlineEnabled && taskDeadlineAt !== undefined
+                  ? { dueAt: taskDeadlineAt, dueAllDay: deadlineAllDay }
+                  : {}),
+                ...(remindEnabled && reminderAt !== undefined ? { remindAt: reminderAt } : {}),
+                ...(parentId ? { parentId } : {}),
+                ...(noteId ? { noteId } : {}),
+                ...(recurrence ? { recurrence } : {})
+              }
+            : {
+                kind: 'event',
+                ...base,
+                startAt,
+                endAt,
+                ...(remindEnabled && reminderAt !== undefined ? { remindAt: reminderAt } : {}),
+                ...(noteId ? { noteId } : {})
+              }
         todo = await window.api.createTodo(input, uploads)
       }
       onSaved(todo, editingTodo ? 'edit' : 'create')
@@ -445,7 +575,7 @@ export default function TodoComposer({
                 <span className="composer-type__dot" aria-hidden="true" />
                 <span className="composer-type__copy">
                   <strong>任务</strong>
-                  <small>设定一个截止时间</small>
+                  <small>可无日期；计划与截止分开</small>
                 </span>
               </button>
               <button
@@ -460,7 +590,7 @@ export default function TodoComposer({
                 <span className="composer-type__dot" aria-hidden="true" />
                 <span className="composer-type__copy">
                   <strong>事件</strong>
-                  <small>占用一段时间</small>
+                  <small>占用一段确定时间</small>
                 </span>
               </button>
             </div>
@@ -484,85 +614,357 @@ export default function TodoComposer({
             {titleInvalid && <span className="composer__error">请输入待办名称</span>}
           </label>
 
-          <div className="composer__field">
-            <span className="composer__label">日期</span>
-            <div className="composer__date">
-              <button
-                type="button"
-                className="composer-step"
-                aria-label="前一天"
-                title="前一天"
-                onClick={() => shiftDate(-1)}
-              >
-                <ChevronLeftIcon />
-              </button>
-              <div className="composer__date-display">
-                <CalendarIcon />
-                <span className="composer__date-copy">
-                  <strong>
-                    {day.format('M月D日')} {WEEKDAYS[day.day()] ?? ''}
-                  </strong>
-                  <span>
-                    {day.format('YYYY')} / {day.format('MM')} / {day.format('DD')}
-                  </span>
-                </span>
+          {kind === 'task' && (
+            <>
+              <div className="composer__field">
+                <span className="composer__label">安排</span>
+                <div className="composer-toggles">
+                  <label className="composer-check">
+                    <input
+                      type="checkbox"
+                      checked={scheduleEnabled}
+                      onChange={(event) => setScheduleEnabled(event.target.checked)}
+                    />
+                    <span>计划做</span>
+                  </label>
+                  <label className="composer-check">
+                    <input
+                      type="checkbox"
+                      checked={deadlineEnabled}
+                      onChange={(event) => setDeadlineEnabled(event.target.checked)}
+                    />
+                    <span>设截止日</span>
+                  </label>
+                </div>
+                {!scheduleEnabled && !deadlineEnabled && (
+                  <p className="composer__hint">不设日期会进入收集箱，可由 AI 或稍后手动安排。</p>
+                )}
               </div>
-              <button
-                type="button"
-                className="composer-step"
-                aria-label="后一天"
-                title="后一天"
-                onClick={() => shiftDate(1)}
-              >
-                <ChevronRightIcon />
-              </button>
-            </div>
-            <div className="composer__quick">
-              {[
-                { label: '今天', value: today },
-                { label: '明天', value: tomorrow },
-                { label: '后天', value: dayAfter }
-              ].map((quick) => (
+
+              {scheduleEnabled && (
+                <div className="composer__field">
+                  <span className="composer__label">计划日</span>
+                  <div className="composer__date">
+                    <button
+                      type="button"
+                      className="composer-step"
+                      aria-label="计划日提前一天"
+                      title="计划日提前一天"
+                      onClick={() => shiftDate(-1)}
+                    >
+                      <ChevronLeftIcon />
+                    </button>
+                    <div className="composer__date-display">
+                      <CalendarIcon />
+                      <span className="composer__date-copy">
+                        <strong>
+                          {day.format('M月D日')} {WEEKDAYS[day.day()] ?? ''}
+                        </strong>
+                        <span>{scheduleAllDay ? '全天计划' : '打算在这一天做'}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="composer-step"
+                      aria-label="计划日后一天"
+                      title="计划日后一天"
+                      onClick={() => shiftDate(1)}
+                    >
+                      <ChevronRightIcon />
+                    </button>
+                  </div>
+                  <div className="composer__quick">
+                    {[
+                      { label: '今天', value: today },
+                      { label: '明天', value: tomorrow },
+                      { label: '后天', value: dayAfter }
+                    ].map((quick) => (
+                      <button
+                        key={quick.value}
+                        type="button"
+                        className={`composer-quick${date === quick.value ? ' is-active' : ''}`}
+                        aria-pressed={date === quick.value}
+                        onClick={() => changeDate(quick.value)}
+                      >
+                        {quick.label}
+                      </button>
+                    ))}
+                    <label className="composer-check composer-check--inline">
+                      <input
+                        type="checkbox"
+                        checked={scheduleAllDay}
+                        onChange={(event) => setScheduleAllDay(event.target.checked)}
+                      />
+                      <span>全天</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {deadlineEnabled && (
+                <div className="composer__field composer-deadline">
+                  <span className="composer__label">
+                    截止日
+                    <i>最晚完成</i>
+                  </span>
+                  <div className="composer-deadline__row">
+                    <input
+                      type="date"
+                      className="composer__native"
+                      value={deadlineDate}
+                      aria-label="截止日期"
+                      onChange={(event) => setDeadlineDate(event.target.value)}
+                    />
+                    {!deadlineAllDay && (
+                      <input
+                        type="time"
+                        className="composer__native"
+                        value={formatClock(deadlineClock)}
+                        aria-label="截止时间"
+                        onChange={(event) =>
+                          setDeadlineClock(clockFromTimeInput(event.target.value))
+                        }
+                      />
+                    )}
+                    <label className="composer-check composer-check--inline">
+                      <input
+                        type="checkbox"
+                        checked={deadlineAllDay}
+                        onChange={(event) => setDeadlineAllDay(event.target.checked)}
+                      />
+                      <span>全天</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {kind === 'event' && (
+            <div className="composer__field">
+              <span className="composer__label">日期</span>
+              <div className="composer__date">
                 <button
-                  key={quick.value}
                   type="button"
-                  className={`composer-quick${date === quick.value ? ' is-active' : ''}`}
-                  aria-pressed={date === quick.value}
-                  onClick={() => changeDate(quick.value)}
+                  className="composer-step"
+                  aria-label="前一天"
+                  title="前一天"
+                  onClick={() => shiftDate(-1)}
                 >
-                  {quick.label}
+                  <ChevronLeftIcon />
                 </button>
-              ))}
+                <div className="composer__date-display">
+                  <CalendarIcon />
+                  <span className="composer__date-copy">
+                    <strong>
+                      {day.format('M月D日')} {WEEKDAYS[day.day()] ?? ''}
+                    </strong>
+                    <span>
+                      {day.format('YYYY')} / {day.format('MM')} / {day.format('DD')}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="composer-step"
+                  aria-label="后一天"
+                  title="后一天"
+                  onClick={() => shiftDate(1)}
+                >
+                  <ChevronRightIcon />
+                </button>
+              </div>
+              <div className="composer__quick">
+                {[
+                  { label: '今天', value: today },
+                  { label: '明天', value: tomorrow },
+                  { label: '后天', value: dayAfter }
+                ].map((quick) => (
+                  <button
+                    key={quick.value}
+                    type="button"
+                    className={`composer-quick${date === quick.value ? ' is-active' : ''}`}
+                    aria-pressed={date === quick.value}
+                    onClick={() => changeDate(quick.value)}
+                  >
+                    {quick.label}
+                  </button>
+                ))}
+              </div>
             </div>
+          )}
+
+          {((kind === 'task' && scheduleEnabled && !scheduleAllDay) || kind === 'event') && (
+            <div className="composer__field">
+              <span className="composer__label">时间</span>
+              {kind === 'task' ? (
+                <ClockControl
+                  idPrefix="task-schedule"
+                  label="计划时间"
+                  value={taskClock}
+                  onChange={updateTaskClock}
+                />
+              ) : (
+                <>
+                  <ClockControl
+                    idPrefix="event-start"
+                    label="开始时间"
+                    value={eventStart}
+                    onChange={updateEventStart}
+                  />
+                  <ClockControl
+                    idPrefix="event-end"
+                    label="结束时间"
+                    value={eventEnd}
+                    onChange={updateEventEnd}
+                  />
+                  {eventError() && <span className="composer__error">{eventError()}</span>}
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="composer__field">
+            <span className="composer__label">优先级</span>
+            <select
+              className="composer__select"
+              value={priority}
+              aria-label="优先级"
+              onChange={(event) => setPriority(Number(event.target.value) as TodoPriority)}
+            >
+              <option value={0}>无</option>
+              <option value={1}>低</option>
+              <option value={2}>中</option>
+              <option value={3}>高</option>
+            </select>
+          </div>
+
+          {kind === 'task' && (
+            <div className="composer__field">
+              <span className="composer__label">
+                父任务
+                <i>可选 · 只支持一层子任务</i>
+              </span>
+              <select
+                className="composer__select"
+                value={parentId}
+                disabled={editingHasChildren}
+                aria-label="父任务"
+                onChange={(event) => setParentId(event.target.value)}
+              >
+                <option value="">无（顶层任务）</option>
+                {parentCandidates.map((todo) => (
+                  <option key={todo.id} value={todo.id}>
+                    {todo.title}
+                  </option>
+                ))}
+              </select>
+              {editingHasChildren && (
+                <p className="composer__hint">这条任务已有子任务，不能再成为其他任务的子任务。</p>
+              )}
+            </div>
+          )}
+
+          <div className="composer__field">
+            <span className="composer__label">
+              关联笔记
+              <i>可选 · 保留上下文</i>
+            </span>
+            <select
+              className="composer__select"
+              value={noteId}
+              aria-label="关联笔记"
+              onChange={(event) => setNoteId(event.target.value)}
+            >
+              <option value="">不关联</option>
+              {noteOptions.map((note) => (
+                <option key={note.id} value={note.id}>
+                  {note.title || '未命名笔记'}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="composer__field">
-            <span className="composer__label">时间</span>
-            {kind === 'task' ? (
-              <ClockControl
-                idPrefix="task-due"
-                label="截止时间"
-                value={taskClock}
-                onChange={updateTaskClock}
-              />
-            ) : (
-              <>
-                <ClockControl
-                  idPrefix="event-start"
-                  label="开始时间"
-                  value={eventStart}
-                  onChange={updateEventStart}
+            <span className="composer__label">
+              提醒
+              <i>可选</i>
+            </span>
+            <div className="composer-deadline__row">
+              <label className="composer-check composer-check--inline">
+                <input
+                  type="checkbox"
+                  checked={remindEnabled}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setRemindEnabled(checked)
+                    if (checked && !remindInput) {
+                      setRemindInput(
+                        dayjs(date).hour(taskClock.hour).minute(taskClock.minute).format('YYYY-MM-DDTHH:mm')
+                      )
+                    }
+                  }}
                 />
-                <ClockControl
-                  idPrefix="event-end"
-                  label="结束时间"
-                  value={eventEnd}
-                  onChange={updateEventEnd}
+                <span>到点提醒</span>
+              </label>
+              {remindEnabled && (
+                <input
+                  type="datetime-local"
+                  className="composer__native composer__native--wide"
+                  value={remindInput}
+                  aria-label="提醒时间"
+                  onChange={(event) => setRemindInput(event.target.value)}
                 />
-                {eventError() && <span className="composer__error">{eventError()}</span>}
-              </>
-            )}
+              )}
+            </div>
+            <p className="composer__hint">提醒独立于计划与截止；未白运行时通过系统通知提醒。</p>
           </div>
+
+          {kind === 'task' && (
+            <div className="composer__field">
+              <span className="composer__label">
+                重复
+                <i>可选</i>
+              </span>
+              <div className="composer-deadline__row">
+                <select
+                  className="composer__select"
+                  value={recurrenceFrequency}
+                  aria-label="重复频率"
+                  onChange={(event) =>
+                    setRecurrenceFrequency(
+                      event.target.value as '' | TodoRecurrence['frequency']
+                    )
+                  }
+                >
+                  <option value="">不重复</option>
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="monthly">每月</option>
+                </select>
+                {recurrenceFrequency !== '' && (
+                  <label className="composer-repeat-interval">
+                    每
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={recurrenceInterval}
+                      onChange={(event) =>
+                        setRecurrenceInterval(
+                          Math.min(365, Math.max(1, Number(event.target.value) || 1))
+                        )
+                      }
+                    />
+                    次
+                  </label>
+                )}
+              </div>
+              {recurrenceFrequency !== '' && (
+                <p className="composer__hint">完成当前一次后，自动生成下一次。</p>
+              )}
+            </div>
+          )}
 
           <label className="composer__field">
             <span className="composer__label">

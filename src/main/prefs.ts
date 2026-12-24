@@ -65,7 +65,13 @@ export class PrefsStore {
 }
 
 export function isHomeView(value: unknown): value is HomeView {
-  return value === 'day' || value === 'month' || value === 'notes'
+  return (
+    value === 'day' ||
+    value === 'month' ||
+    value === 'inbox' ||
+    value === 'trash' ||
+    value === 'notes'
+  )
 }
 
 export function sanitizeView(value: unknown): HomeView {

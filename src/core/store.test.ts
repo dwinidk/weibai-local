@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { atomicWriteJson } from './atomic'
-import { TodoNotFoundError, TodoValidationError } from './errors'
+import { TodoConflictError, TodoNotFoundError, TodoValidationError } from './errors'
 import { TodoStore } from './store'
 import { dayRange } from '../shared/time'
 import type { TodoStatus } from './schema'
@@ -180,11 +180,10 @@ describe('TodoStore 校验', () => {
     ).rejects.toBeInstanceOf(TodoValidationError)
   })
 
-  it('任务必须有截止时间，事件必须有起止时间', async () => {
+  it('任务可以没有日期，事件必须有起止时间', async () => {
     const store = await openStore()
-    await expect(
-      store.create({ kind: 'task', title: '缺截止' } as never)
-    ).rejects.toBeInstanceOf(TodoValidationError)
+    const inbox = await store.create({ kind: 'task', title: '收集箱任务' })
+    expect(inbox.kind === 'task' && inbox.dueAt).toBeUndefined()
     await expect(
       store.create({ kind: 'event', title: '缺结束', startAt: ts(12, 10, 9) } as never)
     ).rejects.toBeInstanceOf(TodoValidationError)
@@ -286,7 +285,7 @@ describe('TodoStore 增删改查', () => {
     expect(day10).toHaveLength(1)
   })
 
-  it('删除待办并清理附件文件', async () => {
+  it('删除进入回收站，恢复保留附件，彻底删除才清理附件文件', async () => {
     const store = await openStore()
     await mkdir(store.imagesDir, { recursive: true })
     const attachmentFile = join(store.imagesDir, 'a.png')
@@ -300,6 +299,17 @@ describe('TodoStore 增删改查', () => {
     })
 
     expect(await store.delete(todo.id)).toBe(true)
+    expect(store.list().map((item) => item.id)).not.toContain(todo.id)
+    expect(store.list({ view: 'trash' }).map((item) => item.id)).toEqual([todo.id])
+    await access(attachmentFile)
+
+    expect(await store.restore(todo.id)).toBe(true)
+    expect(store.get(todo.id)?.deletedAt).toBeUndefined()
+    expect(store.list().map((item) => item.id)).toContain(todo.id)
+    await access(attachmentFile)
+
+    expect(await store.delete(todo.id)).toBe(true)
+    expect(await store.purge(todo.id)).toBe(true)
     await expect(access(attachmentFile)).rejects.toThrow()
     expect(await store.delete('missing')).toBe(false)
   })
@@ -400,10 +410,12 @@ describe('TodoStore 增删改查', () => {
         title: '新数据',
         description: '',
         status: 'pending',
+        priority: 0,
         attachments: [],
         source: 'manual',
         createdAt: 1,
         updatedAt: 1,
+        version: 1,
         dueAt: ts(12, 10, 10)
       }
     ])
@@ -440,6 +452,166 @@ describe('TodoStore 月视图与搜索', () => {
     expect(store.search('link+').map((todo) => todo.title)).toEqual(['交周报'])
     expect(store.search('   ')).toEqual([])
     expect(store.search('不存在')).toEqual([])
+  })
+})
+
+
+describe('TodoStore AI 可读写契约', () => {
+  it('计划日与截止日分开，完成写入 completedAt，重新打开清空', async () => {
+    const store = await openStore()
+    const task = await store.create({
+      kind: 'task',
+      title: '写报告',
+      scheduledFor: ts(12, 10, 14),
+      dueAt: ts(12, 11, 18),
+      priority: 2,
+      noteId: 'note-1'
+    })
+    expect(task.kind).toBe('task')
+    if (task.kind !== 'task') throw new Error('kind')
+    expect(task.scheduledFor).toBe(ts(12, 10, 14))
+    expect(task.dueAt).toBe(ts(12, 11, 18))
+    expect(task.priority).toBe(2)
+    expect(task.noteId).toBe('note-1')
+
+    const cleared = await store.update(task.id, { dueAt: null, noteId: null })
+    expect(cleared.kind === 'task' && cleared.dueAt).toBeUndefined()
+    expect(cleared.noteId).toBeUndefined()
+    expect(cleared.version).toBe(2)
+
+    const done = await store.setStatus(task.id, 'done', { expectedVersion: 2 })
+    expect(done.status).toBe('done')
+    expect(done.completedAt).toBeTypeOf('number')
+    expect(done.version).toBe(3)
+
+    const reopened = await store.setStatus(task.id, 'pending', { expectedVersion: 3 })
+    expect(reopened.completedAt).toBeUndefined()
+    expect(reopened.status).toBe('pending')
+  })
+
+  it('idempotencyKey 重试不重复创建', async () => {
+    const store = await openStore()
+    const first = await store.create({ kind: 'task', title: '只建一次', idempotencyKey: 'call-1' })
+    const second = await store.create({ kind: 'task', title: '只建一次', idempotencyKey: 'call-1' })
+    expect(second.id).toBe(first.id)
+    expect(store.list()).toHaveLength(1)
+  })
+
+  it('expectedVersion 不一致时抛出冲突并携带最新快照', async () => {
+    const store = await openStore()
+    const task = await store.create({ kind: 'task', title: '并发任务' })
+    const latest = await store.update(task.id, { title: '用户刚改过' }, { expectedVersion: 1 })
+    expect(latest.version).toBe(2)
+
+    try {
+      await store.update(task.id, { title: 'AI 旧稿' }, { expectedVersion: 1 })
+      throw new Error('应当冲突')
+    } catch (err) {
+      expect(err).toBeInstanceOf(TodoConflictError)
+      expect((err as TodoConflictError).latest.title).toBe('用户刚改过')
+      expect((err as TodoConflictError).latest.version).toBe(2)
+    }
+    expect(store.get(task.id)?.title).toBe('用户刚改过')
+  })
+
+  it('视图、全局关键词、分页和概览返回一致口径', async () => {
+    const store = await openStore()
+    const now = ts(12, 10, 12)
+    await store.create({ kind: 'task', title: '收集箱 灵感' })
+    await store.create({ kind: 'task', title: '今天要做', scheduledFor: ts(12, 10, 15) })
+    await store.create({ kind: 'task', title: '明天安排', scheduledFor: ts(12, 11, 9) })
+    await store.create({ kind: 'task', title: '已经逾期', dueAt: ts(12, 9, 18) })
+    const done = await store.create({ kind: 'task', title: '跨日期完成', dueAt: ts(12, 8, 9) })
+    await store.setStatus(done.id, 'done')
+    await store.create({ kind: 'task', title: '删除项' })
+    const deleted = store.list().find((todo) => todo.title === '删除项')!
+    await store.delete(deleted.id)
+
+    expect(store.list({ view: 'inbox', now }).map((todo) => todo.title)).toEqual(['收集箱 灵感'])
+    expect(store.list({ view: 'today', now }).map((todo) => todo.title)).toEqual(['今天要做'])
+    expect(store.list({ view: 'upcoming', now }).map((todo) => todo.title)).toEqual(['明天安排'])
+    expect(store.list({ view: 'overdue', now }).map((todo) => todo.title)).toEqual(['已经逾期'])
+    expect(store.list({ view: 'completed', now }).map((todo) => todo.title)).toEqual(['跨日期完成'])
+    expect(store.list({ view: 'trash', now }).map((todo) => todo.title)).toEqual(['删除项'])
+    expect(store.list({ keyword: '跨日期', now }).map((todo) => todo.title)).toEqual(['跨日期完成'])
+
+    const firstPage = store.queryTodos({ view: 'open', now, limit: 2 })
+    expect(firstPage.total).toBe(4)
+    expect(firstPage.todos).toHaveLength(2)
+    expect(firstPage.hasMore).toBe(true)
+    expect(firstPage.nextCursor).toBe('2')
+    const secondPage = store.queryTodos({ view: 'open', now, limit: 2, cursor: firstPage.nextCursor ?? undefined })
+    expect(secondPage.todos).toHaveLength(2)
+    expect(secondPage.hasMore).toBe(false)
+
+    const overview = store.overview(now, 'Asia/Shanghai')
+    expect(overview.inbox).toBe(1)
+    expect(overview.today).toBe(1)
+    expect(overview.upcoming).toBe(1)
+    expect(overview.overdue).toBe(1)
+    expect(overview.open).toBe(4)
+    expect(overview.trash).toBe(1)
+    expect(overview.timezone).toBe('Asia/Shanghai')
+    const realtimeOverview = store.overview(Date.now(), 'Asia/Shanghai')
+    expect(realtimeOverview.completedThisWeek).toBe(1)
+  })
+
+  it('完成重复任务后生成下一次，原任务保留完成时间', async () => {
+    const store = await openStore()
+    const task = await store.create({
+      kind: 'task',
+      title: '每周复盘',
+      scheduledFor: ts(12, 7, 9),
+      recurrence: { frequency: 'weekly', interval: 1 }
+    })
+    const done = await store.setStatus(task.id, 'done')
+    expect(done.status).toBe('done')
+    const open = store.list({ view: 'open', now: ts(12, 7, 10) })
+    const next = open.find((todo) => todo.id !== task.id)
+    expect(next).toBeTruthy()
+    expect(next?.status).toBe('pending')
+    expect(next?.title).toBe('每周复盘')
+    if (next?.kind !== 'task') throw new Error('next kind')
+    expect(next.scheduledFor).toBe(ts(12, 14, 9))
+    expect(next.recurrence).toEqual({ frequency: 'weekly', interval: 1 })
+    expect(next.completedAt).toBeUndefined()
+    expect(store.get(task.id)?.status).toBe('done')
+  })
+
+  it('能读取 v1 旧数据并补齐 priority/version，写入后升级为 v2', async () => {
+    await writeFile(
+      join(dir, 'todos.json'),
+      JSON.stringify({
+        version: 1,
+        todos: [
+          {
+            id: 'legacy-1',
+            kind: 'task',
+            title: '旧版任务',
+            description: '',
+            status: 'pending',
+            attachments: [],
+            source: 'manual',
+            createdAt: 1,
+            updatedAt: 1,
+            dueAt: ts(12, 10, 9)
+          }
+        ]
+      }),
+      'utf8'
+    )
+    const store = await openStore()
+    const legacy = store.get('legacy-1')
+    expect(legacy?.priority).toBe(0)
+    expect(legacy?.version).toBe(1)
+    await store.update('legacy-1', { priority: 1 })
+    const saved = JSON.parse(await readFile(join(dir, 'todos.json'), 'utf8')) as {
+      version: number
+      todos: Array<{ priority: number; version: number }>
+    }
+    expect(saved.version).toBe(2)
+    expect(saved.todos[0]?.priority).toBe(1)
+    expect(saved.todos[0]?.version).toBe(2)
   })
 })
 

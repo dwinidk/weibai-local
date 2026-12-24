@@ -4,7 +4,10 @@ import {
   createToolHandlers,
   createTodoInput,
   deleteTodoInput,
+  getTodoInput,
+  getTodoOverviewInput,
   listTodosInput,
+  restoreTodoInput,
   setStatusInput,
   updateTodoInput
 } from '../../src/main/mcp/tools'
@@ -119,7 +122,7 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
   const tools: DshToolDefinition[] = [
     makeTool(
       'weibai_list_todos',
-      '查询本机未白的待办。可按某一天 date 或时间范围 from/to 查询，并按状态与关键字过滤；时间使用带时区的 ISO 8601 字符串。',
+      '查询本机未白的待办。支持语义视图（inbox/today/upcoming/overdue/open/completed/all/trash）、某一天或时间范围；keyword 跨日期搜索。不传条件返回全部未完成。',
       parametersOf(listTodosInput),
       async (args) => {
         const parsed = parseInput(listTodosInput, args)
@@ -127,8 +130,26 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
       }
     ),
     makeTool(
+      'weibai_get_todo',
+      '按 id 读取本机未白的一条待办；默认不返回回收站条目。',
+      parametersOf(getTodoInput),
+      async (args) => {
+        const parsed = parseInput(getTodoInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).getTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_get_todo_overview',
+      '查看本机未白待办概览：收集箱、今天、即将到来、已逾期、全部未完成、本周已完成与回收站数量。',
+      parametersOf(getTodoOverviewInput),
+      async (args) => {
+        const parsed = parseInput(getTodoOverviewInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).getOverview())
+      }
+    ),
+    makeTool(
       'weibai_create_todo',
-      '在本机未白中创建待办。kind=task 需要截止时间 dueAt；kind=event 需要开始时间 startAt 和结束时间 endAt，时间使用带时区的 ISO 8601 字符串。',
+      '在本机未白中创建待办。task 的 scheduledFor/dueAt 均可省略（进入收集箱），日期支持 YYYY-MM-DD 或带时区 ISO；event 需要 startAt/endAt。可带 priority、remindAt、parentId、noteId、recurrence、idempotencyKey。',
       parametersOf(createTodoInput),
       async (args) => {
         const parsed = parseInput(createTodoInput, args)
@@ -137,7 +158,7 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_update_todo',
-      '修改本机未白中的一条待办。只传需要修改的字段（title、description、时间或 status）。',
+      '修改本机未白中的一条待办。只传需要修改的字段；null 可清空可选时间/关联。建议传 expectedVersion。',
       parametersOf(updateTodoInput),
       async (args) => {
         const parsed = parseInput(updateTodoInput, args)
@@ -146,7 +167,7 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_set_status',
-      '设置本机未白待办的状态：pending（待办）、done（完成）或 cancelled（已取消）。',
+      '设置本机未白待办的状态：pending（待办）、done（完成）或 cancelled（已取消）；完成时记录 completedAt。建议传 expectedVersion。',
       parametersOf(setStatusInput),
       async (args) => {
         const parsed = parseInput(setStatusInput, args)
@@ -155,11 +176,20 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_delete_todo',
-      '永久删除本机未白中的一条待办及其附件。',
+      '把本机未白中的一条待办移入回收站，可用 weibai_restore_todo 恢复。',
       parametersOf(deleteTodoInput),
       async (args) => {
         const parsed = parseInput(deleteTodoInput, args)
         return unwrapMcpResult(await (await todoHandlers()).deleteTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_restore_todo',
+      '从本机未白回收站恢复一条待办。',
+      parametersOf(restoreTodoInput),
+      async (args) => {
+        const parsed = parseInput(restoreTodoInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).restoreTodo(parsed))
       }
     ),
     makeTool(

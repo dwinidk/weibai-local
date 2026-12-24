@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import { dayKey, dayRange } from '../../src/shared/time'
 import { NoteConflictError, NoteVaultError } from '../../src/core/note-vault'
-import type { TodoStatus } from '../../src/core/schema'
-import { TodoNotFoundError, TodoValidationError } from '../../src/core/errors'
+import type { TodoPriority, TodoRecurrence, TodoStatus } from '../../src/shared/todo'
+import { TodoConflictError, TodoNotFoundError, TodoValidationError } from '../../src/core/errors'
 import type { WeibaiRuntime } from './runtime'
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024
@@ -68,14 +67,49 @@ function requiredTitle(value: unknown): string {
   return title
 }
 
-function resolveDueAt(value: unknown): number {
+function optionalTimestamp(value: unknown, field: string): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && value.trim()) {
     const parsed = Date.parse(value)
     if (Number.isFinite(parsed)) return parsed
   }
-  const today = dayRange(dayKey(Date.now()))
-  return today.to - 1
+  throw new HttpError(400, field + ' 不是有效时间')
+}
+
+function optionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new HttpError(400, field + ' 需要是布尔值')
+  return value
+}
+
+function optionalPriority(value: unknown): TodoPriority | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value !== 0 && value !== 1 && value !== 2 && value !== 3) {
+    throw new HttpError(400, 'priority 只能是 0、1、2、3')
+  }
+  return value as TodoPriority
+}
+
+function optionalRecurrence(value: unknown): TodoRecurrence | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'recurrence 格式不正确')
+  const record = value as Record<string, unknown>
+  if (record.frequency !== 'daily' && record.frequency !== 'weekly' && record.frequency !== 'monthly') {
+    throw new HttpError(400, 'recurrence.frequency 只能是 daily、weekly 或 monthly')
+  }
+  const interval = record.interval === undefined ? 1 : Number(record.interval)
+  if (!Number.isInteger(interval) || interval < 1 || interval > 365) {
+    throw new HttpError(400, 'recurrence.interval 需要是 1–365 的整数')
+  }
+  let weekdays: number[] | undefined
+  if (record.weekdays !== undefined) {
+    if (!Array.isArray(record.weekdays) || record.weekdays.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) {
+      throw new HttpError(400, 'recurrence.weekdays 需要是 1–7 的整数数组')
+    }
+    weekdays = record.weekdays as number[]
+  }
+  return { frequency: record.frequency, interval, ...(weekdays ? { weekdays } : {}) }
 }
 
 
@@ -126,13 +160,29 @@ export function createWeibaiApiHandler(
         const body = await readJson(req)
         const title = requiredTitle(body.title)
         const description = optionalString(body.description, '描述', 5000) ?? ''
-        const dueAt = resolveDueAt(body.dueAt)
+        const scheduledFor = optionalTimestamp(body.scheduledFor, 'scheduledFor')
+        const dueAt = optionalTimestamp(body.dueAt, 'dueAt')
+        const scheduledAllDay = optionalBoolean(body.scheduledAllDay, 'scheduledAllDay')
+        const dueAllDay = optionalBoolean(body.dueAllDay, 'dueAllDay')
+        const remindAt = optionalTimestamp(body.remindAt, 'remindAt')
+        const priority = optionalPriority(body.priority)
+        const recurrence = optionalRecurrence(body.recurrence)
+        const parentId = optionalString(body.parentId, 'parentId', 128)
+        const noteId = optionalString(body.noteId, 'noteId', 128)
         const store = await runtime.getStore()
         const todo = await store.create({
           kind: 'task',
           title,
           description,
-          dueAt,
+          ...(scheduledFor !== undefined ? { scheduledFor } : {}),
+          ...(scheduledAllDay !== undefined ? { scheduledAllDay } : {}),
+          ...(dueAt !== undefined ? { dueAt } : {}),
+          ...(dueAllDay !== undefined ? { dueAllDay } : {}),
+          ...(remindAt !== undefined ? { remindAt } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+          ...(recurrence !== undefined ? { recurrence } : {}),
+          ...(parentId !== undefined ? { parentId } : {}),
+          ...(noteId !== undefined ? { noteId } : {}),
           source: 'manual'
         })
         sendJson(res, 201, { todo })
@@ -150,8 +200,15 @@ export function createWeibaiApiHandler(
         if (typeof status !== 'string' || !STATUSES.has(status as TodoStatus)) {
           throw new HttpError(400, '状态只能是 pending、done 或 cancelled')
         }
+        let expectedVersion: number | undefined
+        if (body.expectedVersion !== undefined && body.expectedVersion !== null) {
+          if (typeof body.expectedVersion !== 'number' || !Number.isInteger(body.expectedVersion) || body.expectedVersion < 1) {
+            throw new HttpError(400, 'expectedVersion 需要是正整数')
+          }
+          expectedVersion = body.expectedVersion
+        }
         const store = await runtime.getStore()
-        const todo = await store.setStatus(segments[1]!, status as TodoStatus)
+        const todo = await store.setStatus(segments[1]!, status as TodoStatus, { expectedVersion })
         sendJson(res, 200, { todo })
         return
       }
@@ -165,7 +222,19 @@ export function createWeibaiApiHandler(
         const store = await runtime.getStore()
         const deleted = await store.delete(segments[1]!)
         if (!deleted) throw new HttpError(404, '待办不存在')
-        sendJson(res, 200, { deleted: true })
+        sendJson(res, 200, { deleted: true, trashed: true })
+        return
+      }
+      if (
+        method === 'POST' &&
+        segments.length === 3 &&
+        segments[0] === 'todos' &&
+        segments[2] === 'restore'
+      ) {
+        const store = await runtime.getStore()
+        const restored = await store.restore(segments[1]!)
+        if (!restored) throw new HttpError(404, '待办不存在')
+        sendJson(res, 200, { restored: true, todo: store.get(segments[1]!) })
         return
       }
       if (
@@ -264,6 +333,7 @@ export function createWeibaiApiHandler(
         if (err instanceof NoteConflictError) status = 409
         else if (err instanceof NoteVaultError) status = /不存在/.test(message) ? 404 : 400
         else if (err instanceof TodoNotFoundError) status = 404
+        else if (err instanceof TodoConflictError) status = 409
         else if (err instanceof TodoValidationError) status = 400
       }
       if (!res.headersSent) sendJson(res, status, { error: message })

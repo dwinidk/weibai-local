@@ -46,9 +46,18 @@ interface WeibaiTodo {
   title: string
   description: string
   status: TodoStatus
+  priority?: 0 | 1 | 2 | 3
+  version?: number
+  scheduledFor?: number
+  scheduledAllDay?: boolean
   dueAt?: number
+  dueAllDay?: boolean
   startAt?: number
   endAt?: number
+  remindAt?: number
+  completedAt?: number
+  parentId?: string
+  noteId?: string
 }
 
 interface WeibaiNoteMeta {
@@ -139,6 +148,11 @@ function formatTime(value: number | undefined): string {
   return String(date.getMonth() + 1).padStart(2, '0') + '/' + String(date.getDate()).padStart(2, '0') + ' ' + formatClock(value)
 }
 
+function formatDateOnly(value: number): string {
+  const date = new Date(value)
+  return String(date.getMonth() + 1).padStart(2, '0') + '/' + String(date.getDate()).padStart(2, '0')
+}
+
 function todoTime(todo: WeibaiTodo): string {
   if (todo.kind === 'event') {
     const start = formatTime(todo.startAt)
@@ -150,7 +164,29 @@ function todoTime(todo: WeibaiTodo): string {
     }
     return start + ' - ' + end
   }
-  return formatTime(todo.dueAt)
+  if (todo.scheduledFor !== undefined) {
+    const planned = todo.scheduledAllDay ? formatDateOnly(todo.scheduledFor) : formatTime(todo.scheduledFor)
+    const deadline =
+      todo.dueAt !== undefined
+        ? ' · 截止 ' + (todo.dueAllDay ? formatDateOnly(todo.dueAt) : formatTime(todo.dueAt))
+        : ''
+    return '计划 ' + planned + deadline
+  }
+  if (todo.dueAt !== undefined) {
+    return '截止 ' + (todo.dueAllDay ? formatDateOnly(todo.dueAt) : formatTime(todo.dueAt))
+  }
+  return '收集箱 · 未安排'
+}
+
+function todoBadges(todo: WeibaiTodo): string {
+  const badges: string[] = []
+  if (todo.priority === 3) badges.push('高优先级')
+  else if (todo.priority === 2) badges.push('中优先级')
+  else if (todo.priority === 1) badges.push('低优先级')
+  if (todo.parentId) badges.push('子任务')
+  if (todo.noteId) badges.push('关联笔记')
+  if (todo.remindAt !== undefined) badges.push('有提醒')
+  return badges.length > 0 ? ' · ' + badges.join(' · ') : ''
 }
 
 function errorText(err: unknown): string {
@@ -337,7 +373,7 @@ function TodoCard({
       <div className="wb-todo-content">
         <div className="wb-todo-title">{todo.title}</div>
         {todo.description ? <div className="wb-todo-desc">{todo.description}</div> : null}
-        <div className="wb-todo-time">{todoTime(todo)}{todo.status === 'cancelled' ? ' · 已取消' : ''}</div>
+        <div className="wb-todo-time">{todoTime(todo)}{todoBadges(todo)}{todo.status === 'cancelled' ? ' · 已取消' : ''}</div>
       </div>
       <button type="button" className="wb-todo-delete" title="删除待办" aria-label={'删除待办：' + todo.title} onClick={() => onRemove(todo)}>
         <CloseIcon className="wb-icon" />
@@ -722,11 +758,11 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     [allTodos, todoScope, selectedDay]
   )
   const pendingTodos = useMemo(
-    () => scopedTodos.filter((todo) => todo.status === 'pending').sort((a, b) => (a.dueAt ?? a.startAt ?? 0) - (b.dueAt ?? b.startAt ?? 0)),
+    () => scopedTodos.filter((todo) => todo.status === 'pending').sort((a, b) => (a.scheduledFor ?? a.dueAt ?? a.startAt ?? Number.MAX_SAFE_INTEGER) - (b.scheduledFor ?? b.dueAt ?? b.startAt ?? Number.MAX_SAFE_INTEGER)),
     [scopedTodos]
   )
   const historyTodos = useMemo(
-    () => scopedTodos.filter((todo) => todo.status !== 'pending').sort((a, b) => (b.dueAt ?? b.startAt ?? 0) - (a.dueAt ?? a.startAt ?? 0)),
+    () => scopedTodos.filter((todo) => todo.status !== 'pending').sort((a, b) => (b.completedAt ?? b.dueAt ?? b.startAt ?? 0) - (a.completedAt ?? a.dueAt ?? a.startAt ?? 0)),
     [scopedTodos]
   )
   const pendingCount = pendingTodos.length
@@ -778,7 +814,7 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
     setBusy(true)
     setError('')
     try {
-      await api('/todos/' + encodeURIComponent(todo.id) + '/status', { status: todo.status === 'done' ? 'pending' : 'done' })
+      await api('/todos/' + encodeURIComponent(todo.id) + '/status', { status: todo.status === 'done' ? 'pending' : 'done', ...(todo.version ? { expectedVersion: todo.version } : {}) })
       await refresh()
     } catch (err) {
       setError(errorText(err))

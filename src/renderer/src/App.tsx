@@ -25,7 +25,9 @@ import MiniCalendar from './MiniCalendar'
 import MonthView from './MonthView'
 import NotesView from './NotesView'
 import SearchPanel from './SearchPanel'
+import SimpleTodoList from './SimpleTodoList'
 import TodoComposer from './TodoComposer'
+import TodoPanel from './TodoPanel'
 import ViewToolbar from './ViewToolbar'
 import WeekStrip from './WeekStrip'
 import {
@@ -45,6 +47,7 @@ import { useMonthTodos } from './useMonthTodos'
 import { useTheme } from './useTheme'
 import { useTileDrag } from './useTileDrag'
 import { useUpdateState } from './useUpdateState'
+import { useViewTodos } from './useViewTodos'
 import UpdateOverlay from './UpdateOverlay'
 import { FocusStealthMark } from './FocusStealthMark'
 
@@ -112,7 +115,10 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const [focusSession, setFocusSession] = useState<FocusMode>('idle')
   const [stealth, setStealth] = useState<FocusStealthSignal | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [todoModalOpen, setTodoModalOpen] = useState(false)
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
+  const [parentOptions, setParentOptions] = useState<Todo[]>([])
+  const [noteOptions, setNoteOptions] = useState<Array<{ id: string; title: string }>>([])
   const { theme, skin, toggleTheme, setSkin } = useTheme()
   const mcp = useMcpState()
   const updates = useUpdateState()
@@ -134,7 +140,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const panelGestureEdge = useRef<'left' | 'right'>('right')
   const dockRef = useRef<HTMLDivElement | null>(null)
   const brandGesture = useRef(false)
-  const lastTodoView = useRef<'day' | 'month'>('day')
+  const lastTodoView = useRef<HomeView>('day')
   const stripRef = useRef<HTMLButtonElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const moreRef = useRef<HTMLButtonElement | null>(null)
@@ -256,6 +262,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
+      if (todoModalOpen) return
       if (tile.phase === 'lifting' || tile.phase === 'dragging' || tile.phase === 'snapping' || tile.phase === 'docking') {
         tile.cancel()
         return
@@ -298,7 +305,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [calendarOpen, composerOpen, focusGameOpen, focusSession, menuOpen, mcpView, mcpEntry, updateOpen, searchOpen, tile.phase, tile.cancel])
+  }, [calendarOpen, composerOpen, focusGameOpen, focusSession, menuOpen, mcpView, mcpEntry, todoModalOpen, updateOpen, searchOpen, tile.phase, tile.cancel])
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 })
@@ -320,6 +327,10 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const { todos, loaded, error, refresh } = useDayTodos(selectedDay, expanded)
   const { todos: todayTodos, refresh: refreshToday } = useDayTodos(todayDay, true)
   const monthTodos = useMonthTodos(viewMonth, expanded && view === 'month')
+  const simpleView = !todoHome && (view === 'inbox' || view === 'trash') ? view : null
+  const viewTodos = useViewTodos(simpleView ?? 'inbox', expanded && simpleView !== null)
+  const calendarHome = todoHome && (view === 'day' || view === 'month')
+  const bodyLoaded = simpleView ? viewTodos.loaded : view === 'month' ? monthTodos.loaded : loaded
   const nowMs = now.valueOf()
   const progress = useMemo(() => calcProgress(todos), [todos])
   const todayProgress = useMemo(() => calcProgress(todayTodos), [todayTodos])
@@ -438,7 +449,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     setCalendarOpen(false)
     setMenuOpen(false)
     setComposerOpen(false)
-    if (next !== 'notes') lastTodoView.current = next
+    if (next !== 'notes' && next !== 'trash') lastTodoView.current = next
     setView(next)
     if (next === 'month') setViewMonth(selectedDay.slice(0, 7))
     persistView(next)
@@ -505,7 +516,19 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     lastTodoView.current = 'day'
     setView('day')
     setSearchOpen(false)
+    setCalendarOpen(false)
     persistView('day')
+  }
+
+  function openSearchResult(day: string | null): void {
+    if (day === null) {
+      setSearchOpen(false)
+      lastTodoView.current = 'inbox'
+      setView('inbox')
+      persistView('inbox')
+      return
+    }
+    openDayFromView(day)
   }
 
   function toggleSearch(): void {
@@ -529,7 +552,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
   const changeTodoStatus = useCallback(
     (todo: Todo, status: TodoStatus): void => {
-      void window.api.setTodoStatus(todo.id, status).catch((err: unknown) => {
+      void window.api.setTodoStatus(todo.id, status, todo.version).catch((err: unknown) => {
         showFlash({
           text: err instanceof Error ? err.message : '更新状态失败，请重试',
           tone: 'error'
@@ -541,19 +564,64 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
   const deleteTodo = useCallback(
     (todo: Todo): void => {
-      void window.api.deleteTodo(todo.id).catch((err: unknown) => {
-        showFlash({
-          text: err instanceof Error ? err.message : '删除失败，请重试',
-          tone: 'error'
+      void window.api
+        .deleteTodo(todo.id)
+        .then(() => showFlash({ text: '已移入回收站，可随时恢复', tone: 'ready' }))
+        .catch((err: unknown) => {
+          showFlash({
+            text: err instanceof Error ? err.message : '删除失败，请重试',
+            tone: 'error'
+          })
         })
-      })
     },
     [showFlash]
   )
 
+  const restoreTodo = useCallback(
+    (todo: Todo): void => {
+      void window.api
+        .restoreTodo(todo.id)
+        .then(() => showFlash({ text: '已从回收站恢复', tone: 'ready' }))
+        .catch((err: unknown) => {
+          showFlash({
+            text: err instanceof Error ? err.message : '恢复失败，请重试',
+            tone: 'error'
+          })
+        })
+    },
+    [showFlash]
+  )
+
+  const purgeTodo = useCallback(
+    (todo: Todo): void => {
+      void window.api
+        .purgeTodo(todo.id)
+        .then(() => showFlash({ text: '已彻底删除', tone: 'ready' }))
+        .catch((err: unknown) => {
+          showFlash({
+            text: err instanceof Error ? err.message : '删除失败，请重试',
+            tone: 'error'
+          })
+        })
+    },
+    [showFlash]
+  )
+
+  function loadComposerOptions(): void {
+    void window.api
+      .queryTodos({ view: 'all', limit: 200 })
+      .then((result) => setParentOptions(result.todos))
+      .catch(() => undefined)
+    void window.api
+      .getNotes()
+      .then((result) => setNoteOptions(result.notes.map((note) => ({ id: note.id, title: note.title }))))
+      .catch(() => undefined)
+  }
+
   function openComposer(): void {
     setCalendarOpen(false)
     setMenuOpen(false)
+    loadComposerOptions()
     setEditingTodo(null)
     setComposerOpen(true)
   }
@@ -561,6 +629,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const openEditComposer = useCallback((todo: Todo): void => {
     setCalendarOpen(false)
     setMenuOpen(false)
+    loadComposerOptions()
     setEditingTodo(todo)
     setComposerOpen(true)
   }, [])
@@ -574,19 +643,24 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   }
 
   function handleTodoSaved(todo: Todo, mode: 'create' | 'edit'): void {
-    const anchorDay = dayjs(
-      todo.kind === 'event' ? todo.startAt : todo.dueAt
-    ).format('YYYY-MM-DD')
+    const anchor = todo.kind === 'event' ? todo.startAt : todo.scheduledFor ?? todo.dueAt ?? null
     setComposerOpen(false)
     setEditingTodo(null)
     setSearchOpen(false)
     setCalendarOpen(false)
     setMenuOpen(false)
-    setSelectedDay(anchorDay)
-    setViewMonth(anchorDay.slice(0, 7))
-    lastTodoView.current = 'day'
-    setView('day')
-    persistView('day')
+    if (anchor === null) {
+      lastTodoView.current = 'inbox'
+      setView('inbox')
+      persistView('inbox')
+    } else {
+      const anchorDay = dayjs(anchor).format('YYYY-MM-DD')
+      setSelectedDay(anchorDay)
+      setViewMonth(anchorDay.slice(0, 7))
+      lastTodoView.current = 'day'
+      setView('day')
+      persistView('day')
+    }
     showFlash({ text: mode === 'edit' ? '已保存待办' : '已创建待办', tone: 'ready' })
     window.requestAnimationFrame(() => createButtonRef.current?.focus())
   }
@@ -651,6 +725,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     closeMenu(false)
     const tasks = [refresh(), refreshToday()]
     if (view === 'month') tasks.push(monthTodos.refresh())
+    if (simpleView) tasks.push(viewTodos.refresh())
     const results = await Promise.all(tasks)
     const ok = results.every(Boolean)
     showFlash(
@@ -778,7 +853,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
 
       <section
         id="main-dock-panel"
-        className={`panel${focusGameOpen ? ' panel--focus' : ''}`}
+        className={`panel${focusGameOpen ? ' panel--focus' : ''}${todoHome ? ' panel--todo' : ''}`}
         aria-label={activeModule === 'focus' ? '未白锻炼面板' : activeModule === 'notes' ? '未白笔记面板' : '未白待办面板'}
         aria-hidden={!expanded || collapsing}
       >
@@ -856,11 +931,23 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             </span>
           </header>
 
+        <div className="todo-panel-slot" hidden={!todoHome}>
+          <TodoPanel
+            active={expanded && todoHome}
+            statusText={statusText}
+            statusTone={statusTone}
+            onOpenStatus={openDetails}
+            onModalOpenChange={setTodoModalOpen}
+          />
+        </div>
+
+        {!todoHome && (
+          <>
         {calendarOpen && (
           <div className="popover-backdrop" onPointerDown={() => setCalendarOpen(false)} />
         )}
 
-        {todoHome && (
+        {calendarHome && (
           <div className="panel__date-wrap">
             <div className="panel__date">
               <button
@@ -918,7 +1005,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           </div>
         )}
 
-        {todoHome && (
+        {calendarHome && (
           <div className={`progress${shownComplete ? ' progress--complete' : ''}`}>
             <span className="progress__summary">
               {view === 'month' ? (
@@ -972,12 +1059,12 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           className={`panel__body${
             focusGameOpen || notesView || searchOpen || view === 'month'
               ? ' panel__body--fixed'
-              : loaded
+              : bodyLoaded
                 ? ' panel__body--list'
                 : ''
           }`}
           aria-busy={
-            focusGameOpen ? false : notesView ? false : searchOpen ? false : view === 'month' ? !monthTodos.loaded : !loaded
+            focusGameOpen ? false : notesView ? false : searchOpen ? false : !bodyLoaded
           }
         >
           {focusGameOpen ? (
@@ -995,7 +1082,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               onCreate={() => window.api.openNotesManager({ noteId: null, create: true })}
             />
           ) : searchOpen ? (
-            <SearchPanel onClose={() => closeSearch(true)} onPick={openDayFromView} />
+            <SearchPanel onClose={() => closeSearch(true)} onPick={openSearchResult} />
           ) : view === 'month' ? (
             <MonthView
               month={viewMonth}
@@ -1006,6 +1093,33 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               error={monthTodos.error}
               onShiftMonth={shiftMonth}
               onSelectDay={openDayFromView}
+            />
+          ) : view === 'inbox' ? (
+            <SimpleTodoList
+              title="收集箱"
+              hint="还没有日期的待办在这里。告诉 AI 或点编辑，就可以安排计划日或截止日。"
+              emptyTitle="收集箱是空的"
+              emptyHint="没有日期的想法会先落在这里，不必马上决定什么时候做。"
+              todos={viewTodos.todos}
+              mode="inbox"
+              loaded={viewTodos.loaded}
+              error={viewTodos.error}
+              onToggleDone={(todo) => changeTodoStatus(todo, 'done')}
+              onEdit={openEditComposer}
+              onDelete={deleteTodo}
+            />
+          ) : view === 'trash' ? (
+            <SimpleTodoList
+              title="回收站"
+              hint="删除的待办会先留在这里，确认不需要后再彻底删除。"
+              emptyTitle="回收站是空的"
+              emptyHint="误删的待办可以在这里恢复。"
+              todos={viewTodos.todos}
+              mode="trash"
+              loaded={viewTodos.loaded}
+              error={viewTodos.error}
+              onRestore={restoreTodo}
+              onPurge={purgeTodo}
             />
           ) : error ? (
             <>
@@ -1062,6 +1176,8 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           </button>
         </footer>
         )}
+          </>
+        )}
         </div>
 
         {composerOpen && (
@@ -1069,6 +1185,9 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             key={editingTodo?.id ?? 'new'}
             initialDate={selectedDay}
             editingTodo={editingTodo}
+            parentOptions={parentOptions}
+            noteOptions={noteOptions}
+            defaultToInbox={view === 'inbox'}
             onCancel={() => closeComposer(true)}
             onSaved={handleTodoSaved}
           />

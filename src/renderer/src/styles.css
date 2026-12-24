@@ -652,7 +652,7 @@ button:disabled {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  --dock-panel-width: 420px;
+  --dock-panel-width: 448px;
   --dock-enter-x: 6px;
   --dock-exit-x: 5px;
   --dock-exit-header-x: 3px;
@@ -8819,4 +8819,190 @@ button:disabled {
   50% {
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--status-success) 22%, transparent);
   }
+}
+
+/* 收集箱与回收站 */
+.simple-todos {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 2px 18px;
+}
+
+.simple-todos__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.simple-todos__head > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.simple-todos__head strong {
+  font-family: var(--font-title);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.simple-todos__head span,
+.simple-todos__head p {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+
+.simple-todos__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.simple-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+
+.simple-todo__check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.simple-todo__check:hover {
+  border-color: var(--green-dark);
+}
+
+.simple-todo__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.simple-todo__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.simple-todo__desc {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.simple-todo__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 9.5px;
+  color: var(--text-tertiary);
+}
+
+.simple-todo__actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.simple-todo__actions button {
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 9.5px;
+  cursor: pointer;
+}
+
+.simple-todo__actions button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.simple-todo__actions button.is-danger:hover {
+  color: #b44732;
+}
+
+.simple-todos__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 36px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  text-align: center;
+}
+
+.simple-todos__empty strong {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+
+/* 待办优先级、子任务与回收站 */
+.row__priority,
+.row__subtask-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.row__priority {
+  background: var(--paper-deep);
+  color: var(--text-secondary);
+}
+
+.row__priority--3 {
+  background: color-mix(in srgb, #c45b43 16%, var(--paper));
+  color: #a4422e;
+}
+
+.row__priority--2 {
+  background: color-mix(in srgb, #c18a2d 16%, var(--paper));
+  color: #8b6118;
+}
+
+.row__subtask-badge {
+  background: var(--green-soft);
+  color: var(--green-dark);
+}
+
+.row--subtask .row__main {
+  padding-left: 10px;
 }

@@ -14,6 +14,7 @@ import { KeyStore, type KeyCipher } from './mcp/key-store'
 import { McpService } from './mcp/service'
 import { registerNoteIpc, type NoteIpcHandle } from './note-ipc'
 import { PrefsStore, resolveTheme } from './prefs'
+import { ReminderService } from './reminders'
 import { registerPrefsIpc, type PrefsIpcHandle } from './prefs-ipc'
 import { enableShotMode } from './shot'
 import { primaryMarkdownPath } from './open-files'
@@ -48,6 +49,7 @@ let store: TodoStore | null = null
 let noteVault: NoteVault | null = null
 let noteIpc: NoteIpcHandle | null = null
 let todoIpc: TodoIpcHandle | null = null
+let reminders: ReminderService | null = null
 let prefsIpc: PrefsIpcHandle | null = null
 let appIpc: AppIpcHandle | null = null
 let updates: UpdateService | null = null
@@ -161,6 +163,12 @@ async function bootstrap(): Promise<void> {
     () => shell?.notesWindow ?? null
   )
   todoIpc = registerTodoIpc(store, () => shell?.win ?? null)
+  reminders = new ReminderService({
+    store,
+    dataDir: dataDir.dir,
+    getWindow: () => shell?.win ?? null
+  })
+  reminders.start()
   const activeShell = shell
   noteIpc = registerNoteIpc({
     vault,
@@ -458,6 +466,8 @@ app.on('before-quit', (event) => {
   mcpIpc?.dispose()
   prefsIpc?.dispose()
   todoIpc?.dispose()
+  reminders?.dispose()
+  reminders = null
   noteIpc?.dispose()
   appIpc?.dispose()
   updateIpc?.dispose()

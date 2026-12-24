@@ -11,8 +11,10 @@ export const displayStateLabels: Record<DisplayState, string> = {
   pending: '待办'
 }
 
-export function anchorTime(todo: Todo): number {
-  return todo.kind === 'event' ? todo.startAt : todo.dueAt
+/** 日视图定位：任务优先看计划日，其次看截止日；无日期任务返回 null。 */
+export function anchorTime(todo: Todo): number | null {
+  if (todo.kind === 'event') return todo.startAt
+  return todo.scheduledFor ?? todo.dueAt ?? null
 }
 
 export function getDisplayState(todo: Todo, now: number): DisplayState {
@@ -21,7 +23,8 @@ export function getDisplayState(todo: Todo, now: number): DisplayState {
   if (todo.kind === 'event') {
     return now >= todo.startAt && now < todo.endAt ? 'ongoing' : 'pending'
   }
-  return now > todo.dueAt ? 'overdue' : 'pending'
+  if (todo.dueAt !== undefined && now > todo.dueAt) return 'overdue'
+  return 'pending'
 }
 
 export interface Progress {
@@ -42,10 +45,17 @@ export function calcProgress(todos: readonly Todo[]): Progress {
   return { done, total, percent }
 }
 
+/** 有时间锚点的按时间升序；无日期任务排后，再按优先级、创建时间、id。 */
 export function sortByAnchor(todos: readonly Todo[]): Todo[] {
   return [...todos].sort((a, b) => {
-    const diff = anchorTime(a) - anchorTime(b)
-    if (diff !== 0) return diff
+    const aAnchor = anchorTime(a)
+    const bAnchor = anchorTime(b)
+    if (aAnchor !== null || bAnchor !== null) {
+      if (aAnchor === null) return 1
+      if (bAnchor === null) return -1
+      if (aAnchor !== bAnchor) return aAnchor - bAnchor
+    }
+    if (a.priority !== b.priority) return b.priority - a.priority
     const created = a.createdAt - b.createdAt
     if (created !== 0) return created
     return a.id.localeCompare(b.id)
@@ -93,7 +103,7 @@ export function applyTodoChanges(
       continue
     }
     const anchor = anchorTime(change.todo)
-    if (anchor < range.from || anchor >= range.to) {
+    if (anchor === null || anchor < range.from || anchor >= range.to) {
       byId.delete(change.todo.id)
     } else {
       byId.set(change.todo.id, change.todo)
@@ -119,7 +129,7 @@ export function monthLoad(
   const loads: Record<string, MonthDayLoad> = {}
   for (const todo of todos) {
     const anchor = anchorTime(todo)
-    if (anchor < from || anchor >= to) continue
+    if (anchor === null || anchor < from || anchor >= to) continue
     const key = dayKey(anchor)
     const cell =
       loads[key] ??

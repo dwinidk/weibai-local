@@ -9,7 +9,7 @@ export interface LayoutRect {
 
 export const STRIP_WIDTH = 36
 export const STRIP_HEIGHT = 250
-export const DOCK_PANEL_WIDTH = 420
+export const DOCK_PANEL_WIDTH = 448
 // 面板阴影最大偏移 18px + 模糊 38px，展开窗口留出净空避免裁切。
 export const DOCK_SHADOW_GUTTER = 56
 export const DOCK_WIDTH = STRIP_WIDTH + DOCK_PANEL_WIDTH

@@ -46,6 +46,8 @@ try {
     'create_todo',
     'delete_note',
     'delete_todo',
+    'get_todo',
+    'get_todo_overview',
     'grep_notes',
     'list_note_books',
     'list_note_folders',
@@ -53,12 +55,13 @@ try {
     'list_todos',
     'move_note',
     'read_note',
+    'restore_todo',
     'search_notes',
     'set_status',
     'update_note',
     'update_todo'
   ]
-  check(tools.length === 16, '工具数量为 16（5 待办 + 11 笔记）')
+  check(tools.length === 19, '工具数量为 19（8 待办 + 11 笔记）')
   check(expected.every((name) => tools.includes(name)), '笔记相关工具全部注册')
 
   // 1. 新建笔记（自动创建文件夹）
@@ -169,7 +172,7 @@ try {
     })
   )
   const bridgeTools = (await bridge.listTools()).tools.map((tool) => tool.name)
-  check(bridgeTools.length === 16, 'stdio 桥工具数量为 16')
+  check(bridgeTools.length === 19, 'stdio 桥工具数量为 19')
   const bridgeCreated = await callOn(bridge, 'create_note', { title: '桥接笔记', content: 'stdio 桥写入\n' })
   check(!bridgeCreated.isError && bridgeCreated.json.note?.title === '桥接笔记', 'stdio 桥可创建笔记')
 

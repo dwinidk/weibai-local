@@ -135,7 +135,10 @@ describe('McpService', () => {
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_todo',
         'delete_todo',
+        'get_todo',
+        'get_todo_overview',
         'list_todos',
+        'restore_todo',
         'set_status',
         'update_todo'
       ])

@@ -55,5 +55,8 @@ describe('activityText', () => {
     expect(activityText({ at: NOW, action: 'reopen', title: '复盘' })).toBe(
       'AI 重新打开「复盘」'
     )
+    expect(activityText({ at: NOW, action: 'restore', title: '复盘' })).toBe(
+      'AI 恢复「复盘」'
+    )
   })
 })

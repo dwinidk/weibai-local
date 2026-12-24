@@ -3,6 +3,9 @@ import type {
   Todo,
   TodoChangesEvent,
   TodoDayPayload,
+  TodoListQuery,
+  TodoOverview,
+  TodoQueryResult,
   TodoRangePayload,
   TodoSearchPayload,
   TodoStatus,
@@ -132,10 +135,20 @@ export interface AppApi {
   getDay(day: string): Promise<TodoDayPayload>
   getMonth(year: number, month: number): Promise<TodoRangePayload>
   searchTodos(query: string): Promise<TodoSearchPayload>
+  getTodoOverview(): Promise<TodoOverview>
+  listTrashTodos(): Promise<Todo[]>
+  queryTodos(query: TodoListQuery): Promise<TodoQueryResult>
   createTodo(input: CreateTodoInput, uploads?: TodoAttachmentUpload[]): Promise<Todo>
-  updateTodo(id: string, patch: UpdateTodoPatch, uploads?: TodoAttachmentUpload[]): Promise<Todo>
+  updateTodo(
+    id: string,
+    patch: UpdateTodoPatch,
+    uploads?: TodoAttachmentUpload[],
+    expectedVersion?: number
+  ): Promise<Todo>
   deleteTodo(id: string): Promise<boolean>
-  setTodoStatus(id: string, status: TodoStatus): Promise<Todo>
+  restoreTodo(id: string): Promise<boolean>
+  purgeTodo(id: string): Promise<boolean>
+  setTodoStatus(id: string, status: TodoStatus, expectedVersion?: number): Promise<Todo>
   onShellMode(listener: (state: ShellState) => void): () => void
   onShellCollapseStart(listener: () => void): () => void
   onTodosChanged(listener: (event: TodoChangesEvent) => void): () => void

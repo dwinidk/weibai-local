@@ -9,7 +9,7 @@ type SearchStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 interface SearchPanelProps {
   onClose(): void
-  onPick(day: string): void
+  onPick(day: string | null): void
 }
 
 export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
@@ -116,7 +116,8 @@ export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
           </div>
         ) : (
           results.map((todo) => {
-            const day = dayKey(anchorTime(todo))
+            const anchor = anchorTime(todo)
+            const day = anchor === null ? null : dayKey(anchor)
             return (
               <button
                 key={todo.id}
@@ -124,7 +125,7 @@ export default function SearchPanel({ onClose, onPick }: SearchPanelProps) {
                 className="search-result"
                 onClick={() => onPick(day)}
               >
-                <span className="search-result__date">{dayjs(day).format('M月D日')}</span>
+                <span className="search-result__date">{day ? dayjs(day).format('M月D日') : '收集箱'}</span>
                 <span className="search-result__body">
                   <span className="search-result__title">{highlightMatch(todo.title, keyword)}</span>
                   {todo.description && (

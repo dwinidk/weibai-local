@@ -68,7 +68,8 @@ export function activityText(activity: McpActivity): string {
     done: '完成',
     reopen: '重新打开',
     cancel: '取消',
-    delete: '删除'
+    delete: '删除',
+    restore: '恢复'
   }
   return `AI ${verbs[activity.action]}${subject}`
 }

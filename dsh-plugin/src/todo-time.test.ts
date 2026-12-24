@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   anchorTime,
+  dayStartTimestamp,
   countTodosByDay,
   endOfDayTimestamp,
   filterTodosByDay,
@@ -34,6 +35,7 @@ const baseTodo = {
 describe('todo-time helpers', () => {
   it('anchors tasks on dueAt and events on startAt', () => {
     expect(anchorTime({ ...baseTodo, dueAt: 100 })).toBe(100)
+    expect(anchorTime({ ...baseTodo, scheduledFor: 50, dueAt: 100 })).toBe(50)
     expect(anchorTime({ ...baseTodo, kind: 'event', startAt: 200, endAt: 300 })).toBe(200)
     expect(anchorTime({ ...baseTodo, kind: 'event', startAt: 200, dueAt: 100 })).toBe(200)
     expect(anchorTime(baseTodo)).toBeNull()
@@ -127,7 +129,8 @@ describe('todo-time helpers', () => {
     expect(todoCreatePayload('写周报', 'all', '2026-12-15')).toEqual({ title: '写周报' })
     expect(todoCreatePayload('写周报', 'day', '2026-12-15')).toEqual({
       title: '写周报',
-      dueAt: end
+      scheduledFor: dayStartTimestamp('2026-12-15'),
+      scheduledAllDay: true
     })
   })
 })

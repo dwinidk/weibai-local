@@ -59,7 +59,7 @@ export type Theme = 'day' | 'night'
 
 export type Skin = 'paper' | 'mist' | 'fluorite'
 
-export type HomeView = 'day' | 'month' | 'notes'
+export type HomeView = 'day' | 'month' | 'inbox' | 'trash' | 'notes'
 
 export interface AppPrefs {
   theme: ThemeMode
@@ -86,6 +86,7 @@ export type McpActivityAction =
   | 'reopen'
   | 'cancel'
   | 'delete'
+  | 'restore'
 
 export interface McpActivity {
   at: number

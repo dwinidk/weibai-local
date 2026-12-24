@@ -54,7 +54,8 @@ describe('weibai api for DSH sidebar', () => {
     })
     expect(createdTodo.status).toBe(201)
     expect(createdTodo.data.todo.title).toBe('来自侧栏的待办')
-    expect(createdTodo.data.todo.dueAt).toBeTypeOf('number')
+    expect(createdTodo.data.todo.dueAt).toBeUndefined()
+    expect(createdTodo.data.todo.status).toBe('pending')
 
     const todoId = createdTodo.data.todo.id as string
     const done = await requestJson(`${base}/weibai-api/todos/${todoId}/status`, {
@@ -185,4 +186,71 @@ describe('weibai api for DSH sidebar', () => {
     })
     expect(invalid.status).toBe(400)
   })
+
+  it('supports planned/deadline times, optimistic version checks and trash restore', async () => {
+    const base = await startApi()
+    const scheduledFor = new Date(2026, 11, 15, 0, 0, 0, 0).getTime()
+    const dueAt = new Date(2026, 11, 16, 23, 59, 59, 999).getTime()
+    const created = await requestJson(base + '/weibai-api/todos', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '分开计划与截止',
+        scheduledFor,
+        scheduledAllDay: true,
+        dueAt,
+        dueAllDay: true,
+        priority: 2,
+        noteId: 'note-1',
+        remindAt: dueAt - 60_000
+      })
+    })
+    expect(created.status).toBe(201)
+    expect(created.data.todo).toMatchObject({
+      scheduledFor,
+      scheduledAllDay: true,
+      dueAt,
+      dueAllDay: true,
+      priority: 2,
+      noteId: 'note-1',
+      version: 1
+    })
+    const id = created.data.todo.id as string
+
+    const done = await requestJson(base + '/weibai-api/todos/' + id + '/status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'done', expectedVersion: 1 })
+    })
+    expect(done.status).toBe(200)
+    expect(done.data.todo.status).toBe('done')
+    expect(done.data.todo.completedAt).toBeTypeOf('number')
+    expect(done.data.todo.version).toBe(2)
+
+    const stale = await requestJson(base + '/weibai-api/todos/' + id + '/status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'pending', expectedVersion: 1 })
+    })
+    expect(stale.status).toBe(409)
+
+    const deleted = await requestJson(base + '/weibai-api/todos/' + id + '/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}'
+    })
+    expect(deleted.data.trashed).toBe(true)
+    const overview = await requestJson(base + '/weibai-api/overview')
+    expect(overview.data.todos).toHaveLength(0)
+    const restored = await requestJson(base + '/weibai-api/todos/' + id + '/restore', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}'
+    })
+    expect(restored.status).toBe(200)
+    expect(restored.data.restored).toBe(true)
+    const after = await requestJson(base + '/weibai-api/overview')
+    expect(after.data.todos).toHaveLength(1)
+  })
+
 })

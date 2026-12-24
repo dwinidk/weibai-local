@@ -11,7 +11,9 @@ interface FixtureSpec {
   description?: string
   startAt?: number
   endAt?: number
+  scheduledFor?: number
   dueAt?: number
+  priority?: 0 | 1 | 2 | 3
 }
 
 export function buildFixtureTodos(now: number = Date.now()): Todo[] {
@@ -43,7 +45,8 @@ export function buildFixtureTodos(now: number = Date.now()): Todo[] {
       status: 'pending',
       source: 'mcp',
       description: '确认下周三的现场支持安排',
-      dueAt: at(-1, 10)
+      dueAt: at(-1, 10),
+      priority: 2
     },
     {
       id: 'fx-03',
@@ -87,7 +90,8 @@ export function buildFixtureTodos(now: number = Date.now()): Todo[] {
       status: 'pending',
       source: 'mcp',
       description: '把 Q4 的用量和故障数据按区域汇总',
-      dueAt: at(1, 15)
+      dueAt: at(1, 15),
+      priority: 3
     },
     {
       id: 'fx-08',
@@ -104,7 +108,7 @@ export function buildFixtureTodos(now: number = Date.now()): Todo[] {
       title: '月度复盘',
       status: 'pending',
       source: 'manual',
-      dueAt: monthDay(3, 11)
+      scheduledFor: monthDay(3, 11)
     },
     {
       id: 'fx-10',
@@ -121,20 +125,31 @@ export function buildFixtureTodos(now: number = Date.now()): Todo[] {
       status: 'pending',
       source: 'manual',
       dueAt: at(0, 21)
+    },
+    {
+      id: 'fx-12',
+      kind: 'task',
+      title: '整理照片',
+      status: 'pending',
+      source: 'mcp'
     }
   ]
 
   const createdAtBase = now - specs.length * 3_600_000
   return specs.map((spec, index) => {
+    const created = createdAtBase + index * 600_000
     const base = {
       id: spec.id,
       title: spec.title,
       description: spec.description ?? '',
       status: spec.status,
+      priority: spec.priority ?? 0,
       attachments: [],
       source: spec.source,
-      createdAt: createdAtBase + index * 600_000,
-      updatedAt: createdAtBase + index * 600_000
+      createdAt: created,
+      updatedAt: created,
+      version: 1,
+      ...(spec.status === 'done' ? { completedAt: created + 600_000 } : {})
     }
     if (spec.kind === 'event') {
       return {
@@ -147,7 +162,8 @@ export function buildFixtureTodos(now: number = Date.now()): Todo[] {
     return {
       ...base,
       kind: 'task' as const,
-      dueAt: spec.dueAt ?? at(0, 18)
+      ...(spec.dueAt !== undefined ? { dueAt: spec.dueAt } : {}),
+      ...(spec.scheduledFor !== undefined ? { scheduledFor: spec.scheduledFor } : {})
     }
   })
 }

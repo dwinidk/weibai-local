@@ -23,6 +23,9 @@ import type {
   Todo,
   TodoChangesEvent,
   TodoDayPayload,
+  TodoListQuery,
+  TodoOverview,
+  TodoQueryResult,
   TodoRangePayload,
   TodoSearchPayload,
   TodoStatus,
@@ -289,13 +292,24 @@ const api: AppApi = {
     ipcRenderer.invoke('todos:get-month', { year, month }) as Promise<TodoRangePayload>,
   searchTodos: (query: string) =>
     ipcRenderer.invoke('todos:search', query) as Promise<TodoSearchPayload>,
+  getTodoOverview: () => ipcRenderer.invoke('todos:overview') as Promise<TodoOverview>,
+  listTrashTodos: () => ipcRenderer.invoke('todos:list-trash') as Promise<Todo[]>,
+  queryTodos: (query: TodoListQuery) =>
+    ipcRenderer.invoke('todos:query', query) as Promise<TodoQueryResult>,
   createTodo: (input: CreateTodoInput, uploads: TodoAttachmentUpload[] = []) =>
     ipcRenderer.invoke('todos:create', { input, uploads }) as Promise<Todo>,
-  updateTodo: (id: string, patch: UpdateTodoPatch, uploads: TodoAttachmentUpload[] = []) =>
-    ipcRenderer.invoke('todos:update', { id, patch, uploads }) as Promise<Todo>,
+  updateTodo: (
+    id: string,
+    patch: UpdateTodoPatch,
+    uploads: TodoAttachmentUpload[] = [],
+    expectedVersion?: number
+  ) =>
+    ipcRenderer.invoke('todos:update', { id, patch, uploads, expectedVersion }) as Promise<Todo>,
   deleteTodo: (id: string) => ipcRenderer.invoke('todos:delete', id) as Promise<boolean>,
-  setTodoStatus: (id: string, status: TodoStatus) =>
-    ipcRenderer.invoke('todos:set-status', { id, status }) as Promise<Todo>,
+  restoreTodo: (id: string) => ipcRenderer.invoke('todos:restore', id) as Promise<boolean>,
+  purgeTodo: (id: string) => ipcRenderer.invoke('todos:purge', id) as Promise<boolean>,
+  setTodoStatus: (id: string, status: TodoStatus, expectedVersion?: number) =>
+    ipcRenderer.invoke('todos:set-status', { id, status, expectedVersion }) as Promise<Todo>,
   onShellMode: (listener: (state: ShellState) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: ShellState): void => listener(state)
     ipcRenderer.on('shell:mode', handler)

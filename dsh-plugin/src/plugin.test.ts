@@ -29,9 +29,9 @@ afterEach(async () => {
 })
 
 describe('weibai-dsh-plugin', () => {
-  it('注册 16 个工具且参数 schema 可直接被 DSH 校验', async () => {
+  it('注册 19 个工具且参数 schema 可直接被 DSH 校验', async () => {
     const { tools } = await setup()
-    expect(tools.size).toBe(16)
+    expect(tools.size).toBe(19)
     for (const tool of tools.values()) {
       expect(tool.description.length).toBeGreaterThan(5)
       expect(tool.parameters.type).toBe('object')
@@ -41,7 +41,7 @@ describe('weibai-dsh-plugin', () => {
     const createTodo = tools.get('weibai_create_todo')!
     const props = createTodo.parameters.properties as Record<string, unknown>
     expect(Object.keys(props)).toEqual(
-      expect.arrayContaining(['kind', 'title', 'description', 'startAt', 'endAt', 'dueAt', 'attachments'])
+      expect.arrayContaining(['kind', 'title', 'description', 'startAt', 'endAt', 'scheduledFor', 'dueAt', 'priority', 'remindAt', 'parentId', 'noteId', 'recurrence', 'idempotencyKey', 'attachments'])
     )
     expect(createTodo.parameters.required).toEqual(expect.arrayContaining(['kind', 'title']))
     const listNotes = tools.get('weibai_list_notes')!
@@ -170,8 +170,8 @@ describe('weibai-dsh-plugin', () => {
       }
     }
     apply(ctx, { dataDir: root })
-    expect(names).toHaveLength(16)
-    expect(new Set(names).size).toBe(16)
+    expect(names).toHaveLength(19)
+    expect(new Set(names).size).toBe(19)
     expect(route?.kind).toBe('prefix')
     expect(route?.path).toBe('/weibai-api')
     expect(route?.auth).toBe('required')

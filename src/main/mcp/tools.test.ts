@@ -83,7 +83,7 @@ describe('待办 MCP 工具', () => {
     })
 
     expect(result.isError).toBe(true)
-    expect(textOf(result)).toContain('任务是截止时间模型')
+    expect(textOf(result)).toContain('任务是计划/截止时间模型')
     expect(await readdir(store.imagesDir)).toEqual([])
     expect(store.get(id)?.title).toBe('原始任务')
   })
@@ -106,5 +106,193 @@ describe('待办 MCP 工具', () => {
     expect(cleared.isError).not.toBe(true)
     expect(store.get(todo.id)?.attachments).toEqual([])
     expect(await readdir(store.imagesDir)).toEqual([])
+  })
+})
+
+describe('AI 待办契约 MCP', () => {
+  it('不传条件时返回全部未完成，而不是只返回今天；keyword 可跨日期搜索', async () => {
+    const undated = await handlers.createTodo({ kind: 'task', title: '收集箱 alpha' })
+    expect(undated.isError).not.toBe(true)
+    const future = await handlers.createTodo({
+      kind: 'task',
+      title: '未来的 beta',
+      scheduledFor: '2026-12-20'
+    })
+    expect(future.isError).not.toBe(true)
+    await handlers.createTodo({
+      kind: 'task',
+      title: '今天的 gamma',
+      dueAt: '2026-12-10T18:00:00+08:00'
+    })
+
+    const listed = jsonOf<{
+      view: string
+      total: number
+      count: number
+      timezone: string
+      now: string
+      todos: Array<{ title: string; scheduledFor?: string; displayState: string }>
+    }>(await handlers.listTodos({}))
+    expect(listed.view).toBe('open')
+    expect(listed.total).toBe(3)
+    expect(listed.count).toBe(3)
+    expect(listed.now).toContain('2026-12-10T12:00:00')
+    expect(listed.timezone.length).toBeGreaterThan(0)
+    expect(listed.todos.map((todo) => todo.title).sort()).toEqual(['今天的 gamma', '未来的 beta', '收集箱 alpha'].sort())
+    expect(listed.todos.find((todo) => todo.title === '未来的 beta')?.scheduledFor).toBe('2026-12-20')
+
+    const searched = jsonOf<{ total: number; todos: Array<{ title: string }> }>(
+      await handlers.listTodos({ keyword: 'alpha' })
+    )
+    expect(searched.total).toBe(1)
+    expect(searched.todos[0]?.title).toBe('收集箱 alpha')
+  })
+
+  it('支持各语义视图、概览、按 id 读取与回收站恢复', async () => {
+    const overdue = await handlers.createTodo({ kind: 'task', title: '逾期', dueAt: '2026-12-09T18:00:00+08:00' })
+    const overdueId = jsonOf<{ todo: { id: string } }>(overdue).todo.id
+    await handlers.createTodo({ kind: 'task', title: '今天', scheduledFor: '2026-12-10' })
+    await handlers.createTodo({ kind: 'task', title: '以后', scheduledFor: '2026-12-11' })
+    await handlers.createTodo({ kind: 'task', title: '收集箱' })
+
+    const overview = jsonOf<Record<string, number>>(await handlers.getOverview())
+    expect(overview.open).toBe(4)
+    expect(overview.inbox).toBe(1)
+    expect(overview.overdue).toBeGreaterThanOrEqual(1)
+    expect(overview.trash).toBe(0)
+
+    const overdueList = jsonOf<{ todos: Array<{ id: string; displayState: string; isOverdue: boolean }> }>(
+      await handlers.listTodos({ view: 'overdue' })
+    )
+    expect(overdueList.todos.some((todo) => todo.id === overdueId && todo.displayState === 'overdue' && todo.isOverdue)).toBe(true)
+
+    const got = jsonOf<{ todo: { id: string; title: string } }>(await handlers.getTodo({ id: overdueId }))
+    expect(got.todo.title).toBe('逾期')
+
+    await handlers.deleteTodo({ id: overdueId })
+    const missing = await handlers.getTodo({ id: overdueId })
+    expect(missing.isError).toBe(true)
+    expect(textOf(missing)).toContain('回收站')
+    const inTrash = jsonOf<{ total: number }>(await handlers.listTodos({ view: 'trash' }))
+    expect(inTrash.total).toBe(1)
+    const restored = jsonOf<{ restored: boolean; todo: { id: string; deletedAt?: string } }>(
+      await handlers.restoreTodo({ id: overdueId })
+    )
+    expect(restored.restored).toBe(true)
+    expect(restored.todo.deletedAt).toBeUndefined()
+  })
+
+  it('支持幂等键、null 清空、版本冲突返回最新快照', async () => {
+    const first = await handlers.createTodo({
+      kind: 'task',
+      title: '幂等任务',
+      scheduledFor: '2026-12-12',
+      dueAt: '2026-12-13',
+      priority: 3,
+      idempotencyKey: 'create-001'
+    })
+    const created = jsonOf<{ todo: { id: string; version: number; priority: number; scheduledFor?: string; dueAt?: string } }>(first).todo
+    const retry = jsonOf<{ todo: { id: string } }>(
+      await handlers.createTodo({ kind: 'task', title: '幂等任务', idempotencyKey: 'create-001' })
+    )
+    expect(retry.todo.id).toBe(created.id)
+    expect(created.priority).toBe(3)
+    expect(created.scheduledFor).toBe('2026-12-12')
+    expect(created.dueAt).toBe('2026-12-13')
+
+    const updated = jsonOf<{ todo: { version: number; dueAt?: string; scheduledFor?: string } }>(
+      await handlers.updateTodo({
+        id: created.id,
+        expectedVersion: created.version,
+        dueAt: null,
+        scheduledFor: null
+      })
+    )
+    expect(updated.todo.version).toBe(created.version + 1)
+    expect(updated.todo.dueAt).toBeUndefined()
+    expect(updated.todo.scheduledFor).toBeUndefined()
+
+    const conflict = await handlers.updateTodo({
+      id: created.id,
+      expectedVersion: created.version,
+      title: '旧版本覆盖'
+    })
+    expect(conflict.isError).toBe(true)
+    const conflictPayload = jsonOf<{ code: string; latest: { title: string; version: number } }>(conflict)
+    expect(conflictPayload.code).toBe('conflict')
+    expect(conflictPayload.latest.title).toBe('幂等任务')
+    expect(conflictPayload.latest.version).toBe(updated.todo.version)
+  })
+
+  it('支持优先级、一层子任务、关联笔记、提醒与简单重复', async () => {
+    const parentResult = await handlers.createTodo({
+      kind: 'task',
+      title: '准备发布',
+      priority: 2,
+      noteId: 'note-abc',
+      remindAt: '2026-12-10T11:30:00+08:00'
+    })
+    const parent = jsonOf<{ todo: { id: string; priority: number; noteId?: string; remindAt?: string; version: number } }>(parentResult).todo
+    expect(parent.priority).toBe(2)
+    expect(parent.noteId).toBe('note-abc')
+    expect(parent.remindAt).toContain('2026-12-10T11:30:00')
+
+    const childResult = await handlers.createTodo({
+      kind: 'task',
+      title: '检查清单',
+      parentId: parent.id
+    })
+    const child = jsonOf<{ todo: { id: string; parentId?: string; title: string } }>(childResult).todo
+    expect(child.parentId).toBe(parent.id)
+
+    const grandChild = await handlers.createTodo({
+      kind: 'task',
+      title: '不允许的二级子任务',
+      parentId: child.id
+    })
+    expect(grandChild.isError).toBe(true)
+
+    const recurringResult = await handlers.createTodo({
+      kind: 'task',
+      title: '每日站会',
+      scheduledFor: '2026-12-10',
+      recurrence: { frequency: 'daily', interval: 1 }
+    })
+    const recurring = jsonOf<{ todo: { id: string; recurrence?: unknown } }>(recurringResult).todo
+    expect(recurring.recurrence).toEqual({ frequency: 'daily', interval: 1 })
+    await handlers.setStatus({ id: recurring.id, status: 'done' })
+    const open = jsonOf<{ todos: Array<{ title: string; status: string; id: string }> }>(
+      await handlers.listTodos({ view: 'open' })
+    )
+    expect(open.todos.some((todo) => todo.title === '每日站会' && todo.id !== recurring.id)).toBe(true)
+  })
+})
+
+describe('默认视图与全天语义', () => {
+  it('显式 status=done 或 cancelled 不会被默认 open 视图过滤', async () => {
+    const made = jsonOf<{ todo: { id: string } }>(
+      await handlers.createTodo({ kind: 'task', title: '要完成的任务' })
+    )
+    await handlers.setStatus({ id: made.todo.id, status: 'done' })
+    const done = jsonOf<{ total: number; todos: Array<{ title: string; completedAt?: string }> }>(
+      await handlers.listTodos({ status: 'done' })
+    )
+    expect(done.total).toBe(1)
+    expect(done.todos[0]?.title).toBe('要完成的任务')
+    expect(done.todos[0]?.completedAt).toBeTruthy()
+  })
+
+  it('仅日期的截止日到当天结束前不算逾期', async () => {
+    const created = jsonOf<{ todo: { id: string; dueAt?: string; isOverdue: boolean } }>(
+      await handlers.createTodo({ kind: 'task', title: '当天截止', dueAt: '2026-12-10' })
+    )
+    expect(created.todo.dueAt).toBe('2026-12-10')
+    expect(created.todo.isOverdue).toBe(false)
+    const fetched = jsonOf<{ todo: { dueAt?: string; isOverdue: boolean; displayState: string } }>(
+      await handlers.getTodo({ id: created.todo.id })
+    )
+    expect(fetched.todo.dueAt).toBe('2026-12-10')
+    expect(fetched.todo.isOverdue).toBe(false)
+    expect(fetched.todo.displayState).toBe('pending')
   })
 })

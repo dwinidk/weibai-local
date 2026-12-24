@@ -36,7 +36,7 @@ try {
   const tools = (await client.listTools()).tools.map((tool) => tool.name).sort()
   check(
     tools.join(',') ===
-      'create_note,create_note_folder,create_todo,delete_note,delete_todo,grep_notes,list_note_books,list_note_folders,list_notes,list_todos,move_note,read_note,search_notes,set_status,update_note,update_todo',
+      'create_note,create_note_folder,create_todo,delete_note,delete_todo,get_todo,get_todo_overview,grep_notes,list_note_books,list_note_folders,list_notes,list_todos,move_note,read_note,restore_todo,search_notes,set_status,update_note,update_todo',
     `工具列表异常: ${tools.join(',')}`
   )
 
@@ -134,11 +134,11 @@ try {
   )
 
   const removed = await call(client, 'delete_todo', { id: task.json.todo.id })
-  check(removed.json.deleted === true, '删除任务失败')
+  check(removed.json.deleted === true && removed.json.trashed === true, '移入回收站失败')
   for (const attachment of attachments) {
     await access(join(dataDir, attachment.file)).then(
-      () => check(false, `删除后附件仍存在: ${attachment.file}`),
-      () => undefined
+      () => undefined,
+      () => check(false, `回收站中的附件不应立即删除: ${attachment.file}`)
     )
   }
   const afterDelete = await call(client, 'list_todos', { date: day })
@@ -161,12 +161,12 @@ try {
   state = await launch()
   check(state.port === firstPort, `重启后端口变化: ${firstPort} -> ${state.port}`)
   client = await connectHttp(state.url)
-  check((await client.listTools()).tools.length === 16, '重启后工具列表异常')
+  check((await client.listTools()).tools.length === 19, '重启后工具列表异常')
 
   console.log('[e2e] 通过 stdio 桥调用')
   const bridge = await connectStdio(state.url)
   const bridgeTools = (await bridge.listTools()).tools.map((tool) => tool.name).sort()
-  check(bridgeTools.length === 16, 'stdio 桥工具数量异常')
+  check(bridgeTools.length === 19, 'stdio 桥工具数量异常')
   const bridgeList = await call(bridge, 'list_todos', { date: day })
   check(Array.isArray(bridgeList.json.todos), 'stdio 桥调用失败')
   await bridge.close()

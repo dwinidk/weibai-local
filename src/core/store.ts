@@ -3,10 +3,23 @@ import { watch, type FSWatcher } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { anchorTime, sortByAnchor } from '../shared/derive'
-import { dayRange } from '../shared/time'
-import type { TodoChange, TodoDayPayload, TodoRangePayload } from '../shared/todo'
+import { nextRecurrenceTime } from '../shared/recurrence'
+import { dayKey, dayRange } from '../shared/time'
+import type {
+  TodoChange,
+  TodoDayPayload,
+  TodoListQuery,
+  TodoOverview,
+  TodoQueryResult,
+  TodoRangePayload,
+  TodoView
+} from '../shared/todo'
 import { atomicWriteJson } from './atomic'
-import { TodoNotFoundError, TodoValidationError } from './errors'
+import {
+  TodoConflictError,
+  TodoNotFoundError,
+  TodoValidationError
+} from './errors'
 import { withFileLock } from './file-lock'
 import {
   createTodoInputSchema,
@@ -16,6 +29,7 @@ import {
   todoStatusSchema,
   updateTodoPatchSchema,
   type CreateTodoInput,
+  type TaskTodo,
   type Todo,
   type TodoStatus,
   type UpdateTodoPatch
@@ -28,12 +42,21 @@ export interface TodoQuery {
   keyword?: string
 }
 
+export interface TodoUpdateOptions {
+  expectedVersion?: number
+}
+
 export interface StoreInitResult {
   recoveredFromBackup: boolean
   quarantinedFile?: string
 }
 
 export type TodoStoreListener = (changes: readonly TodoChange[], revision: number) => void
+
+const DATA_VERSION = 2 as const
+const DEFAULT_QUERY_LIMIT = 50
+const MAX_QUERY_LIMIT = 200
+const DEFAULT_TIMEZONE = 'Local'
 
 type ReadResult =
   | { status: 'ok'; todos: Todo[] }
@@ -60,7 +83,7 @@ export class TodoStore {
   constructor(dataDir: string) {
     this.dataDir = resolve(dataDir)
     this.filePath = join(this.dataDir, 'todos.json')
-    this.backupPath = `${this.filePath}.bak`
+    this.backupPath = join(this.dataDir, 'todos.json.bak')
     this.imagesDir = join(this.dataDir, 'images')
     this.lockPath = join(this.dataDir, '.weibai-todos.lock')
   }
@@ -81,17 +104,17 @@ export class TodoStore {
     if (backup.status === 'ok') {
       this.todos = backup.todos
       this.hasPreviousState = true
-      console.warn(`[store] 主数据文件不可用（${describeReadFailure(main)}），已回退到备份`)
+      console.warn('[store] 主数据文件不可用（' + describeReadFailure(main) + '），已回退到备份')
       return { recoveredFromBackup: true }
     }
 
     let quarantinedFile: string | undefined
     if (main.status === 'invalid') {
-      const target = `${this.filePath}.corrupt-${Date.now()}`
+      const target = this.filePath + '.corrupt-' + Date.now()
       try {
         await rename(this.filePath, target)
         quarantinedFile = target
-        console.error(`[store] 数据文件损坏（${main.detail}），已隔离到 ${target}`)
+        console.error('[store] 数据文件损坏（' + main.detail + '），已隔离到 ' + target)
       } catch (err) {
         console.error('[store] 隔离损坏数据文件失败', err)
       }
@@ -135,29 +158,86 @@ export class TodoStore {
     return this.todos.find((todo) => todo.id === id)
   }
 
-  list(query: TodoQuery = {}): Todo[] {
-    const keyword = query.keyword?.trim().toLowerCase()
-    const result = this.todos.filter((todo) => {
-      if (query.status !== undefined && todo.status !== query.status) return false
-      if (query.from !== undefined || query.to !== undefined) {
+  findByIdempotencyKey(key: string): Todo | undefined {
+    return this.todos.find((todo) => todo.idempotencyKey === key)
+  }
+
+  /** 返回全部匹配项（不分页）；需要总数/分页时用 queryTodos。 */
+  list(query: TodoListQuery = {}): Todo[] {
+    return this.filterAndSort(query, query.now ?? Date.now())
+  }
+
+  queryTodos(query: TodoListQuery = {}): TodoQueryResult {
+    const now = query.now ?? Date.now()
+    const matched = this.filterAndSort(query, now)
+    const total = matched.length
+    const offset = parseCursor(query.cursor)
+    const limit =
+      query.limit === undefined
+        ? DEFAULT_QUERY_LIMIT
+        : Math.min(MAX_QUERY_LIMIT, Math.max(1, Math.trunc(query.limit)))
+    const todos = matched.slice(offset, offset + limit)
+    const nextOffset = offset + todos.length
+    const hasMore = nextOffset < total
+    return {
+      todos,
+      total,
+      hasMore,
+      nextCursor: hasMore ? String(nextOffset) : null
+    }
+  }
+
+  overview(now: number = Date.now(), timezone: string = DEFAULT_TIMEZONE): TodoOverview {
+    const active = this.todos.filter((todo) => todo.deletedAt === undefined)
+    const { from: todayFrom, to: todayTo } = dayRange(dayKey(now))
+    const weekStart = startOfNaturalWeek(now)
+    const weekEnd = new Date(weekStart)
+    weekEnd.setDate(weekEnd.getDate() + 7)
+    let inbox = 0
+    let today = 0
+    let upcoming = 0
+    let overdue = 0
+    let open = 0
+    let completedThisWeek = 0
+    for (const todo of active) {
+      if (todo.status === 'pending') {
+        open += 1
+        if (todo.kind === 'task') {
+          if (todo.scheduledFor === undefined && todo.dueAt === undefined) inbox += 1
+          if (todo.dueAt !== undefined && todo.dueAt < now) overdue += 1
+        }
         const anchor = anchorTime(todo)
-        if (query.from !== undefined && anchor < query.from) return false
-        if (query.to !== undefined && anchor >= query.to) return false
+        if (anchor !== null && anchor >= todayFrom && anchor < todayTo) today += 1
+        if (anchor !== null && anchor >= todayTo) upcoming += 1
       }
-      if (keyword) {
-        const haystack = `${todo.title}\n${todo.description}`.toLowerCase()
-        if (!haystack.includes(keyword)) return false
+      if (
+        todo.status === 'done' &&
+        todo.completedAt !== undefined &&
+        todo.completedAt >= weekStart &&
+        todo.completedAt < weekEnd.getTime()
+      ) {
+        completedThisWeek += 1
       }
-      return true
-    })
-    return sortByAnchor(result)
+    }
+    return {
+      now,
+      timezone,
+      inbox,
+      today,
+      upcoming,
+      overdue,
+      open,
+      completedThisWeek,
+      trash: this.todos.filter((todo) => todo.deletedAt !== undefined).length
+    }
   }
 
   getDayPayload(day: string): TodoDayPayload {
     const { from, to } = dayRange(day)
     const todos = this.todos.filter((todo) => {
+      if (todo.deletedAt !== undefined) return false
       const anchor = anchorTime(todo)
-      return anchor >= from && anchor < to
+      return anchor !== null && anchor >= from && anchor < to
     })
     return {
       dayKey: day,
@@ -171,8 +251,9 @@ export class TodoStore {
 
   getRangePayload(from: number, to: number): TodoRangePayload {
     const todos = this.todos.filter((todo) => {
+      if (todo.deletedAt !== undefined) return false
       const anchor = anchorTime(todo)
-      return anchor >= from && anchor < to
+      return anchor !== null && anchor >= from && anchor < to
     })
     return {
       from,
@@ -206,77 +287,198 @@ export class TodoStore {
     }
     const data = parsed.data
     const now = Date.now()
-    const base = {
-      id: randomUUID(),
-      title: data.title,
-      description: data.description ?? '',
-      status: 'pending' as const,
-      attachments: data.attachments ?? [],
-      source: data.source ?? 'manual',
-      createdAt: now,
-      updatedAt: now
-    }
-    const candidate: Todo =
-      data.kind === 'event'
-        ? { ...base, kind: 'event', startAt: data.startAt, endAt: data.endAt }
-        : { ...base, kind: 'task', dueAt: data.dueAt }
 
     return this.runWrite(async () => {
-      await this.commit([...this.todos, candidate])
-      return candidate
+      if (data.idempotencyKey) {
+        const existing = this.todos.find((todo) => todo.idempotencyKey === data.idempotencyKey)
+        if (existing) return existing
+      }
+      if (data.parentId !== undefined) this.assertParent(data.parentId, data.kind, undefined)
+
+      const base: Record<string, unknown> = {
+        id: randomUUID(),
+        title: data.title,
+        description: data.description ?? '',
+        status: 'pending',
+        priority: data.priority ?? 0,
+        attachments: data.attachments ?? [],
+        source: data.source ?? 'manual',
+        createdAt: now,
+        updatedAt: now,
+        version: 1
+      }
+      if (data.remindAt !== undefined) base.remindAt = data.remindAt
+      if (data.parentId !== undefined) base.parentId = data.parentId
+      if (data.noteId !== undefined) base.noteId = data.noteId
+      if (data.idempotencyKey !== undefined) base.idempotencyKey = data.idempotencyKey
+
+      let candidate: Todo
+      if (data.kind === 'event') {
+        candidate = { ...base, kind: 'event', startAt: data.startAt, endAt: data.endAt } as unknown as Todo
+      } else {
+        const task: TaskTodo = { ...(base as unknown as TaskTodo), kind: 'task' }
+        if (data.scheduledFor !== undefined) task.scheduledFor = data.scheduledFor
+        if (data.scheduledAllDay !== undefined) task.scheduledAllDay = data.scheduledAllDay
+        if (data.dueAt !== undefined) task.dueAt = data.dueAt
+        if (data.dueAllDay !== undefined) task.dueAllDay = data.dueAllDay
+        if (data.recurrence !== undefined) task.recurrence = data.recurrence
+        candidate = task
+      }
+      const validated = todoSchema.safeParse(candidate)
+      if (!validated.success) throw new TodoValidationError(formatZodIssues(validated.error))
+      await this.commit([...this.todos, validated.data])
+      return validated.data
     })
   }
 
-  async update(id: string, patch: UpdateTodoPatch): Promise<Todo> {
+  async update(
+    id: string,
+    patch: UpdateTodoPatch,
+    options: TodoUpdateOptions = {}
+  ): Promise<Todo> {
     const parsedPatch = updateTodoPatchSchema.safeParse(patch)
     if (!parsedPatch.success) {
       throw new TodoValidationError(formatZodIssues(parsedPatch.error))
     }
-    const cleanPatch = stripUndefined(parsedPatch.data)
+    const incoming = parsedPatch.data as Record<string, unknown>
+    const cleanPatch: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(incoming)) {
+      if (value !== undefined) cleanPatch[key] = value
+    }
 
     return this.runWrite(async () => {
       const index = this.todos.findIndex((todo) => todo.id === id)
       if (index === -1) throw new TodoNotFoundError(id)
       const current = this.todos[index]!
+      if (current.deletedAt !== undefined) {
+        throw new TodoValidationError('回收站中的待办不能修改，请先恢复')
+      }
+      if (options.expectedVersion !== undefined && options.expectedVersion !== current.version) {
+        throw new TodoConflictError(
+          '待办已被其他窗口或 AI 修改，请读取最新版本后重试',
+          current
+        )
+      }
       if (
         current.kind === 'task' &&
         (cleanPatch.startAt !== undefined || cleanPatch.endAt !== undefined)
       ) {
-        throw new TodoValidationError('任务是截止时间模型，不支持开始/结束时间')
+        throw new TodoValidationError('任务是计划/截止时间模型，不支持开始/结束时间')
       }
-      if (current.kind === 'event' && cleanPatch.dueAt !== undefined) {
-        throw new TodoValidationError('事件不支持截止时间')
+      if (current.kind === 'event') {
+        if (cleanPatch.dueAt !== undefined || cleanPatch.scheduledFor !== undefined) {
+          throw new TodoValidationError('事件不支持计划时间或截止时间')
+        }
+        if (cleanPatch.recurrence !== undefined) {
+          throw new TodoValidationError('事件不支持重复规则')
+        }
+        if (cleanPatch.parentId !== undefined && cleanPatch.parentId !== null) {
+          throw new TodoValidationError('事件不能作为子任务')
+        }
       }
 
-      const merged = todoSchema.safeParse({ ...current, ...cleanPatch, updatedAt: Date.now() })
-      if (!merged.success) {
-        throw new TodoValidationError(formatZodIssues(merged.error))
+      const merged: Record<string, unknown> = { ...current, ...cleanPatch }
+      // null 表示清空可选字段。
+      for (const key of [
+        'scheduledFor',
+        'scheduledAllDay',
+        'dueAt',
+        'dueAllDay',
+        'recurrence',
+        'remindAt',
+        'parentId',
+        'noteId'
+      ]) {
+        if (merged[key] === null) delete merged[key]
       }
-      const nextTodo = merged.data
+      if (merged.scheduledFor === undefined) delete merged.scheduledAllDay
+      if (merged.dueAt === undefined) delete merged.dueAllDay
+
+      const now = Date.now()
+      if (cleanPatch.status !== undefined) {
+        const nextStatus = cleanPatch.status as TodoStatus
+        if (nextStatus === 'done' && current.status !== 'done') merged.completedAt = now
+        if (nextStatus !== 'done') delete merged.completedAt
+      }
+      merged.updatedAt = now
+      merged.version = current.version + 1
+
+      if (
+        merged.kind === 'task' &&
+        cleanPatch.parentId !== undefined &&
+        merged.parentId !== undefined
+      ) {
+        this.assertParent(String(merged.parentId), 'task', id)
+      }
+      const validated = todoSchema.safeParse(merged)
+      if (!validated.success) {
+        throw new TodoValidationError(formatZodIssues(validated.error))
+      }
+      const nextTodo = validated.data
       const nextTodos = [...this.todos]
       nextTodos[index] = nextTodo
-
+      if (
+        cleanPatch.status === 'done' &&
+        current.status !== 'done' &&
+        nextTodo.kind === 'task'
+      ) {
+        const generated = buildNextRecurringTodo(nextTodo, now)
+        if (generated) nextTodos.push(generated)
+      }
       await this.commit(nextTodos)
 
-      const removed = current.attachments.filter(
-        (attachment) => !nextTodo.attachments.some((kept) => kept.file === attachment.file)
-      )
-      for (const attachment of removed) {
-        await this.removeAttachmentFile(attachment.file)
+      if (current.attachments.length > 0) {
+        const removed = current.attachments.filter(
+          (attachment) => !nextTodo.attachments.some((kept) => kept.file === attachment.file)
+        )
+        for (const attachment of removed) {
+          await this.removeAttachmentFile(attachment.file)
+        }
       }
       return nextTodo
     })
   }
 
-  async setStatus(id: string, status: TodoStatus): Promise<Todo> {
+  async setStatus(
+    id: string,
+    status: TodoStatus,
+    options: TodoUpdateOptions = {}
+  ): Promise<Todo> {
     const parsed = todoStatusSchema.safeParse(status)
     if (!parsed.success) {
-      throw new TodoValidationError(`状态不合法: ${String(status)}`)
+      throw new TodoValidationError('状态不合法: ' + String(status))
     }
-    return this.update(id, { status: parsed.data })
+    return this.update(id, { status: parsed.data }, options)
   }
 
+  /** 软删除：移入回收站，保留附件与数据，可 restore。 */
   async delete(id: string): Promise<boolean> {
+    return this.runWrite(async () => {
+      const todo = this.todos.find((item) => item.id === id)
+      if (!todo) return false
+      if (todo.deletedAt !== undefined) return true
+      const now = Date.now()
+      const next: Todo = { ...todo, deletedAt: now, updatedAt: now, version: todo.version + 1 }
+      await this.commit(this.todos.map((item) => (item.id === id ? next : item)))
+      return true
+    })
+  }
+
+  async restore(id: string): Promise<boolean> {
+    return this.runWrite(async () => {
+      const todo = this.todos.find((item) => item.id === id)
+      if (!todo) return false
+      if (todo.deletedAt === undefined) return true
+      const now = Date.now()
+      const next = { ...todo, updatedAt: now, version: todo.version + 1 }
+      delete next.deletedAt
+      await this.commit(this.todos.map((item) => (item.id === id ? next : item)))
+      return true
+    })
+  }
+
+  /** 永久删除：仅从回收站彻底移除时使用，同时清理附件文件。 */
+  async purge(id: string): Promise<boolean> {
     return this.runWrite(async () => {
       const target = this.todos.find((todo) => todo.id === id)
       if (!target) return false
@@ -289,7 +491,7 @@ export class TodoStore {
   }
 
   async replaceAll(todos: readonly Todo[]): Promise<void> {
-    const validated = dataFileSchema.safeParse({ version: 1, todos })
+    const validated = dataFileSchema.safeParse({ version: DATA_VERSION, todos })
     if (!validated.success) {
       throw new TodoValidationError(formatZodIssues(validated.error))
     }
@@ -303,9 +505,81 @@ export class TodoStore {
     const root = resolve(this.imagesDir)
     const rel = relative(root, absolute)
     if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
-      throw new Error(`附件不在图片目录内: ${file}`)
+      throw new Error('附件不在图片目录内: ' + file)
     }
     return absolute
+  }
+
+  private filterAndSort(query: TodoListQuery, now: number): Todo[] {
+    const keyword = query.keyword?.trim().toLowerCase() ?? ''
+    const { from: todayFrom, to: todayTo } = dayRange(dayKey(now))
+    const view = query.view
+    const includeDeleted = query.includeDeleted === true
+    const filtered = this.todos.filter((todo) => {
+      const deleted = todo.deletedAt !== undefined
+      if (view === 'trash') {
+        if (!deleted) return false
+      } else if (view !== undefined) {
+        if (deleted) return false
+      } else if (!includeDeleted && deleted) {
+        return false
+      }
+      if (view !== undefined && view !== 'trash' && !matchesView(todo, view, now, todayFrom, todayTo)) {
+        return false
+      }
+      if (query.status !== undefined && todo.status !== query.status) return false
+      if (query.priority !== undefined && todo.priority !== query.priority) return false
+      if (query.parentId !== undefined && todo.parentId !== query.parentId) return false
+      if (query.from !== undefined || query.to !== undefined) {
+        const anchor = anchorTime(todo)
+        if (anchor === null) return false
+        if (query.from !== undefined && anchor < query.from) return false
+        if (query.to !== undefined && anchor >= query.to) return false
+      }
+      if (keyword) {
+        const haystack = (todo.title + '\n' + todo.description).toLowerCase()
+        if (!haystack.includes(keyword)) return false
+      }
+      return true
+    })
+
+    if (view === 'completed' || query.status === 'done') {
+      return [...filtered].sort((a, b) => {
+        const completed = (b.completedAt ?? 0) - (a.completedAt ?? 0)
+        if (completed !== 0) return completed
+        return b.updatedAt - a.updatedAt
+      })
+    }
+    if (view === 'trash') {
+      return [...filtered].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+    }
+    if (view === 'overdue') {
+      return [...filtered].sort((a, b) => {
+        const aDue = a.kind === 'task' ? a.dueAt ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER
+        const bDue = b.kind === 'task' ? b.dueAt ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER
+        if (aDue !== bDue) return aDue - bDue
+        return b.priority - a.priority
+      })
+    }
+    return sortByAnchor(filtered)
+  }
+
+  private assertParent(parentId: string, kind: 'event' | 'task', selfId: string | undefined): void {
+    if (kind !== 'task') throw new TodoValidationError('只有任务可以有父任务')
+    if (parentId === selfId) throw new TodoValidationError('任务不能把自己设为父任务')
+    const parent = this.todos.find((todo) => todo.id === parentId)
+    if (!parent || parent.deletedAt !== undefined) throw new TodoValidationError('父任务不存在')
+    if (parent.kind !== 'task') throw new TodoValidationError('父任务必须是任务')
+    if (parent.parentId !== undefined) throw new TodoValidationError('子任务只支持一层')
+    const child = this.todos.find(
+      (todo) => todo.id === selfId && todo.deletedAt === undefined
+    )
+    if (child) {
+      const hasChildren = this.todos.some(
+        (todo) => todo.parentId === selfId && todo.deletedAt === undefined
+      )
+      if (hasChildren) throw new TodoValidationError('已有子任务的父任务不能再成为子任务')
+    }
   }
 
   private async readDataFile(file: string): Promise<ReadResult> {
@@ -324,7 +598,8 @@ export class TodoStore {
     } catch {
       return { status: 'invalid', detail: 'JSON 解析失败' }
     }
-    const parsed = dataFileSchema.safeParse(json)
+    const migrated = migrateDataFile(json)
+    const parsed = dataFileSchema.safeParse(migrated)
     if (!parsed.success) return { status: 'invalid', detail: formatZodIssues(parsed.error) }
     return { status: 'ok', todos: parsed.data.todos }
   }
@@ -333,9 +608,9 @@ export class TodoStore {
     const changedAt = Date.now()
     const changes = diffTodos(this.todos, nextTodos, changedAt)
     if (this.hasPreviousState) {
-      await atomicWriteJson(this.backupPath, { version: 1, todos: this.todos })
+      await atomicWriteJson(this.backupPath, { version: DATA_VERSION, todos: this.todos })
     }
-    await atomicWriteJson(this.filePath, { version: 1, todos: nextTodos })
+    await atomicWriteJson(this.filePath, { version: DATA_VERSION, todos: nextTodos })
     this.loadedMtimeMs = await stat(this.filePath).then((info) => info.mtimeMs).catch(() => 0)
     this.todos = nextTodos
     this.hasPreviousState = true
@@ -394,18 +669,109 @@ export class TodoStore {
       await unlink(this.attachmentPath(file))
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error(`[store] 删除附件文件失败: ${file}`, err)
+        console.error('[store] 删除附件文件失败: ' + file, err)
       }
     }
   }
 }
 
-function stripUndefined<T extends object>(value: T): Partial<T> {
-  const result: Record<string, unknown> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) result[key] = entry
+function matchesView(
+  todo: Todo,
+  view: TodoView,
+  now: number,
+  todayFrom: number,
+  todayTo: number
+): boolean {
+  const anchor = anchorTime(todo)
+  switch (view) {
+    case 'inbox':
+      return (
+        todo.kind === 'task' &&
+        todo.status === 'pending' &&
+        todo.scheduledFor === undefined &&
+        todo.dueAt === undefined
+      )
+    case 'today':
+      return anchor !== null && anchor >= todayFrom && anchor < todayTo
+    case 'upcoming':
+      return todo.status === 'pending' && anchor !== null && anchor >= todayTo
+    case 'overdue':
+      return (
+        todo.kind === 'task' &&
+        todo.status === 'pending' &&
+        todo.dueAt !== undefined &&
+        todo.dueAt < now
+      )
+    case 'open':
+      return todo.status === 'pending'
+    case 'completed':
+      return todo.status === 'done'
+    case 'all':
+      return true
+    case 'trash':
+      return true
   }
-  return result as Partial<T>
+}
+
+function parseCursor(cursor: string | undefined): number {
+  if (cursor === undefined || cursor === '') return 0
+  if (!/^\d+$/.test(cursor)) throw new TodoValidationError('cursor 不合法')
+  const value = Number(cursor)
+  if (!Number.isSafeInteger(value) || value < 0) throw new TodoValidationError('cursor 不合法')
+  return value
+}
+
+function buildNextRecurringTodo(todo: TaskTodo, now: number): TaskTodo | undefined {
+  const anchor = todo.scheduledFor ?? todo.dueAt
+  if (anchor === undefined || !todo.recurrence) return undefined
+  const nextAnchor = nextRecurrenceTime(anchor, todo.recurrence)
+  const delta = nextAnchor - anchor
+  const next: TaskTodo = {
+    ...todo,
+    id: randomUUID(),
+    status: 'pending',
+    attachments: [],
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+    ...(todo.scheduledFor !== undefined ? { scheduledFor: todo.scheduledFor + delta } : {}),
+    ...(todo.dueAt !== undefined ? { dueAt: todo.dueAt + delta } : {}),
+    ...(todo.remindAt !== undefined ? { remindAt: todo.remindAt + delta } : {})
+  }
+  delete next.completedAt
+  delete next.deletedAt
+  delete next.idempotencyKey
+  return next
+}
+
+function startOfNaturalWeek(now: number): number {
+  const date = new Date(now)
+  const mondayOffset = (date.getDay() + 6) % 7
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() - mondayOffset,
+    0,
+    0,
+    0,
+    0
+  ).getTime()
+}
+
+function migrateDataFile(json: unknown): unknown {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return json
+  const record = json as Record<string, unknown>
+  if (record.version !== 1 || !Array.isArray(record.todos)) return json
+  const todos = record.todos.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return item
+    const todo = item as Record<string, unknown>
+    return {
+      ...todo,
+      priority: todo.priority ?? 0,
+      version: todo.version ?? 1
+    }
+  })
+  return { version: DATA_VERSION, todos }
 }
 
 function diffTodos(prev: readonly Todo[], next: readonly Todo[], changedAt: number): TodoChange[] {
@@ -414,11 +780,24 @@ function diffTodos(prev: readonly Todo[], next: readonly Todo[], changedAt: numb
   const changes: TodoChange[] = []
   for (const todo of next) {
     const before = prevById.get(todo.id)
-    if (!before) changes.push({ type: 'created', todo, changedAt })
-    else if (before !== todo) changes.push({ type: 'updated', todo, changedAt })
+    if (!before) {
+      if (todo.deletedAt === undefined) changes.push({ type: 'created', todo, changedAt })
+      continue
+    }
+    const wasDeleted = before.deletedAt !== undefined
+    const isDeleted = todo.deletedAt !== undefined
+    if (!wasDeleted && isDeleted) {
+      changes.push({ type: 'deleted', todoId: todo.id, changedAt })
+    } else if (wasDeleted && !isDeleted) {
+      changes.push({ type: 'created', todo, changedAt })
+    } else if (!isDeleted && before !== todo) {
+      changes.push({ type: 'updated', todo, changedAt })
+    }
   }
   for (const todo of prev) {
-    if (!nextIds.has(todo.id)) changes.push({ type: 'deleted', todoId: todo.id, changedAt })
+    if (!nextIds.has(todo.id) && todo.deletedAt === undefined) {
+      changes.push({ type: 'deleted', todoId: todo.id, changedAt })
+    }
   }
   return changes
 }

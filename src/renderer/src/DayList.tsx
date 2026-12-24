@@ -14,20 +14,50 @@ const DETAIL_OPEN_MS = 300
 const SWITCH_STAGGER_MS = 60
 const SWITCH_SETTLE_MS = 320
 
+function taskTimeLabel(value: number, allDay: boolean | undefined, role: 'plan' | 'due'): string {
+  if (allDay) return role === 'due' ? '全天截止' : '全天'
+  return dayjs(value).format('HH:mm') + (role === 'due' ? ' 截止' : '')
+}
+
 function timeText(todo: Todo): string {
   if (todo.kind === 'event') {
-    return `${dayjs(todo.startAt).format('HH:mm')} — ${dayjs(todo.endAt).format('HH:mm')}`
+    return dayjs(todo.startAt).format('HH:mm') + ' — ' + dayjs(todo.endAt).format('HH:mm')
   }
-  return dayjs(todo.dueAt).format('HH:mm')
+  if (todo.scheduledFor !== undefined) {
+    return taskTimeLabel(todo.scheduledFor, todo.scheduledAllDay, 'plan')
+  }
+  if (todo.dueAt !== undefined) return taskTimeLabel(todo.dueAt, todo.dueAllDay, 'due')
+  return '未安排'
 }
 
 function detailTimeText(todo: Todo): string {
   if (todo.kind === 'event') {
-    return `${dayjs(todo.startAt).format('YYYY年M月D日')}，${dayjs(todo.startAt).format(
-      'HH:mm'
-    )}–${dayjs(todo.endAt).format('HH:mm')}`
+    return dayjs(todo.startAt).format('YYYY年M月D日') + '，' + dayjs(todo.startAt).format('HH:mm') +
+      '–' + dayjs(todo.endAt).format('HH:mm')
   }
-  return `${dayjs(todo.dueAt).format('YYYY年M月D日')}，${dayjs(todo.dueAt).format('HH:mm')} 截止`
+  const parts: string[] = []
+  if (todo.scheduledFor !== undefined) {
+    parts.push(
+      todo.scheduledAllDay
+        ? '计划：' + dayjs(todo.scheduledFor).format('YYYY年M月D日') + ' 全天'
+        : '计划：' + dayjs(todo.scheduledFor).format('YYYY年M月D日 HH:mm')
+    )
+  }
+  if (todo.dueAt !== undefined) {
+    parts.push(
+      todo.dueAllDay
+        ? '截止：' + dayjs(todo.dueAt).format('YYYY年M月D日') + ' 全天'
+        : '截止：' + dayjs(todo.dueAt).format('YYYY年M月D日 HH:mm')
+    )
+  }
+  return parts.length > 0 ? parts.join('　') : '收集箱 · 未安排时间'
+}
+
+function priorityLabel(priority: number): string {
+  if (priority === 3) return '高'
+  if (priority === 2) return '中'
+  if (priority === 1) return '低'
+  return ''
 }
 
 function attachmentUrl(file: string): string {
@@ -102,6 +132,7 @@ function TodoRow({
   const classes = ['row', `row--${todo.kind}`]
   if (tone) classes.push(`row--${tone}`)
   if (archived) classes.push('row--archived')
+  if (todo.parentId) classes.push('row--subtask')
   if (todo.status === 'cancelled') classes.push('row--cancelled')
 
   const checkClasses = ['check']
@@ -165,6 +196,12 @@ function TodoRow({
           <span className="row__title" title={todo.title}>
             {todo.title}
           </span>
+          {todo.priority > 0 && (
+            <span className={`row__priority row__priority--${todo.priority}`} title={`优先级：${priorityLabel(todo.priority)}`}>
+              {priorityLabel(todo.priority)}
+            </span>
+          )}
+          {todo.parentId && <span className="row__subtask-badge">子任务</span>}
           {tone === 'overdue' && <span className="row__status row__status--red">已过期</span>}
           {tone === 'ongoing' && (
             <span className="row__status">
@@ -341,6 +378,36 @@ function TodoRow({
                   {displayStateLabels[state]}
                 </span>
               </p>
+              {todo.priority > 0 && (
+                <p className="row__statusline">
+                  <span className="row__status-label">优先级</span>
+                  <span className="row__status-value">{priorityLabel(todo.priority)}</span>
+                </p>
+              )}
+              {todo.remindAt !== undefined && (
+                <p className="row__statusline">
+                  <span className="row__status-label">提醒</span>
+                  <span className="row__status-value">{dayjs(todo.remindAt).format('M月D日 HH:mm')}</span>
+                </p>
+              )}
+              {todo.parentId && (
+                <p className="row__statusline">
+                  <span className="row__status-label">类型</span>
+                  <span className="row__status-value">子任务</span>
+                </p>
+              )}
+              {todo.noteId && (
+                <p className="row__statusline">
+                  <span className="row__status-label">上下文</span>
+                  <span className="row__status-value">关联笔记</span>
+                </p>
+              )}
+              {todo.completedAt !== undefined && (
+                <p className="row__statusline">
+                  <span className="row__status-label">完成于</span>
+                  <span className="row__status-value">{dayjs(todo.completedAt).format('M月D日 HH:mm')}</span>
+                </p>
+              )}
             </div>
             {todo.attachments.length > 0 && (
               <div className="row__group row__group--attachments">
@@ -499,12 +566,12 @@ function DayList({
     ...heldUpcoming
   ].sort(
     (a, b) =>
-      anchorTime(a) - anchorTime(b) ||
+      (anchorTime(a) ?? Number.MAX_SAFE_INTEGER) - (anchorTime(b) ?? Number.MAX_SAFE_INTEGER) ||
       a.createdAt - b.createdAt ||
       a.id.localeCompare(b.id)
   )
   const upcomingInsert = today
-    ? displayUpcoming.findIndex((todo) => anchorTime(todo) > now)
+    ? displayUpcoming.findIndex((todo) => (anchorTime(todo) ?? Number.MAX_SAFE_INTEGER) > now)
     : -1
   const timelineIndex = upcomingInsert === -1 ? displayUpcoming.length : upcomingInsert
 

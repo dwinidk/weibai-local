@@ -1,29 +1,63 @@
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { Attachment, CreateTodoInput, Todo, TodoStatus, UpdateTodoPatch } from '../../shared/todo'
+import type {
+  Attachment,
+  CreateTodoInput,
+  Todo,
+  TodoListQuery,
+  TodoPriority,
+  TodoRecurrence,
+  TodoStatus,
+  UpdateTodoPatch
+} from '../../shared/todo'
 import type { McpActivity, McpActivityAction } from '../../shared/types'
 import { dayRange } from '../../shared/time'
+import { getDisplayState } from '../../shared/derive'
 import {
   AttachmentError,
   importAttachments,
   removeImportedAttachments
 } from '../../core/attachments'
-import { TodoNotFoundError, TodoValidationError } from '../../core/errors'
+import {
+  TodoConflictError,
+  TodoNotFoundError,
+  TodoValidationError
+} from '../../core/errors'
 import type { TodoStore } from '../../core/store'
-import { formatLocalIso, parseDayArg, parseZonedIso } from './time-args'
+import {
+  formatLocalIso,
+  formatTaskTime,
+  parseDayArg,
+  parseTaskTimeArg,
+  parseZonedIso
+} from './time-args'
 
 const statusSchema = z.enum(['pending', 'done', 'cancelled'], {
   error: '状态只能是 pending、done 或 cancelled'
 })
+const prioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)], {
+  error: 'priority 只能是 0、1、2、3'
+})
+const viewSchema = z.enum(['inbox', 'today', 'upcoming', 'overdue', 'open', 'completed', 'all', 'trash'])
+const recurrenceSchema = z.object({
+  frequency: z.enum(['daily', 'weekly', 'monthly']),
+  interval: z.number().int().min(1).max(365).default(1),
+  weekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional()
+})
 
 export const listTodosInput = z
   .object({
-    date: z.string().min(1).optional(),
-    from: z.string().min(1).optional(),
-    to: z.string().min(1).optional(),
+    view: viewSchema.optional().describe('语义视图：inbox/today/upcoming/overdue/open/completed/all/trash'),
+    date: z.string().min(1).optional().describe('查看某一天 YYYY-MM-DD'),
+    from: z.string().min(1).optional().describe('时间范围起（带时区 ISO）'),
+    to: z.string().min(1).optional().describe('时间范围止（带时区 ISO）'),
     status: statusSchema.optional(),
-    keyword: z.string().max(200).optional()
+    keyword: z.string().max(200).optional().describe('跨日期搜索标题与描述'),
+    priority: prioritySchema.optional(),
+    parentId: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    cursor: z.string().optional()
   })
   .superRefine((value, ctx) => {
     if (value.date !== undefined && (value.from !== undefined || value.to !== undefined)) {
@@ -32,7 +66,17 @@ export const listTodosInput = z
     if ((value.from === undefined) !== (value.to === undefined)) {
       ctx.addIssue({ code: 'custom', message: 'from 与 to 需要同时提供' })
     }
+    if (value.view !== undefined && (value.date !== undefined || value.from !== undefined || value.to !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'view 不能与 date/from/to 同时使用' })
+    }
   })
+
+export const getTodoInput = z.object({
+  id: z.string().min(1, '缺少待办 id'),
+  includeDeleted: z.boolean().optional().describe('是否允许读取回收站中的待办')
+})
+
+export const getTodoOverviewInput = z.object({})
 
 export const createTodoInput = z
   .object({
@@ -41,7 +85,14 @@ export const createTodoInput = z
     description: z.string().max(5000, '描述最长 5000 字').optional(),
     startAt: z.string().min(1).optional(),
     endAt: z.string().min(1).optional(),
-    dueAt: z.string().min(1).optional(),
+    scheduledFor: z.string().min(1).optional().describe('计划何时做；YYYY-MM-DD 或带时区 ISO'),
+    dueAt: z.string().min(1).optional().describe('最晚何时完成；YYYY-MM-DD 或带时区 ISO'),
+    remindAt: z.string().min(1).optional().describe('提醒时间，带时区 ISO 8601'),
+    priority: prioritySchema.optional(),
+    parentId: z.string().min(1).optional(),
+    noteId: z.string().min(1).max(128).optional(),
+    recurrence: recurrenceSchema.optional().describe('简单重复：daily/weekly/monthly'),
+    idempotencyKey: z.string().trim().min(1).max(200).optional().describe('幂等键；重试同键不会重复创建'),
     attachments: z.array(z.string().min(1)).max(10, '最多 10 张附件').optional()
   })
   .superRefine((value, ctx) => {
@@ -52,27 +103,35 @@ export const createTodoInput = z
       if (value.endAt === undefined) {
         ctx.addIssue({ code: 'custom', path: ['endAt'], message: '事件需要结束时间 endAt' })
       }
-      if (value.dueAt !== undefined) {
-        ctx.addIssue({ code: 'custom', path: ['dueAt'], message: '事件不支持截止时间' })
+      if (value.dueAt !== undefined || value.scheduledFor !== undefined || value.recurrence !== undefined) {
+        ctx.addIssue({ code: 'custom', message: '事件不支持计划时间、截止时间或重复规则' })
       }
-    } else {
-      if (value.dueAt === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['dueAt'], message: '任务需要截止时间 dueAt' })
+      if (value.parentId !== undefined) {
+        ctx.addIssue({ code: 'custom', message: '事件不能作为子任务' })
       }
-      if (value.startAt !== undefined || value.endAt !== undefined) {
-        ctx.addIssue({ code: 'custom', message: '任务不支持开始/结束时间' })
-      }
+    } else if (value.startAt !== undefined || value.endAt !== undefined) {
+      ctx.addIssue({ code: 'custom', message: '任务不支持开始/结束时间，请使用 scheduledFor/dueAt' })
+    }
+    if (value.recurrence !== undefined && value.scheduledFor === undefined && value.dueAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['recurrence'], message: '重复任务需要计划时间或截止时间' })
     }
   })
 
 export const updateTodoInput = z
   .object({
     id: z.string().min(1, '缺少待办 id'),
+    expectedVersion: z.number().int().positive().optional().describe('乐观并发版本；不一致时返回最新快照'),
     title: z.string().trim().min(1, '标题不能为空').max(200, '标题最长 200 字').optional(),
     description: z.string().max(5000, '描述最长 5000 字').optional(),
     startAt: z.string().min(1).optional(),
     endAt: z.string().min(1).optional(),
-    dueAt: z.string().min(1).optional(),
+    scheduledFor: z.string().min(1).nullable().optional(),
+    dueAt: z.string().min(1).nullable().optional(),
+    remindAt: z.string().min(1).nullable().optional(),
+    priority: prioritySchema.optional(),
+    parentId: z.string().min(1).nullable().optional(),
+    noteId: z.string().min(1).max(128).nullable().optional(),
+    recurrence: recurrenceSchema.nullable().optional(),
     status: statusSchema.optional(),
     attachments: z.array(z.string().min(1)).max(10, '最多 10 张附件').optional()
   })
@@ -82,7 +141,13 @@ export const updateTodoInput = z
       value.description,
       value.startAt,
       value.endAt,
+      value.scheduledFor,
       value.dueAt,
+      value.remindAt,
+      value.priority,
+      value.parentId,
+      value.noteId,
+      value.recurrence,
       value.status,
       value.attachments
     ]
@@ -93,18 +158,25 @@ export const updateTodoInput = z
 
 export const setStatusInput = z.object({
   id: z.string().min(1, '缺少待办 id'),
-  status: statusSchema
+  status: statusSchema,
+  expectedVersion: z.number().int().positive().optional()
 })
 
 export const deleteTodoInput = z.object({
   id: z.string().min(1, '缺少待办 id')
 })
 
+export const restoreTodoInput = z.object({
+  id: z.string().min(1, '缺少待办 id')
+})
+
 export type ListTodosArgs = z.infer<typeof listTodosInput>
+export type GetTodoArgs = z.infer<typeof getTodoInput>
 export type CreateTodoArgs = z.infer<typeof createTodoInput>
 export type UpdateTodoArgs = z.infer<typeof updateTodoInput>
 export type SetStatusArgs = z.infer<typeof setStatusInput>
 export type DeleteTodoArgs = z.infer<typeof deleteTodoInput>
+export type RestoreTodoArgs = z.infer<typeof restoreTodoInput>
 
 export interface ToolHooks {
   onActivity(activity: McpActivity): void
@@ -113,10 +185,13 @@ export interface ToolHooks {
 
 export interface TodoToolHandlers {
   listTodos(args: ListTodosArgs): Promise<CallToolResult>
+  getTodo(args: GetTodoArgs): Promise<CallToolResult>
+  getOverview(): Promise<CallToolResult>
   createTodo(args: CreateTodoArgs): Promise<CallToolResult>
   updateTodo(args: UpdateTodoArgs): Promise<CallToolResult>
   setStatus(args: SetStatusArgs): Promise<CallToolResult>
   deleteTodo(args: DeleteTodoArgs): Promise<CallToolResult>
+  restoreTodo(args: RestoreTodoArgs): Promise<CallToolResult>
 }
 
 interface PublicTodo {
@@ -125,13 +200,24 @@ interface PublicTodo {
   title: string
   description: string
   status: TodoStatus
+  priority: TodoPriority
   source: string
+  version: number
+  scheduledFor?: string
+  dueAt?: string
   startAt?: string
   endAt?: string
-  dueAt?: string
+  remindAt?: string
+  recurrence?: TodoRecurrence
+  parentId?: string
+  noteId?: string
   attachments: { id: string; file: string; addedAt: string }[]
   createdAt: string
   updatedAt: string
+  completedAt?: string
+  deletedAt?: string
+  displayState: string
+  isOverdue: boolean
 }
 
 const STATUS_ACTIVITY: Record<TodoStatus, McpActivityAction> = {
@@ -140,36 +226,102 @@ const STATUS_ACTIVITY: Record<TodoStatus, McpActivityAction> = {
   cancelled: 'cancel'
 }
 
+export function localTimezoneName(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
+  } catch {
+    return 'Local'
+  }
+}
+
 export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoToolHandlers {
   return {
     async listTodos(args) {
       try {
         const now = hooks.now()
-        let from: number
-        let to: number
-        let range: Record<string, string>
-        if (args.from !== undefined && args.to !== undefined) {
-          from = parseZonedIso(args.from, 'from')
-          to = parseZonedIso(args.to, 'to')
-          if (from >= to) throw new TodoValidationError('from 必须早于 to')
-          range = { from: formatLocalIso(from), to: formatLocalIso(to) }
-        } else {
-          const day = parseDayArg(args.date ?? formatToday(now), 'date')
-          const dayBounds = dayRange(day)
-          from = dayBounds.from
-          to = dayBounds.to
-          range = { date: day, from: formatLocalIso(from), to: formatLocalIso(to) }
-        }
-        const todos = store.list({
-          from,
-          to,
+        const query: TodoListQuery = {
           status: args.status,
-          keyword: args.keyword
+          keyword: args.keyword,
+          priority: args.priority,
+          parentId: args.parentId,
+          limit: args.limit,
+          cursor: args.cursor,
+          now
+        }
+        let range: Record<string, string> | null = null
+        if (args.from !== undefined && args.to !== undefined) {
+          const from = parseZonedIso(args.from, 'from')
+          const to = parseZonedIso(args.to, 'to')
+          if (from >= to) throw new TodoValidationError('from 必须早于 to')
+          query.from = from
+          query.to = to
+          range = { from: formatLocalIso(from), to: formatLocalIso(to) }
+        } else if (args.date !== undefined) {
+          const day = parseDayArg(args.date, 'date')
+          const bounds = dayRange(day)
+          query.from = bounds.from
+          query.to = bounds.to
+          range = { date: day, from: formatLocalIso(bounds.from), to: formatLocalIso(bounds.to) }
+        } else if (args.view !== undefined) {
+          query.view = args.view
+        } else if (args.keyword && args.keyword.trim()) {
+          query.view = 'all'
+        } else if (args.status !== undefined && args.status !== 'pending') {
+          query.view = 'all'
+        } else {
+          query.view = 'open'
+        }
+        const result = store.queryTodos(query)
+        hooks.onActivity({ at: now, action: 'list', title: args.keyword?.trim() ? '待办搜索' : '待办列表' })
+        return ok({
+          view: query.view ?? null,
+          range,
+          now: formatLocalIso(now),
+          timezone: localTimezoneName(),
+          count: result.todos.length,
+          total: result.total,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          todos: result.todos.map((todo) => toPublicTodo(todo, now))
         })
-        hooks.onActivity({ at: now, action: 'list', title: '待办列表' })
-        return ok({ count: todos.length, range, todos: todos.map(toPublicTodo) })
       } catch (err) {
-        return fail(describeError(err))
+        return failError(err, hooks.now())
+      }
+    },
+
+    async getTodo(args) {
+      try {
+        const now = hooks.now()
+        const todo = store.get(args.id)
+        if (!todo) throw new TodoNotFoundError(args.id)
+        if (todo.deletedAt !== undefined && !args.includeDeleted) {
+          throw new TodoValidationError('该待办在回收站中；如确需读取请传 includeDeleted=true，或先恢复')
+        }
+        hooks.onActivity({ at: now, action: 'list', title: todo.title })
+        return ok({ now: formatLocalIso(now), timezone: localTimezoneName(), todo: toPublicTodo(todo, now) })
+      } catch (err) {
+        return failError(err, hooks.now())
+      }
+    },
+
+    async getOverview() {
+      try {
+        const now = hooks.now()
+        const overview = store.overview(now, localTimezoneName())
+        hooks.onActivity({ at: now, action: 'list', title: '待办概览' })
+        return ok({
+          now: formatLocalIso(overview.now),
+          timezone: overview.timezone,
+          inbox: overview.inbox,
+          today: overview.today,
+          upcoming: overview.upcoming,
+          overdue: overview.overdue,
+          open: overview.open,
+          completedThisWeek: overview.completedThisWeek,
+          trash: overview.trash
+        })
+      } catch (err) {
+        return failError(err, hooks.now())
       }
     },
 
@@ -178,37 +330,72 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
       let committed = false
       try {
         const now = hooks.now()
+        if (args.idempotencyKey) {
+          const existing = store.findByIdempotencyKey(args.idempotencyKey)
+          if (existing) {
+            return ok({
+              now: formatLocalIso(now),
+              deduplicated: true,
+              todo: toPublicTodo(existing, now)
+            })
+          }
+        }
         imported =
           args.attachments !== undefined && args.attachments.length > 0
             ? await importAttachments(store, args.attachments, now)
             : undefined
-        const description = args.description
-        const input: CreateTodoInput =
-          args.kind === 'event'
-            ? {
-                kind: 'event',
-                title: args.title,
-                description,
-                startAt: parseZonedIso(args.startAt ?? '', 'startAt'),
-                endAt: parseZonedIso(args.endAt ?? '', 'endAt'),
-                attachments: imported,
-                source: 'mcp'
-              }
-            : {
-                kind: 'task',
-                title: args.title,
-                description,
-                dueAt: parseZonedIso(args.dueAt ?? '', 'dueAt'),
-                attachments: imported,
-                source: 'mcp'
-              }
+        const common = {
+          title: args.title,
+          description: args.description,
+          attachments: imported,
+          source: 'mcp' as const,
+          priority: args.priority,
+          remindAt:
+            args.remindAt !== undefined ? parseZonedIso(args.remindAt, 'remindAt') : undefined,
+          parentId: args.parentId,
+          noteId: args.noteId,
+          idempotencyKey: args.idempotencyKey
+        }
+        let input: CreateTodoInput
+        if (args.kind === 'event') {
+          input = {
+            ...common,
+            kind: 'event',
+            startAt: parseZonedIso(args.startAt ?? '', 'startAt'),
+            endAt: parseZonedIso(args.endAt ?? '', 'endAt')
+          }
+        } else {
+          const scheduled =
+            args.scheduledFor !== undefined
+              ? parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
+              : undefined
+          const due =
+            args.dueAt !== undefined ? parseTaskTimeArg(args.dueAt, 'dueAt', 'due') : undefined
+          input = {
+            ...common,
+            kind: 'task',
+            scheduledFor: scheduled?.value,
+            scheduledAllDay: scheduled?.allDay,
+            dueAt: due?.value,
+            dueAllDay: due?.allDay,
+            recurrence: args.recurrence
+          }
+        }
         const todo = await store.create(input)
         committed = true
+        if (
+          imported &&
+          imported.length > 0 &&
+          !imported.every((attachment) => todo.attachments.some((kept) => kept.id === attachment.id))
+        ) {
+          // 并发重试命中幂等键时，新复制的附件未被任务使用，立即回滚。
+          await removeImportedAttachments(store, imported)
+        }
         hooks.onActivity({ at: now, action: 'create', title: todo.title })
-        return ok({ todo: toPublicTodo(todo) })
+        return ok({ now: formatLocalIso(now), todo: toPublicTodo(todo, now) })
       } catch (err) {
         if (!committed && imported) await removeImportedAttachments(store, imported)
-        return fail(describeError(err))
+        return failError(err, hooks.now())
       }
     },
 
@@ -221,31 +408,55 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
         if (args.title !== undefined) patch.title = args.title
         if (args.description !== undefined) patch.description = args.description
         if (args.status !== undefined) patch.status = args.status
+        if (args.priority !== undefined) patch.priority = args.priority
         if (args.startAt !== undefined) patch.startAt = parseZonedIso(args.startAt, 'startAt')
         if (args.endAt !== undefined) patch.endAt = parseZonedIso(args.endAt, 'endAt')
-        if (args.dueAt !== undefined) patch.dueAt = parseZonedIso(args.dueAt, 'dueAt')
+        if (args.scheduledFor !== undefined) {
+          if (args.scheduledFor === null) patch.scheduledFor = null
+          else {
+            const parsed = parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
+            patch.scheduledFor = parsed.value
+            patch.scheduledAllDay = parsed.allDay
+          }
+        }
+        if (args.dueAt !== undefined) {
+          if (args.dueAt === null) patch.dueAt = null
+          else {
+            const parsed = parseTaskTimeArg(args.dueAt, 'dueAt', 'due')
+            patch.dueAt = parsed.value
+            patch.dueAllDay = parsed.allDay
+          }
+        }
+        if (args.remindAt !== undefined) {
+          patch.remindAt = args.remindAt === null ? null : parseZonedIso(args.remindAt, 'remindAt')
+        }
+        if (args.parentId !== undefined) patch.parentId = args.parentId
+        if (args.noteId !== undefined) patch.noteId = args.noteId
+        if (args.recurrence !== undefined) patch.recurrence = args.recurrence
         if (args.attachments !== undefined) {
           imported = await importAttachments(store, args.attachments, now)
           patch.attachments = imported
         }
-        const todo = await store.update(args.id, patch)
+        const todo = await store.update(args.id, patch, { expectedVersion: args.expectedVersion })
         committed = true
         hooks.onActivity({ at: now, action: 'update', title: todo.title })
-        return ok({ todo: toPublicTodo(todo) })
+        return ok({ now: formatLocalIso(now), todo: toPublicTodo(todo, now) })
       } catch (err) {
         if (!committed && imported) await removeImportedAttachments(store, imported)
-        return fail(describeError(err))
+        return failError(err, hooks.now())
       }
     },
 
     async setStatus(args) {
       try {
         const now = hooks.now()
-        const todo = await store.setStatus(args.id, args.status)
+        const todo = await store.setStatus(args.id, args.status, {
+          expectedVersion: args.expectedVersion
+        })
         hooks.onActivity({ at: now, action: STATUS_ACTIVITY[todo.status], title: todo.title })
-        return ok({ todo: toPublicTodo(todo) })
+        return ok({ now: formatLocalIso(now), todo: toPublicTodo(todo, now) })
       } catch (err) {
-        return fail(describeError(err))
+        return failError(err, hooks.now())
       }
     },
 
@@ -256,9 +467,23 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
         if (!existing) throw new TodoNotFoundError(args.id)
         await store.delete(args.id)
         hooks.onActivity({ at: now, action: 'delete', title: existing.title })
-        return ok({ deleted: true, id: args.id })
+        return ok({ deleted: true, trashed: true, id: args.id })
       } catch (err) {
-        return fail(describeError(err))
+        return failError(err, hooks.now())
+      }
+    },
+
+    async restoreTodo(args) {
+      try {
+        const now = hooks.now()
+        const existing = store.get(args.id)
+        if (!existing) throw new TodoNotFoundError(args.id)
+        await store.restore(args.id)
+        const todo = store.get(args.id) ?? existing
+        hooks.onActivity({ at: now, action: 'restore', title: todo.title })
+        return ok({ restored: true, todo: toPublicTodo(todo, now) })
+      } catch (err) {
+        return failError(err, hooks.now())
       }
     }
   }
@@ -272,7 +497,7 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
     {
       title: '查询待办',
       description:
-        '查询某一天（date）或某个时间范围（from/to）的待办，可按状态和关键字过滤。时间返回本地时区 ISO 8601。',
+        '按语义视图（inbox/today/upcoming/overdue/open/completed/all/trash）、某天或时间范围查询待办；keyword 为跨日期搜索。不传条件时返回全部未完成，不再默认只看今天。返回总数与分页游标。',
       inputSchema: listTodosInput,
       annotations: { readOnlyHint: true }
     },
@@ -280,11 +505,34 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
   )
 
   server.registerTool(
+    'get_todo',
+    {
+      title: '读取单条待办',
+      description: '按 id 读取一条待办，包含完成时间、版本号和派生显示状态。',
+      inputSchema: getTodoInput,
+      annotations: { readOnlyHint: true }
+    },
+    (args) => handlers.getTodo(args)
+  )
+
+  server.registerTool(
+    'get_todo_overview',
+    {
+      title: '待办概览',
+      description:
+        '一次返回收集箱、今天、即将到来、已逾期、全部未完成、本周已完成与回收站数量；适合每次对话开始先了解全局。',
+      inputSchema: getTodoOverviewInput,
+      annotations: { readOnlyHint: true }
+    },
+    () => handlers.getOverview()
+  )
+
+  server.registerTool(
     'create_todo',
     {
       title: '新建待办',
       description:
-        '创建事件（event，startAt/endAt，不可跨天）或任务（task，dueAt）。时间使用带时区的 ISO 8601。attachments 为图片绝对路径数组。',
+        '创建事件（event，startAt/endAt，不可跨天）或任务（task，scheduledFor 计划何时做、dueAt 最晚何时完成，均可省略表示收集箱）。日期可用 YYYY-MM-DD（全天）或带时区 ISO。可带 priority、remindAt、parentId、noteId、recurrence、idempotencyKey。',
       inputSchema: createTodoInput
     },
     (args) => handlers.createTodo(args)
@@ -294,7 +542,8 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
     'update_todo',
     {
       title: '更新待办',
-      description: '按 id 更新标题、描述、时间、状态或附件（附件为绝对路径数组，会替换原有附件）。',
+      description:
+        '按 id 更新字段；传 null 可清空 scheduledFor/dueAt/remindAt/parentId/noteId/recurrence。建议传 expectedVersion，不一致会返回最新快照。',
       inputSchema: updateTodoInput
     },
     (args) => handlers.updateTodo(args)
@@ -304,7 +553,7 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
     'set_status',
     {
       title: '设置状态',
-      description: '把待办状态设为 pending、done 或 cancelled。',
+      description: '把待办状态设为 pending、done 或 cancelled；完成时写入 completedAt。建议传 expectedVersion。',
       inputSchema: setStatusInput
     },
     (args) => handlers.setStatus(args)
@@ -313,20 +562,23 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
   server.registerTool(
     'delete_todo',
     {
-      title: '删除待办',
-      description: '按 id 删除待办及其附件文件。',
+      title: '移入回收站',
+      description: '把待办软删除到回收站，保留数据与附件，可用 restore_todo 恢复。',
       inputSchema: deleteTodoInput,
       annotations: { destructiveHint: true }
     },
     (args) => handlers.deleteTodo(args)
   )
-}
 
-function formatToday(now: number): string {
-  const date = new Date(now)
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+  server.registerTool(
+    'restore_todo',
+    {
+      title: '恢复待办',
+      description: '从回收站恢复一条待办。',
+      inputSchema: restoreTodoInput
+    },
+    (args) => handlers.restoreTodo(args)
+  )
 }
 
 function ok(payload: unknown): CallToolResult {
@@ -342,6 +594,29 @@ function fail(message: string): CallToolResult {
   }
 }
 
+function failError(err: unknown, now: number): CallToolResult {
+  if (err instanceof TodoConflictError) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              code: 'conflict',
+              message: err.message,
+              latest: toPublicTodo(err.latest, now)
+            },
+            null,
+            2
+          )
+        }
+      ]
+    }
+  }
+  return fail(describeError(err))
+}
+
 function describeError(err: unknown): string {
   if (
     err instanceof AttachmentError ||
@@ -354,24 +629,43 @@ function describeError(err: unknown): string {
   return String(err)
 }
 
-function toPublicTodo(todo: Todo): PublicTodo {
+function toPublicTodo(todo: Todo, now: number): PublicTodo {
+  const state = getDisplayState(todo, now)
   const base: PublicTodo = {
     id: todo.id,
     kind: todo.kind,
     title: todo.title,
     description: todo.description,
     status: todo.status,
+    priority: todo.priority,
     source: todo.source,
+    version: todo.version,
     attachments: todo.attachments.map((attachment) => ({
       id: attachment.id,
       file: attachment.file,
       addedAt: formatLocalIso(attachment.addedAt)
     })),
     createdAt: formatLocalIso(todo.createdAt),
-    updatedAt: formatLocalIso(todo.updatedAt)
+    updatedAt: formatLocalIso(todo.updatedAt),
+    displayState: state,
+    isOverdue: state === 'overdue'
   }
+  if (todo.completedAt !== undefined) base.completedAt = formatLocalIso(todo.completedAt)
+  if (todo.deletedAt !== undefined) base.deletedAt = formatLocalIso(todo.deletedAt)
+  if (todo.remindAt !== undefined) base.remindAt = formatLocalIso(todo.remindAt)
+  if (todo.parentId !== undefined) base.parentId = todo.parentId
+  if (todo.noteId !== undefined) base.noteId = todo.noteId
   if (todo.kind === 'event') {
     return { ...base, startAt: formatLocalIso(todo.startAt), endAt: formatLocalIso(todo.endAt) }
   }
-  return { ...base, dueAt: formatLocalIso(todo.dueAt) }
+  if (todo.scheduledFor !== undefined) {
+    const formatted = formatTaskTime(todo.scheduledFor, todo.scheduledAllDay)
+    if (formatted !== undefined) base.scheduledFor = formatted
+  }
+  if (todo.dueAt !== undefined) {
+    const formatted = formatTaskTime(todo.dueAt, todo.dueAllDay)
+    if (formatted !== undefined) base.dueAt = formatted
+  }
+  if (todo.recurrence !== undefined) base.recurrence = todo.recurrence
+  return base
 }

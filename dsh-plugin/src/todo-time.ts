@@ -5,6 +5,7 @@ export type TodoTimeStatus = 'pending' | 'done' | 'cancelled'
 export interface TodoTimeLike {
   kind: 'event' | 'task'
   status: TodoTimeStatus
+  scheduledFor?: number
   dueAt?: number
   startAt?: number
   endAt?: number
@@ -44,9 +45,12 @@ function validTimestamp(value: number | undefined): number | null {
 }
 
 export function anchorTime(todo: TodoTimeLike): number | null {
-  const primary = todo.kind === 'event' ? todo.startAt : todo.dueAt
-  const fallback = todo.kind === 'event' ? todo.dueAt : todo.startAt
-  return validTimestamp(primary) ?? validTimestamp(fallback)
+  if (todo.kind === 'event') return validTimestamp(todo.startAt) ?? validTimestamp(todo.dueAt)
+  return (
+    validTimestamp(todo.scheduledFor) ??
+    validTimestamp(todo.dueAt) ??
+    validTimestamp(todo.startAt)
+  )
 }
 
 /** Local-calendar YYYY-MM-DD; intentionally avoids toISOString via UTC. */
@@ -176,10 +180,20 @@ export function todoCreatePayload(
   title: string,
   scope: TodoTimeScope,
   selectedDay: string
-): { title: string; dueAt?: number } {
-  const payload: { title: string; dueAt?: number } = { title }
-  if (scope === 'day') payload.dueAt = endOfDayTimestamp(selectedDay)
+): { title: string; scheduledFor?: number; scheduledAllDay?: boolean } {
+  const payload: { title: string; scheduledFor?: number; scheduledAllDay?: boolean } = { title }
+  // 按日视图新增 = 计划在这一天做，而不是设置硬截止。
+  if (scope === 'day') {
+    payload.scheduledFor = dayStartTimestamp(selectedDay)
+    payload.scheduledAllDay = true
+  }
   return payload
+}
+
+export function dayStartTimestamp(day: string): number {
+  const date = parseDayKey(day)
+  if (!date) return Date.now()
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0).getTime()
 }
 
 export function filterTodosByDay<T extends TodoTimeLike>(todos: readonly T[], day: string): T[] {

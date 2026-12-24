@@ -10,6 +10,13 @@ interface ViewToolbarProps {
   searchButtonRef?: Ref<HTMLButtonElement>
 }
 
+const TABS: ReadonlyArray<{ id: HomeView; label: string }> = [
+  { id: 'day', label: '日' },
+  { id: 'month', label: '月' },
+  { id: 'inbox', label: '收集箱' },
+  { id: 'trash', label: '回收站' }
+]
+
 export default function ViewToolbar({
   view,
   searchOpen,
@@ -20,24 +27,18 @@ export default function ViewToolbar({
   return (
     <div className="view-toolbar">
       <div className="view-tabs" role="tablist" aria-label="视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={view === 'day'}
-          className={`view-tab${view === 'day' ? ' is-active' : ''}`}
-          onClick={() => onSelectView('day')}
-        >
-          日
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={view === 'month'}
-          className={`view-tab${view === 'month' ? ' is-active' : ''}`}
-          onClick={() => onSelectView('month')}
-        >
-          月
-        </button>
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={view === tab.id}
+            className={`view-tab${view === tab.id ? ' is-active' : ''}`}
+            onClick={() => onSelectView(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
       <button
         type="button"

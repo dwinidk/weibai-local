@@ -673,3 +673,87 @@
   line-height: 1.45;
   color: var(--text-tertiary);
 }
+
+
+/* 计划 / 截止 / 提醒 / 重复 */
+.composer-toggles,
+.composer-deadline__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 10.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.composer-check--inline {
+  padding: 3px 8px;
+  font-size: 10px;
+}
+
+.composer-check input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--green-dark);
+}
+
+.composer__native,
+.composer__select {
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  color-scheme: light;
+}
+
+[data-theme='night'] .composer__native,
+[data-theme='night'] .composer__select {
+  color-scheme: dark;
+}
+
+.composer__native--wide {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.composer__select {
+  min-width: 112px;
+}
+
+.composer-repeat-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.composer-repeat-interval input {
+  width: 48px;
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: center;
+}

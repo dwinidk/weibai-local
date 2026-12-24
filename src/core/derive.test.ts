@@ -8,7 +8,7 @@ import {
   sortByAnchor
 } from '../shared/derive'
 import { dayKey, dayRange, monthRange, startOfLocalDay } from '../shared/time'
-import type { EventTodo, TaskTodo, Todo } from './schema'
+import type { EventTodo, TaskTodo } from './schema'
 
 const ts = (year: number, month: number, day: number, hour = 0, minute = 0): number =>
   new Date(year, month - 1, day, hour, minute).valueOf()
@@ -18,17 +18,19 @@ function task(
   dueAt: number,
   status: TaskTodo['status'] = 'pending',
   createdAt = 0
-): Todo {
+): TaskTodo {
   return {
     id,
     kind: 'task',
     title: 't',
     description: '',
     status,
+    priority: 0,
     attachments: [],
     source: 'manual',
     createdAt,
     updatedAt: createdAt,
+    version: 1,
     dueAt
   }
 }
@@ -39,17 +41,19 @@ function event(
   endAt: number,
   status: EventTodo['status'] = 'pending',
   createdAt = 0
-): Todo {
+): EventTodo {
   return {
     id,
     kind: 'event',
     title: 't',
     description: '',
     status,
+    priority: 0,
     attachments: [],
     source: 'manual',
     createdAt,
     updatedAt: createdAt,
+    version: 1,
     startAt,
     endAt
   }
@@ -81,6 +85,11 @@ describe('getDisplayState', () => {
     expect(getDisplayState(todo, start)).toBe('pending')
     expect(getDisplayState(todo, start + 1)).toBe('overdue')
   })
+
+  it('只有计划日没有截止日时不会自动过期', () => {
+    const todo: TaskTodo = { ...task('t', start), dueAt: undefined, scheduledFor: start - 86_400_000 }
+    expect(getDisplayState(todo, start)).toBe('pending')
+  })
 })
 
 describe('calcProgress', () => {
@@ -105,6 +114,13 @@ describe('sortByAnchor', () => {
     const b = task('b', ts(2026, 5, 20, 9), 'pending', 200)
     const c = task('c', ts(2026, 5, 20, 9), 'pending', 100)
     expect(sortByAnchor([b, a, c]).map((todo) => todo.id)).toEqual(['a', 'c', 'b'])
+  })
+
+  it('无日期任务排在后面，同时间按优先级', () => {
+    const undated = { ...task('undated', ts(2026, 5, 20, 9)), dueAt: undefined } as TaskTodo
+    const low = { ...task('low', ts(2026, 5, 20, 9)), priority: 1 as const }
+    const high = { ...task('high', ts(2026, 5, 20, 9)), priority: 3 as const }
+    expect(sortByAnchor([undated, low, high]).map((todo) => todo.id)).toEqual(['high', 'low', 'undated'])
   })
 })
 
