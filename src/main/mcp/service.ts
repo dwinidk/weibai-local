@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import http from 'node:http'
 import { join } from 'node:path'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer, type RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type {
   McpActivity,
@@ -21,6 +21,23 @@ import { buildMcpConfig, type McpConfigFiles } from './config'
 import type { KeyStore } from './key-store'
 import { registerNoteTools } from './note-tools'
 import { registerTodoTools } from './tools'
+import {
+  LOCAL_MCP_DOMAINS,
+  LOCAL_MCP_GUIDES,
+  LOCAL_MCP_HOT_TOOLS,
+  LOCAL_MCP_RESOURCES,
+  LOCAL_MCP_SYNTHETIC_TOOLS,
+  PLATFORM_INFO_TOOL_NAME,
+  annotateRegisteredTool,
+  buildInstructions,
+  describeRegisteredTool,
+  isLazyToolsEnabled,
+  platformInfoDescriptor,
+  registerCallTool,
+  registerPlatformInfoTool,
+  registerSearchTools,
+  type ToolDescriptor
+} from './toolface'
 
 const HOST = '127.0.0.1'
 const ENDPOINT_PATH = '/mcp'
@@ -49,6 +66,8 @@ export interface McpServiceOptions {
   portAttempts?: number
   /** 兼容旧版已复制配置的额外监听端口；默认仅在未指定 preferredPort 时启用。 */
   legacyPort?: number | null
+  /** 工具面分层（渐进披露）；缺省读取 MCP_LAZY_TOOLS，默认开。 */
+  lazyTools?: boolean
 }
 
 export class McpConfigError extends Error {
@@ -80,6 +99,7 @@ export class McpService {
   private httpServer: http.Server | null = null
   private legacyHttpServer: http.Server | null = null
   private readonly legacyPort: number | null
+  private readonly lazyTools: boolean
   private persistChain: Promise<void> = Promise.resolve()
   private disposed = false
 
@@ -92,6 +112,7 @@ export class McpService {
         : options.preferredPort === undefined
           ? LEGACY_MCP_PORT
           : null
+    this.lazyTools = options.lazyTools ?? isLazyToolsEnabled()
   }
 
   static async create(options: McpServiceOptions): Promise<McpService> {
@@ -320,20 +341,105 @@ export class McpService {
   }
 
   private createMcpServer(): McpServer {
+    const hasVault = Boolean(this.options.vault)
+    const anticipatedNames = [
+      ...LOCAL_MCP_DOMAINS['todo 待办'],
+      ...(hasVault ? LOCAL_MCP_DOMAINS['notes 笔记'] : []),
+      PLATFORM_INFO_TOOL_NAME
+    ]
+    const anticipated: ToolDescriptor[] = anticipatedNames.map((name) => ({ name }))
     const server = new McpServer(
       { name: 'weibai', version: this.options.appVersion },
-      { capabilities: { tools: {} } }
+      {
+        capabilities: { tools: {} },
+        instructions: buildInstructions(this.lazyTools, anticipated)
+      }
     )
-    registerTodoTools(server, this.options.store, {
+
+    // 现有注册函数直接把工具挂到 server.registerTool；这里用一个捕获代理同时收集
+    // 全部真实工具（含稍后被隐藏的非常驻工具），后续 search_tools / call_tool 共用。
+    const registered = new Map<string, RegisteredTool>()
+    const capture = new Proxy(server, {
+      get(target, property, receiver) {
+        if (property === 'registerTool') {
+          const register = target.registerTool.bind(target) as unknown as (
+            name: string,
+            config: unknown,
+            callback: unknown
+          ) => RegisteredTool
+          return (name: string, config: unknown, callback: unknown): RegisteredTool => {
+            const tool = register(name, config, callback)
+            registered.set(name, tool)
+            return tool
+          }
+        }
+        const value = Reflect.get(target, property, receiver) as unknown
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      }
+    }) as McpServer
+
+    registerTodoTools(capture, this.options.store, {
       now: () => Date.now(),
       onActivity: (activity) => this.recordActivity(activity)
     })
     if (this.options.vault) {
-      registerNoteTools(server, this.options.vault, {
+      registerNoteTools(capture, this.options.vault, {
         now: () => Date.now(),
         onActivity: (activity) => this.recordActivity(activity)
       })
     }
+
+    for (const [name, tool] of registered) annotateRegisteredTool(name, tool)
+    const businessCatalog = [...registered.entries()].map(([name, tool]) =>
+      describeRegisteredTool(name, tool)
+    )
+    const hotExisting = LOCAL_MCP_HOT_TOOLS.filter(
+      (name) => name !== PLATFORM_INFO_TOOL_NAME && registered.has(name)
+    )
+    const visibleNames = new Set<string>([
+      ...hotExisting,
+      PLATFORM_INFO_TOOL_NAME,
+      ...(this.lazyTools ? LOCAL_MCP_SYNTHETIC_TOOLS : [])
+    ])
+    const catalog: ToolDescriptor[] = [...businessCatalog, platformInfoDescriptor]
+
+    registerPlatformInfoTool(capture, {
+      appVersion: this.options.appVersion,
+      lazyMode: this.lazyTools,
+      catalog,
+      visibleNames: [...visibleNames]
+    })
+
+    if (this.lazyTools) {
+      for (const [name, tool] of registered) {
+        if (!LOCAL_MCP_HOT_TOOLS.includes(name)) tool.disable()
+      }
+      registerSearchTools(server, { catalog, visibleNames })
+      registerCallTool(server, registered, catalog)
+    }
+
+    for (const resource of LOCAL_MCP_RESOURCES) {
+      const key = resource.uri.split('/').pop() ?? ''
+      server.registerResource(
+        resource.name,
+        resource.uri,
+        {
+          title: resource.title,
+          description: resource.description,
+          mimeType: 'text/markdown'
+        },
+        (uri) => ({
+          contents: [
+            {
+              uri: uri.href,
+              mimeType: 'text/markdown',
+              text: LOCAL_MCP_GUIDES[key]?.content ?? ''
+            }
+          ]
+        })
+      )
+    }
+
     return server
   }
 
@@ -345,7 +451,7 @@ export class McpService {
     this.lastSyncAt = now
     if (!this.hasEverConnected) this.hasEverConnected = true
     if (transitioned) {
-      const activity: McpActivity = { at: now, action: 'connect', title: 'AI 客户端' }
+      const activity: McpActivity = { at: now, action: 'connect', title: 'MCP 客户端' }
       this.activities.push(activity)
       this.options.emit({ type: 'called', calledAt: now, activity })
       void this.persistState()

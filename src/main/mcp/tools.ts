@@ -69,6 +69,10 @@ export const listTodosInput = z
       .enum(['default', 'due', 'scheduled', 'priority', 'created', 'updated', 'completed', 'title'])
       .optional()
       .describe('排序字段；默认按当前视图智能排序'),
+    detail: z
+      .enum(['full', 'brief'])
+      .optional()
+      .describe('brief 只返回 id/标题/状态/优先级/日期/关联/版本等调度必需字段（省略描述与附件数组），用于省上下文；默认 full'),
     order: z.enum(['asc', 'desc']).optional().describe('排序方向；不传则按字段默认方向'),
     limit: z.number().int().min(1).max(200).optional(),
     cursor: z.string().optional()
@@ -451,7 +455,10 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
           total: result.total,
           hasMore: result.hasMore,
           nextCursor: result.nextCursor,
-          todos: result.todos.map((todo) => toPublicTodo(todo, now))
+          detail: args.detail === 'brief' ? 'brief' : 'full',
+          todos: result.todos.map((todo) =>
+            args.detail === 'brief' ? toBriefTodo(todo, now) : toPublicTodo(todo, now)
+          )
         })
       } catch (err) {
         return failError(err, hooks.now())
@@ -708,7 +715,7 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
     {
       title: '查询待办',
       description:
-        '按语义视图（inbox/today/upcoming/overdue/open/completed/all/trash）、某天或时间范围查询待办；keyword 为跨日期搜索。不传条件时返回全部未完成，不再默认只看今天。返回总数与分页游标。',
+        '按语义视图（inbox/today/upcoming/overdue/open/completed/all/trash）、某天或时间范围查询待办；keyword 为跨日期搜索。不传条件时返回全部未完成，不再默认只看今天。返回总数与分页游标；detail="brief" 可只取调度必需字段以省上下文。',
       inputSchema: listTodosInput,
       annotations: { readOnlyHint: true }
     },
@@ -731,7 +738,7 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
     {
       title: '待办概览',
       description:
-        '一次返回收集箱、今天、即将到来、已逾期、全部未完成、本周已完成与回收站数量；适合每次对话开始先了解全局。',
+        '一次返回当前时间 now、时区 timezone，以及收集箱、今天、即将到来、已逾期、全部未完成、本周已完成与回收站数量；适合每次对话开始先调用，作为相对日期换算的时钟与全局概览。',
       inputSchema: getTodoOverviewInput,
       annotations: { readOnlyHint: true }
     },
@@ -827,8 +834,12 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
 }
 
 function ok(payload: unknown): CallToolResult {
+  const normalized =
+    typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+      ? { ok: true, ...(payload as Record<string, unknown>) }
+      : payload
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+    content: [{ type: 'text', text: JSON.stringify(normalized, null, 2) }]
   }
 }
 
@@ -848,6 +859,7 @@ function failError(err: unknown, now: number): CallToolResult {
           type: 'text',
           text: JSON.stringify(
             {
+              ok: false,
               code: 'conflict',
               message: err.message,
               latest: toPublicTodo(err.latest, now)
@@ -872,6 +884,41 @@ function describeError(err: unknown): string {
   }
   if (err instanceof Error) return err.message
   return String(err)
+}
+
+function toBriefTodo(todo: Todo, now: number): Record<string, unknown> {
+  const state = getDisplayState(todo, now)
+  const base: Record<string, unknown> = {
+    id: todo.id,
+    kind: todo.kind,
+    title: todo.title,
+    status: todo.status,
+    priority: todo.priority,
+    version: todo.version,
+    displayState: state,
+    isOverdue: state === 'overdue',
+    attachmentCount: todo.attachments.length
+  }
+  if (todo.completedAt !== undefined) base.completedAt = formatLocalIso(todo.completedAt)
+  if (todo.deletedAt !== undefined) base.deletedAt = formatLocalIso(todo.deletedAt)
+  if (todo.remindAt !== undefined) base.remindAt = formatLocalIso(todo.remindAt)
+  if (todo.parentId !== undefined) base.parentId = todo.parentId
+  if (todo.noteId !== undefined) base.noteId = todo.noteId
+  if (todo.kind === 'event') {
+    base.startAt = formatLocalIso(todo.startAt)
+    base.endAt = formatLocalIso(todo.endAt)
+    return base
+  }
+  if (todo.scheduledFor !== undefined) {
+    const formatted = formatTaskTime(todo.scheduledFor, todo.scheduledAllDay)
+    if (formatted !== undefined) base.scheduledFor = formatted
+  }
+  if (todo.dueAt !== undefined) {
+    const formatted = formatTaskTime(todo.dueAt, todo.dueAllDay)
+    if (formatted !== undefined) base.dueAt = formatted
+  }
+  if (todo.recurrence !== undefined) base.recurrence = todo.recurrence
+  return base
 }
 
 function toPublicTodo(todo: Todo, now: number): PublicTodo {

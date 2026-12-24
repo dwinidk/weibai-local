@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, describe, expect, it } from 'vitest'
+import { NoteVault } from '../../core/note-vault'
 import { TodoStore } from '../../core/store'
 import { generateKey, KeyStore, type KeyCipher } from './key-store'
 import {
@@ -50,7 +51,8 @@ async function occupy(port: number): Promise<Server> {
 async function setup(
   preferredPort: number,
   portAttempts = 5,
-  legacyPort?: number
+  legacyPort?: number,
+  extra: { lazyTools?: boolean; vault?: boolean } = {}
 ): Promise<{
   service: McpService
   store: TodoStore
@@ -63,16 +65,27 @@ async function setup(
   const keyStore = new KeyStore(join(store.dataDir, 'mcp-key.bin'), fakeCipher())
   await keyStore.init(KEY)
   const events: McpServiceEvent[] = []
+  let vault: NoteVault | undefined
+  if (extra.vault) {
+    vault = new NoteVault(store.dataDir)
+    await vault.init()
+    const activeVault = vault
+    cleanups.push(async () => {
+      await activeVault.dispose()
+    })
+  }
   const service = await McpService.create({
     dataDir: store.dataDir,
     appVersion: 'test',
     store,
+    ...(vault ? { vault } : {}),
     keyStore,
     bridgePath: join(root, 'bin', 'mcp-stdio.mjs'),
     emit: (event) => events.push(event),
     preferredPort,
     portAttempts,
-    ...(legacyPort !== undefined ? { legacyPort } : {})
+    ...(legacyPort !== undefined ? { legacyPort } : {}),
+    ...(extra.lazyTools !== undefined ? { lazyTools: extra.lazyTools } : {})
   })
   cleanups.push(async () => {
     await service.dispose()
@@ -133,15 +146,13 @@ describe('McpService', () => {
 
       const { tools } = await client.listTools()
       expect(tools.map((tool) => tool.name).sort()).toEqual([
-        'batch_create_todos',
-        'batch_delete_todos',
-        'batch_update_todos',
+        'call_tool',
         'create_todo',
-        'delete_todo',
         'get_todo',
         'get_todo_overview',
         'list_todos',
-        'restore_todo',
+        'platform_info',
+        'search_tools',
         'set_status',
         'update_todo'
       ])
@@ -174,6 +185,162 @@ describe('McpService', () => {
       await service.dispose()
       await expect(readFile(join(dataDir, 'mcp-connection.json'))).rejects.toThrow()
       expect(await waitPortFree(portBeforeDispose)).toBe(true)
+    },
+    30_000
+  )
+
+  it(
+    '工具面分层：常驻热集、search_tools / call_tool 与 platform_info',
+    async () => {
+      const port = await freePort()
+      const { service } = await setup(port, 5, undefined, { vault: true })
+      await service.start()
+      const client = new Client({ name: 'toolface-test', version: '0.1.0' })
+      cleanups.push(async () => {
+        await client.close().catch(() => undefined)
+      })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + port + '/mcp?key=' + KEY))
+      )
+
+      const visible = (await client.listTools()).tools
+      expect(visible.map((tool) => tool.name).sort()).toEqual([
+        'call_tool',
+        'create_note',
+        'create_todo',
+        'get_todo',
+        'get_todo_overview',
+        'list_notes',
+        'list_todos',
+        'platform_info',
+        'read_note',
+        'search_notes',
+        'search_tools',
+        'set_status',
+        'update_note',
+        'update_todo'
+      ])
+      expect(visible.every((tool) => tool.annotations?.openWorldHint === false)).toBe(true)
+
+      const init = client.getInstructions()
+      expect(init).toContain('未白不内置大模型')
+      expect(init).toContain('search_tools')
+      expect(init).toContain('get_todo_overview')
+
+      const info = readJson(await client.callTool({ name: 'platform_info', arguments: {} }))
+      expect(info).toMatchObject({ ok: true, embedded_llm: false, lazy_mode: true, total_tools: 23 })
+      expect(info.always_visible).toContain('platform_info')
+      expect(info.always_visible).toContain('search_tools')
+      expect(info.domains['todo 待办']).toHaveLength(11)
+      expect(info.domains['notes 笔记']).toHaveLength(11)
+      expect(info.resources).toHaveLength(3)
+
+      const resources = await client.listResources()
+      expect(resources.resources.map((item) => item.uri).sort()).toEqual([
+        'weibai://guide/notes',
+        'weibai://guide/todos',
+        'weibai://guide/toolface'
+      ])
+      const guide = await client.readResource({ uri: 'weibai://guide/todos' })
+      const guideText = guide.contents[0] && 'text' in guide.contents[0] ? guide.contents[0].text : ''
+      expect(guideText).toContain('scheduledFor')
+      expect(guideText).toContain('expectedVersion')
+
+      const brief = readJson(
+        await client.callTool({
+          name: 'search_tools',
+          arguments: { query: '一次批量新建多条待办', detail: 'brief' }
+        })
+      )
+      expect(brief.detail).toBe('brief')
+      const briefNames = (brief.domains as Array<{ tools: Array<{ name: string }> }>).flatMap((group) =>
+        group.tools.map((tool) => tool.name)
+      )
+      expect(briefNames).toContain('batch_create_todos')
+      expect(brief.domains[0].tools[0]).not.toHaveProperty('inputSchema')
+
+      const byName = readJson(
+        await client.callTool({
+          name: 'search_tools',
+          arguments: { names: ['batch_create_todos', 'list_todos', 'no_such_tool'] }
+        })
+      )
+      expect(byName.matched).toBe(1)
+      expect(byName.unknown_names).toEqual(['no_such_tool'])
+      expect(byName.already_visible.map((tool: { name: string }) => tool.name)).toContain('list_todos')
+      const lazyTool = byName.domains[0].tools[0]
+      expect(lazyTool.name).toBe('batch_create_todos')
+      expect(lazyTool.inputSchema.properties.todos).toBeTruthy()
+      expect(lazyTool.inputSchema.properties.todos.minItems).toBe(1)
+      expect(lazyTool.inputSchema.properties.todos.maxItems).toBe(50)
+
+      const called = await client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'batch_create_todos',
+          arguments: {
+            todos: [
+              { kind: 'task', title: '分层批量 A', idempotencyKey: 'lazy-a' },
+              { kind: 'task', title: '分层批量 B', priority: 3 }
+            ]
+          }
+        }
+      })
+      expect(called.isError).not.toBe(true)
+      const batch = readJson(called)
+      expect(batch.createdCount).toBe(2)
+      expect(batch.items).toHaveLength(2)
+
+      const invalid = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'batch_create_todos', arguments: { todos: [] } }
+      })
+      expect(invalid.isError).toBe(true)
+      const invalidPayload = readJson(invalid)
+      expect(invalidPayload).toMatchObject({ ok: false, code: 'INVALID_ARGUMENTS', tool: 'batch_create_todos' })
+      expect(invalidPayload.error).toContain('todos')
+
+      const missing = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'not_a_real_tool', arguments: {} }
+      })
+      expect(missing.isError).toBe(true)
+      expect(readJson(missing)).toMatchObject({ ok: false, code: 'TOOL_NOT_FOUND' })
+
+      const noteCall = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'create_note_folder', arguments: { folder: '分层测试' } }
+      })
+      expect(noteCall.isError).not.toBe(true)
+      expect(readJson(noteCall).folders).toBeTruthy()
+    },
+    30_000
+  )
+
+  it(
+    'MCP_LAZY_TOOLS=off 时退回完整扁平面与 resources',
+    async () => {
+      const port = await freePort()
+      const { service } = await setup(port, 5, undefined, { vault: true, lazyTools: false })
+      await service.start()
+      const client = new Client({ name: 'flat-test', version: '0.1.0' })
+      cleanups.push(async () => {
+        await client.close().catch(() => undefined)
+      })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + port + '/mcp?key=' + KEY))
+      )
+      const names = (await client.listTools()).tools.map((tool) => tool.name).sort()
+      expect(names).toHaveLength(23)
+      expect(names).not.toContain('search_tools')
+      expect(names).not.toContain('call_tool')
+      expect(names).toContain('batch_create_todos')
+      expect(names).toContain('platform_info')
+      expect(client.getInstructions()).toContain('完整常驻模式')
+      const info = readJson(await client.callTool({ name: 'platform_info', arguments: {} }))
+      expect(info).toMatchObject({ lazy_mode: false, total_tools: 23, embedded_llm: false })
+      expect(info).not.toHaveProperty('always_visible')
+      expect((await client.listResources()).resources).toHaveLength(3)
     },
     30_000
   )
@@ -285,6 +452,12 @@ describe('回环与密钥校验', () => {
     expect(isAuthorized('', KEY)).toBe(false)
   })
 })
+
+function readJson(result: unknown): any {
+  const content = (result as { content?: { type: string; text?: string }[] }).content
+  const text = content?.find((item) => item.type === 'text')?.text ?? '{}'
+  return JSON.parse(text)
+}
 
 function readPayload(result: unknown): { todo: { id: string } } {
   const content = (result as { content?: { type: string; text?: string }[] }).content

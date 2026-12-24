@@ -57,6 +57,7 @@ try {
     'list_notes',
     'list_todos',
     'move_note',
+    'platform_info',
     'read_note',
     'restore_todo',
     'search_notes',
@@ -64,7 +65,7 @@ try {
     'update_note',
     'update_todo'
   ]
-  check(tools.length === 22, '工具数量为 22（11 待办 + 11 笔记）')
+  check(tools.length === 23, '扁平兼容面工具数量为 23（11 待办 + 11 笔记 + platform_info）')
   check(expected.every((name) => tools.includes(name)), '笔记相关工具全部注册')
 
   // 1. 新建笔记（自动创建文件夹）
@@ -175,7 +176,7 @@ try {
     })
   )
   const bridgeTools = (await bridge.listTools()).tools.map((tool) => tool.name)
-  check(bridgeTools.length === 22, 'stdio 桥工具数量为 22')
+  check(bridgeTools.length === 23, 'stdio 桥工具数量为 23')
   const bridgeCreated = await callOn(bridge, 'create_note', { title: '桥接笔记', content: 'stdio 桥写入\n' })
   check(!bridgeCreated.isError && bridgeCreated.json.note?.title === '桥接笔记', 'stdio 桥可创建笔记')
 
@@ -198,6 +199,7 @@ async function launch() {
   env.TODO_DATA_DIR = dataDir
   env.TODO_MCP_KEY = key
   env.TODO_SHELL_PREFS = join(dataDir, 'shell-prefs.json')
+  env.MCP_LAZY_TOOLS = 'off'
   await rm(join(dataDir, 'mcp-connection.json'), { force: true })
   appProcess = spawn(electronPath, [projectRoot], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   appProcess.stdout.on('data', (chunk) => (logs += chunk.toString()))

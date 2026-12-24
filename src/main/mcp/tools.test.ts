@@ -412,3 +412,41 @@ describe('批量接口与高级筛选排序', () => {
     expect(trash.total).toBe(2)
   })
 })
+
+describe('列表响应详略', () => {
+  it('默认 full；detail=brief 省略描述与附件数组但保留版本、日期与优先级', async () => {
+    await handlers.createTodo({
+      kind: 'task',
+      title: '省上下文的待办',
+      description: '这是一段很长很长、列表概览时不需要的备注',
+      priority: 3,
+      dueAt: '2026-12-12',
+      scheduledFor: '2026-12-11'
+    })
+    const brief = jsonOf<{ detail: string; todos: Array<Record<string, unknown>> }>(
+      await handlers.listTodos({ detail: 'brief' })
+    )
+    expect(brief.detail).toBe('brief')
+    expect(brief.todos).toHaveLength(1)
+    expect(brief.todos[0]).toMatchObject({
+      title: '省上下文的待办',
+      priority: 3,
+      version: 1,
+      scheduledFor: '2026-12-11',
+      dueAt: '2026-12-12',
+      attachmentCount: 0
+    })
+    expect(brief.todos[0]).not.toHaveProperty('description')
+    expect(brief.todos[0]).not.toHaveProperty('attachments')
+    expect(brief.todos[0]).not.toHaveProperty('createdAt')
+    expect(JSON.stringify(brief).length).toBeLessThan(500)
+
+    const full = jsonOf<{ detail: string; todos: Array<Record<string, unknown>> }>(
+      await handlers.listTodos({})
+    )
+    expect(full.detail).toBe('full')
+    expect(full.todos[0]).toHaveProperty('description', '这是一段很长很长、列表概览时不需要的备注')
+    expect(full.todos[0]).toHaveProperty('attachments')
+    expect(full.todos[0]).toHaveProperty('createdAt')
+  })
+})

@@ -36,7 +36,7 @@ try {
   const tools = (await client.listTools()).tools.map((tool) => tool.name).sort()
   check(
     tools.join(',') ===
-      'batch_create_todos,batch_delete_todos,batch_update_todos,create_note,create_note_folder,create_todo,delete_note,delete_todo,get_todo,get_todo_overview,grep_notes,list_note_books,list_note_folders,list_notes,list_todos,move_note,read_note,restore_todo,search_notes,set_status,update_note,update_todo',
+      'batch_create_todos,batch_delete_todos,batch_update_todos,create_note,create_note_folder,create_todo,delete_note,delete_todo,get_todo,get_todo_overview,grep_notes,list_note_books,list_note_folders,list_notes,list_todos,move_note,platform_info,read_note,restore_todo,search_notes,set_status,update_note,update_todo',
     `工具列表异常: ${tools.join(',')}`
   )
 
@@ -161,12 +161,12 @@ try {
   state = await launch()
   check(state.port === firstPort, `重启后端口变化: ${firstPort} -> ${state.port}`)
   client = await connectHttp(state.url)
-  check((await client.listTools()).tools.length === 22, '重启后工具列表异常')
+  check((await client.listTools()).tools.length === 23, '重启后工具列表异常')
 
   console.log('[e2e] 通过 stdio 桥调用')
   const bridge = await connectStdio(state.url)
   const bridgeTools = (await bridge.listTools()).tools.map((tool) => tool.name).sort()
-  check(bridgeTools.length === 22, 'stdio 桥工具数量异常')
+  check(bridgeTools.length === 23, 'stdio 桥工具数量异常')
   const bridgeList = await call(bridge, 'list_todos', { date: day })
   check(Array.isArray(bridgeList.json.todos), 'stdio 桥调用失败')
   await bridge.close()
@@ -189,6 +189,8 @@ async function launch() {
   env.TODO_DATA_DIR = dataDir
   env.TODO_MCP_KEY = key
   env.TODO_SHELL_PREFS = join(dataDir, 'shell-prefs.json')
+  // 本脚本验完整兼容面：显式关闭分层，让 23 个目录工具全部直接可见。
+  env.MCP_LAZY_TOOLS = 'off'
 
   await rm(join(dataDir, 'mcp-connection.json'), { force: true })
   appProcess = spawn(electronPath, [projectRoot], { env, stdio: ['ignore', 'pipe', 'pipe'] })

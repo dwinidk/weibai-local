@@ -63,12 +63,12 @@ npm run plugin:build
 npm run plugin:pack
 ```
 
-产物为 `release/weibai-dsh-plugin-0.9.0.tgz`。
+产物为 `release/weibai-dsh-plugin-0.10.0.tgz`。
 
 ## 安装到 DSH profile
 
 ```powershell
-dsh plugin --profile web add .\release\weibai-dsh-plugin-0.9.0.tgz
+dsh plugin --profile web add .\release\weibai-dsh-plugin-0.10.0.tgz
 ```
 
 安装后若 DSH 已在运行：刷新页面；左侧栏的「未白本地版」入口挂载到当前 DSH 的全局面板列表。若入口还没出现，打开 插件 -> 未白本地版，先关闭再开启一次即可让运行中的 DSH 识别新加入的浏览器端模块。也可以在 插件 -> 添加插件 中选择本仓库的 `dsh-plugin` 目录（需要先构建 `dist/`）；本地目录以 `link:` 方式安装，重建后刷新页面即可加载新的客户端模块。

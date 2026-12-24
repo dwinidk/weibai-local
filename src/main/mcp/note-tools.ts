@@ -359,8 +359,12 @@ function toPublicRecord(note: NoteRecord): PublicNote & { content: string } {
 }
 
 function ok(payload: unknown): CallToolResult {
+  const normalized =
+    typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+      ? { ok: true, ...(payload as Record<string, unknown>) }
+      : payload
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+    content: [{ type: 'text', text: JSON.stringify(normalized, null, 2) }]
   }
 }
 

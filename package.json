@@ -1,14 +1,14 @@
 {
   "name": "weibai",
   "productName": "未白",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/dwinidk/weibai-local.git"
   },
-  "description": "未白：把待办和笔记安静地留在本机，让 AI 在需要时搭把手，把注意力还给你。",
+  "description": "未白：不内置大模型的本地待办与笔记工具；通过 MCP 把本机数据与工具能力交给 Harness。",
   "type": "module",
   "main": "./out/main/index.js",
   "engines": {
