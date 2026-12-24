@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import type { NoteMeta, NoteRecord } from '../../src/shared/notes'
 import {
+  batchCreateTodosInput,
+  batchDeleteTodosInput,
+  batchUpdateTodosInput,
   createToolHandlers,
   createTodoInput,
   deleteTodoInput,
@@ -190,6 +193,33 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
       async (args) => {
         const parsed = parseInput(restoreTodoInput, args)
         return unwrapMcpResult(await (await todoHandlers()).restoreTodo(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_batch_create_todos',
+      '原子批量创建 1–50 条本机待办；任意一项校验失败整批不写入，相同 idempotencyKey 复用已有任务。',
+      parametersOf(batchCreateTodosInput),
+      async (args) => {
+        const parsed = parseInput(batchCreateTodosInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).batchCreateTodos(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_batch_update_todos',
+      '逐项更新 1–50 条本机待办，可批量完成、重排、改优先级等；每项独立返回结果并允许部分成功。',
+      parametersOf(batchUpdateTodosInput),
+      async (args) => {
+        const parsed = parseInput(batchUpdateTodosInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).batchUpdateTodos(parsed))
+      }
+    ),
+    makeTool(
+      'weibai_batch_delete_todos',
+      '批量把 1–50 条本机待办移入回收站，逐项返回结果并保留恢复能力。',
+      parametersOf(batchDeleteTodosInput),
+      async (args) => {
+        const parsed = parseInput(batchDeleteTodosInput, args)
+        return unwrapMcpResult(await (await todoHandlers()).batchDeleteTodos(parsed))
       }
     ),
     makeTool(

@@ -296,3 +296,119 @@ describe('默认视图与全天语义', () => {
     expect(fetched.todo.displayState).toBe('pending')
   })
 })
+
+describe('批量接口与高级筛选排序', () => {
+  it('batch_create_todos 原子创建、幂等复用，且失败整批回滚', async () => {
+    const created = jsonOf<{
+      createdCount: number
+      deduplicatedCount: number
+      items: Array<{ index: number; created: boolean; todo: { id: string; title: string; status: string } }>
+    }>(
+      await handlers.batchCreateTodos({
+        todos: [
+          {
+            kind: 'task',
+            title: '批量任务 A',
+            priority: 3,
+            noteId: 'note-batch',
+            remindAt: '2026-12-10T11:30:00+08:00',
+            dueAt: '2026-12-10',
+            idempotencyKey: 'batch-mcp-a'
+          },
+          {
+            kind: 'task',
+            title: '批量任务 B',
+            dueAt: '2026-12-11',
+            recurrence: { frequency: 'daily', interval: 1 }
+          },
+          {
+            kind: 'task',
+            title: '批量任务 A 重复',
+            dueAt: '2026-12-10',
+            idempotencyKey: 'batch-mcp-a'
+          }
+        ]
+      })
+    )
+    expect(created.createdCount).toBe(2)
+    expect(created.deduplicatedCount).toBe(1)
+    expect(created.items).toHaveLength(3)
+    expect(created.items[2]?.todo.id).toBe(created.items[0]?.todo.id)
+    expect(store.list()).toHaveLength(2)
+
+    const bad = await handlers.batchCreateTodos({
+      todos: [
+        { kind: 'task', title: '不应落盘的合法项' },
+        { kind: 'task', title: '坏父任务', parentId: 'missing-parent' }
+      ]
+    })
+    expect(bad.isError).toBe(true)
+    expect(store.list()).toHaveLength(2)
+
+    const filtered = jsonOf<{ total: number; todos: Array<{ title: string }> }>(
+      await handlers.listTodos({
+        noteId: 'note-batch',
+        hasReminder: true,
+        sort: 'priority',
+        order: 'desc'
+      })
+    )
+    expect(filtered.total).toBe(1)
+    expect(filtered.todos[0]?.title).toBe('批量任务 A')
+    const multiPriority = jsonOf<{ total: number; todos: Array<{ title: string }> }>(
+      await handlers.listTodos({ priorities: [2, 3] })
+    )
+    expect(multiPriority.total).toBe(1)
+    expect(multiPriority.todos[0]?.title).toBe('批量任务 A')
+    const recurring = jsonOf<{ total: number; todos: Array<{ title: string }> }>(
+      await handlers.listTodos({ recurring: true })
+    )
+    expect(recurring.total).toBe(1)
+    expect(recurring.todos[0]?.title).toBe('批量任务 B')
+    const sorted = jsonOf<{ todos: Array<{ title: string }> }>(
+      await handlers.listTodos({ status: 'pending', sort: 'due', order: 'asc' })
+    )
+    expect(sorted.todos.map((todo) => todo.title)).toEqual(['批量任务 A', '批量任务 B'])
+  })
+
+  it('batch_update_todos 支持批量完成与逐项部分成功，batch_delete_todos 批量移入回收站', async () => {
+    const created = jsonOf<{ items: Array<{ todo: { id: string } }> }>(
+      await handlers.batchCreateTodos({
+        todos: [
+          { kind: 'task', title: '待完成 1', priority: 1 },
+          { kind: 'task', title: '待完成 2', priority: 2 }
+        ]
+      })
+    )
+    const firstId = created.items[0]!.todo.id
+    const secondId = created.items[1]!.todo.id
+    const updated = jsonOf<{
+      total: number
+      succeeded: number
+      failed: number
+      results: Array<{ id: string; ok: boolean; code?: string; todo?: { status: string; priority: number } }>
+    }>(
+      await handlers.batchUpdateTodos({
+        updates: [
+          { id: firstId, status: 'done' },
+          { id: secondId, priority: 3, scheduledFor: '2026-12-12' },
+          { id: 'missing-id', title: '不会成功' }
+        ]
+      })
+    )
+    expect(updated.total).toBe(3)
+    expect(updated.succeeded).toBe(2)
+    expect(updated.failed).toBe(1)
+    expect(updated.results[0]?.todo?.status).toBe('done')
+    expect(updated.results[1]?.todo?.priority).toBe(3)
+    expect(updated.results[2]).toMatchObject({ ok: false, code: 'not_found' })
+
+    const deleted = jsonOf<{ succeeded: number; failed: number }>(
+      await handlers.batchDeleteTodos({ ids: [firstId, secondId, 'missing-id'] })
+    )
+    expect(deleted.succeeded).toBe(2)
+    expect(deleted.failed).toBe(1)
+    const trash = jsonOf<{ total: number }>(await handlers.listTodos({ view: 'trash' }))
+    expect(trash.total).toBe(2)
+  })
+})

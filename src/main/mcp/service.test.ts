@@ -133,6 +133,9 @@ describe('McpService', () => {
 
       const { tools } = await client.listTools()
       expect(tools.map((tool) => tool.name).sort()).toEqual([
+        'batch_create_todos',
+        'batch_delete_todos',
+        'batch_update_todos',
         'create_todo',
         'delete_todo',
         'get_todo',

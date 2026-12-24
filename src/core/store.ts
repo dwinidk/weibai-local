@@ -12,6 +12,8 @@ import type {
   TodoOverview,
   TodoQueryResult,
   TodoRangePayload,
+  TodoSort,
+  TodoSortOrder,
   TodoView
 } from '../shared/todo'
 import { atomicWriteJson } from './atomic'
@@ -49,6 +51,17 @@ export interface TodoUpdateOptions {
 export interface StoreInitResult {
   recoveredFromBackup: boolean
   quarantinedFile?: string
+}
+
+export interface BatchCreateItemResult {
+  todo: Todo
+  created: boolean
+}
+
+export interface BatchCreateResult {
+  items: BatchCreateItemResult[]
+  createdCount: number
+  deduplicatedCount: number
 }
 
 export type TodoStoreListener = (changes: readonly TodoChange[], revision: number) => void
@@ -285,7 +298,7 @@ export class TodoStore {
     if (!parsed.success) {
       throw new TodoValidationError(formatZodIssues(parsed.error))
     }
-    const data = parsed.data
+    const data = parsed.data as CreateTodoInput
     const now = Date.now()
 
     return this.runWrite(async () => {
@@ -294,40 +307,59 @@ export class TodoStore {
         if (existing) return existing
       }
       if (data.parentId !== undefined) this.assertParent(data.parentId, data.kind, undefined)
+      const created = buildNewTodo(data, now)
+      await this.commit([...this.todos, created])
+      return created
+    })
+  }
 
-      const base: Record<string, unknown> = {
-        id: randomUUID(),
-        title: data.title,
-        description: data.description ?? '',
-        status: 'pending',
-        priority: data.priority ?? 0,
-        attachments: data.attachments ?? [],
-        source: data.source ?? 'manual',
-        createdAt: now,
-        updatedAt: now,
-        version: 1
+  /**
+   * 原子批量创建：任意一项校验失败则整批不落盘。
+   * 已存在的 idempotencyKey 会返回原任务并标记 created=false；同批重复键也只创建一次。
+   */
+  async batchCreate(inputs: readonly CreateTodoInput[]): Promise<BatchCreateResult> {
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      throw new TodoValidationError('待办列表不能为空')
+    }
+    if (inputs.length > 50) {
+      throw new TodoValidationError('单次最多批量创建 50 条待办')
+    }
+    const parsedInputs = inputs.map((input, index) => {
+      const parsed = createTodoInputSchema.safeParse(input)
+      if (!parsed.success) {
+        throw new TodoValidationError('第 ' + (index + 1) + ' 项：' + formatZodIssues(parsed.error))
       }
-      if (data.remindAt !== undefined) base.remindAt = data.remindAt
-      if (data.parentId !== undefined) base.parentId = data.parentId
-      if (data.noteId !== undefined) base.noteId = data.noteId
-      if (data.idempotencyKey !== undefined) base.idempotencyKey = data.idempotencyKey
+      return parsed.data as CreateTodoInput
+    })
 
-      let candidate: Todo
-      if (data.kind === 'event') {
-        candidate = { ...base, kind: 'event', startAt: data.startAt, endAt: data.endAt } as unknown as Todo
-      } else {
-        const task: TaskTodo = { ...(base as unknown as TaskTodo), kind: 'task' }
-        if (data.scheduledFor !== undefined) task.scheduledFor = data.scheduledFor
-        if (data.scheduledAllDay !== undefined) task.scheduledAllDay = data.scheduledAllDay
-        if (data.dueAt !== undefined) task.dueAt = data.dueAt
-        if (data.dueAllDay !== undefined) task.dueAllDay = data.dueAllDay
-        if (data.recurrence !== undefined) task.recurrence = data.recurrence
-        candidate = task
+    return this.runWrite(async () => {
+      const now = Date.now()
+      const nextTodos = [...this.todos]
+      const byKey = new Map<string, Todo>()
+      for (const todo of nextTodos) {
+        if (todo.idempotencyKey) byKey.set(todo.idempotencyKey, todo)
       }
-      const validated = todoSchema.safeParse(candidate)
-      if (!validated.success) throw new TodoValidationError(formatZodIssues(validated.error))
-      await this.commit([...this.todos, validated.data])
-      return validated.data
+      const items: BatchCreateItemResult[] = []
+      let createdCount = 0
+      let deduplicatedCount = 0
+      for (const data of parsedInputs) {
+        if (data.idempotencyKey) {
+          const existing = byKey.get(data.idempotencyKey)
+          if (existing) {
+            items.push({ todo: existing, created: false })
+            deduplicatedCount += 1
+            continue
+          }
+        }
+        if (data.parentId !== undefined) this.assertParent(data.parentId, data.kind, undefined)
+        const created = buildNewTodo(data, now)
+        nextTodos.push(created)
+        if (created.idempotencyKey) byKey.set(created.idempotencyKey, created)
+        items.push({ todo: created, created: true })
+        createdCount += 1
+      }
+      if (createdCount > 0) await this.commit(nextTodos)
+      return { items, createdCount, deduplicatedCount }
     })
   }
 
@@ -529,7 +561,18 @@ export class TodoStore {
       }
       if (query.status !== undefined && todo.status !== query.status) return false
       if (query.priority !== undefined && todo.priority !== query.priority) return false
+      if (query.priorities !== undefined && !query.priorities.includes(todo.priority)) return false
       if (query.parentId !== undefined && todo.parentId !== query.parentId) return false
+      if (query.noteId !== undefined && todo.noteId !== query.noteId) return false
+      if (query.hasReminder !== undefined && (todo.remindAt !== undefined) !== query.hasReminder) {
+        return false
+      }
+      if (
+        query.recurring !== undefined &&
+        (todo.kind === 'task' && todo.recurrence !== undefined) !== query.recurring
+      ) {
+        return false
+      }
       if (query.from !== undefined || query.to !== undefined) {
         const anchor = anchorTime(todo)
         if (anchor === null) return false
@@ -543,6 +586,9 @@ export class TodoStore {
       return true
     })
 
+    if (query.sort !== undefined && query.sort !== 'default') {
+      return sortFilteredTodos(filtered, query.sort, query.order)
+    }
     if (view === 'completed' || query.status === 'done') {
       return [...filtered].sort((a, b) => {
         const completed = (b.completedAt ?? 0) - (a.completedAt ?? 0)
@@ -675,6 +721,62 @@ export class TodoStore {
   }
 }
 
+function sortFilteredTodos(
+  todos: Todo[],
+  sort: TodoSort,
+  order?: TodoSortOrder
+): Todo[] {
+  const direction: 1 | -1 =
+    order === 'asc'
+      ? 1
+      : order === 'desc'
+        ? -1
+        : sort === 'priority' || sort === 'created' || sort === 'updated' || sort === 'completed'
+          ? -1
+          : 1
+  const compareNumbers = (a: number, b: number): number => {
+    if (a === b) return 0
+    return a < b ? -direction : direction
+  }
+  const dueKey = (todo: Todo): number =>
+    todo.kind === 'task' && todo.dueAt !== undefined ? todo.dueAt : Number.POSITIVE_INFINITY
+  const scheduledKey = (todo: Todo): number =>
+    todo.kind === 'task' && todo.scheduledFor !== undefined
+      ? todo.scheduledFor
+      : Number.POSITIVE_INFINITY
+  return [...todos].sort((a, b) => {
+    let compared = 0
+    switch (sort) {
+      case 'due':
+        compared = compareNumbers(dueKey(a), dueKey(b))
+        break
+      case 'scheduled':
+        compared = compareNumbers(scheduledKey(a), scheduledKey(b))
+        break
+      case 'priority':
+        compared = compareNumbers(a.priority, b.priority)
+        break
+      case 'created':
+        compared = compareNumbers(a.createdAt, b.createdAt)
+        break
+      case 'updated':
+        compared = compareNumbers(a.updatedAt, b.updatedAt)
+        break
+      case 'completed':
+        compared = compareNumbers(a.completedAt ?? 0, b.completedAt ?? 0)
+        break
+      case 'title':
+        compared = a.title.localeCompare(b.title, 'zh-CN') * direction
+        break
+      default:
+        compared = 0
+    }
+    if (compared !== 0) return compared
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+    return a.id.localeCompare(b.id)
+  })
+}
+
 function matchesView(
   todo: Todo,
   view: TodoView,
@@ -719,6 +821,41 @@ function parseCursor(cursor: string | undefined): number {
   const value = Number(cursor)
   if (!Number.isSafeInteger(value) || value < 0) throw new TodoValidationError('cursor 不合法')
   return value
+}
+
+function buildNewTodo(data: CreateTodoInput, now: number): Todo {
+  const base: Record<string, unknown> = {
+    id: randomUUID(),
+    title: data.title,
+    description: data.description ?? '',
+    status: 'pending',
+    priority: data.priority ?? 0,
+    attachments: data.attachments ?? [],
+    source: data.source ?? 'manual',
+    createdAt: now,
+    updatedAt: now,
+    version: 1
+  }
+  if (data.remindAt !== undefined) base.remindAt = data.remindAt
+  if (data.parentId !== undefined) base.parentId = data.parentId
+  if (data.noteId !== undefined) base.noteId = data.noteId
+  if (data.idempotencyKey !== undefined) base.idempotencyKey = data.idempotencyKey
+
+  let candidate: Todo
+  if (data.kind === 'event') {
+    candidate = { ...base, kind: 'event', startAt: data.startAt, endAt: data.endAt } as unknown as Todo
+  } else {
+    const task: TaskTodo = { ...(base as unknown as TaskTodo), kind: 'task' }
+    if (data.scheduledFor !== undefined) task.scheduledFor = data.scheduledFor
+    if (data.scheduledAllDay !== undefined) task.scheduledAllDay = data.scheduledAllDay
+    if (data.dueAt !== undefined) task.dueAt = data.dueAt
+    if (data.dueAllDay !== undefined) task.dueAllDay = data.dueAllDay
+    if (data.recurrence !== undefined) task.recurrence = data.recurrence
+    candidate = task
+  }
+  const validated = todoSchema.safeParse(candidate)
+  if (!validated.success) throw new TodoValidationError(formatZodIssues(validated.error))
+  return validated.data
 }
 
 function buildNextRecurringTodo(todo: TaskTodo, now: number): TaskTodo | undefined {

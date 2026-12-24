@@ -119,6 +119,18 @@ export interface UpdateTodoPatch {
   priority?: TodoPriority
 }
 
+export type TodoSort =
+  | 'default'
+  | 'due'
+  | 'scheduled'
+  | 'priority'
+  | 'created'
+  | 'updated'
+  | 'completed'
+  | 'title'
+
+export type TodoSortOrder = 'asc' | 'desc'
+
 export interface TodoListQuery {
   view?: TodoView
   from?: number
@@ -126,7 +138,14 @@ export interface TodoListQuery {
   status?: TodoStatus
   keyword?: string
   priority?: TodoPriority
+  /** 多选优先级过滤（与 priority 同时存在时取交集）。 */
+  priorities?: TodoPriority[]
   parentId?: string
+  noteId?: string
+  hasReminder?: boolean
+  recurring?: boolean
+  sort?: TodoSort
+  order?: TodoSortOrder
   limit?: number
   cursor?: string
   now?: number

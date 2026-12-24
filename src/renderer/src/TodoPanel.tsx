@@ -1,3 +1,4 @@
+import dayjs from 'dayjs'
 import {
   useCallback,
   useEffect,
@@ -8,17 +9,43 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode
 } from 'react'
-import type { Todo, UpdateTodoPatch } from '../../shared/todo'
+import type { TodoAttachmentUpload } from '../../shared/api'
+import type {
+  Todo,
+  TodoPriority,
+  TodoStatus,
+  UpdateTodoPatch
+} from '../../shared/todo'
+import { anchorTime } from '../../shared/derive'
+import { TodoDetails, type PreviewAttachment } from './TodoDetails'
 import {
-  buildDatePatch,
+  MAX_ATTACHMENTS,
+  buildCreateInput,
+  buildUpdatePatch,
+  draftFingerprint,
+  draftFromTodo,
+  draftRecurrenceError,
+  dueDisplay,
+  emptyTodoDraft,
+  isOverdue,
   matchesQuery,
-  newTaskInput,
+  panelDateForTodo,
+  priorityBadge,
+  priorityName,
+  recurrenceLabel,
+  shortDateLabel,
   toPanelTodo,
-  type PanelTodo
+  validateAttachmentSelection,
+  type PanelTodo,
+  type PendingAttachment,
+  type TodoDraft
 } from './todo-panel-model'
+import { useNotes } from './useNotes'
 import './todo-panel.css'
 
 type View = 'day' | 'month' | 'inbox' | 'trash'
+type Smart = 'focus' | 'upcoming' | 'overdue'
+type SortField = '' | 'due' | 'scheduled' | 'priority' | 'title'
 type Glyph =
   | 'left'
   | 'right'
@@ -31,6 +58,44 @@ type Glyph =
   | 'calendar'
   | 'restore'
   | 'edit'
+
+interface FilterState {
+  priority: TodoPriority[]
+  status: '' | TodoStatus
+  reminder: boolean
+  recurring: boolean
+  note: string
+  from: string
+  to: string
+  sort: SortField
+  desc: boolean
+}
+
+const DEFAULT_FILTERS: FilterState = {
+  priority: [],
+  status: '',
+  reminder: false,
+  recurring: false,
+  note: '',
+  from: '',
+  to: '',
+  sort: '',
+  desc: false
+}
+
+const SORT_OPTIONS: ReadonlyArray<{ value: SortField; label: string }> = [
+  { value: '', label: '默认' },
+  { value: 'due', label: '截止时间' },
+  { value: 'scheduled', label: '计划时间' },
+  { value: 'priority', label: '优先级' },
+  { value: 'title', label: '标题' }
+]
+
+const SMART_VIEWS: ReadonlyArray<{ id: Smart; label: string }> = [
+  { id: 'focus', label: '今日焦点' },
+  { id: 'upcoming', label: '即将到来' },
+  { id: 'overdue', label: '已逾期' }
+]
 
 const icons: Record<Glyph, ReactNode> = {
   left: <path d="m14 6-6 6 6 6" />,
@@ -102,10 +167,7 @@ const localDate = (key: string): Date => new Date(key + 'T12:00:00')
 const stepDay = (date: Date, offset: number): Date =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset, 12)
 const weekday = (date: Date): number => (date.getDay() + 6) % 7
-const shortDate = (key: string): string => {
-  const date = localDate(key)
-  return date.getMonth() + 1 + '月' + date.getDate() + '日'
-}
+const shortDate = (key: string): string => shortDateLabel(key)
 const longDate = (key: string): string =>
   localDate(key).toLocaleDateString('zh-CN', {
     year: 'numeric',
@@ -123,6 +185,65 @@ function isConflict(err: unknown): boolean {
   return /冲突|已被.*修改|conflict/i.test(errorText(err))
 }
 
+function statusText(status: TodoStatus): string {
+  return status === 'cancelled' ? '已取消' : status === 'done' ? '已完成' : '待完成'
+}
+
+function sortLabel(value: SortField): string {
+  return SORT_OPTIONS.find((option) => option.value === value)?.label ?? '默认'
+}
+
+function sortByAnchorTasks(items: readonly PanelTodo[]): PanelTodo[] {
+  return [...items].sort((a, b) => {
+    const aAnchor = anchorTime(a.raw)
+    const bAnchor = anchorTime(b.raw)
+    if (aAnchor !== null || bAnchor !== null) {
+      if (aAnchor === null) return 1
+      if (bAnchor === null) return -1
+      if (aAnchor !== bAnchor) return aAnchor - bAnchor
+    }
+    if (a.raw.priority !== b.raw.priority) return b.raw.priority - a.raw.priority
+    if (a.raw.createdAt !== b.raw.createdAt) return a.raw.createdAt - b.raw.createdAt
+    return a.id.localeCompare(b.id)
+  })
+}
+
+function sortByDeadline(items: readonly PanelTodo[]): PanelTodo[] {
+  return [...items].sort((a, b) => {
+    const aDue = a.raw.kind === 'task' && a.raw.dueAt !== undefined ? a.raw.dueAt : Number.MAX_SAFE_INTEGER
+    const bDue = b.raw.kind === 'task' && b.raw.dueAt !== undefined ? b.raw.dueAt : Number.MAX_SAFE_INTEGER
+    if (aDue !== bDue) return aDue - bDue
+    if (a.raw.priority !== b.raw.priority) return b.raw.priority - a.raw.priority
+    return a.id.localeCompare(b.id)
+  })
+}
+
+function sortSearchResults(items: readonly PanelTodo[], sort: SortField, desc: boolean): PanelTodo[] {
+  if (!sort) {
+    const copy = [...items]
+    if (desc) copy.reverse()
+    return copy
+  }
+  const direction = desc ? -1 : 1
+  return [...items].sort((a, b) => {
+    let compared = 0
+    if (sort === 'due') {
+      const aDue = a.raw.kind === 'task' && a.raw.dueAt !== undefined ? a.raw.dueAt : Number.POSITIVE_INFINITY
+      const bDue = b.raw.kind === 'task' && b.raw.dueAt !== undefined ? b.raw.dueAt : Number.POSITIVE_INFINITY
+      compared = aDue === bDue ? 0 : aDue < bDue ? -1 : 1
+    } else if (sort === 'scheduled') {
+      const aScheduled = a.raw.kind === 'task' && a.raw.scheduledFor !== undefined ? a.raw.scheduledFor : Number.POSITIVE_INFINITY
+      const bScheduled = b.raw.kind === 'task' && b.raw.scheduledFor !== undefined ? b.raw.scheduledFor : Number.POSITIVE_INFINITY
+      compared = aScheduled === bScheduled ? 0 : aScheduled < bScheduled ? -1 : 1
+    } else if (sort === 'priority') {
+      compared = a.raw.priority - b.raw.priority
+    } else if (sort === 'title') {
+      compared = a.title.localeCompare(b.title, 'zh-CN')
+    }
+    return compared * direction
+  })
+}
+
 async function fetchAllTodos(): Promise<Todo[]> {
   const all: Todo[] = []
   let cursor: string | undefined
@@ -137,14 +258,6 @@ async function fetchAllTodos(): Promise<Todo[]> {
     cursor = result.nextCursor
   }
   return all
-}
-
-interface EditorState {
-  id: string | null
-  raw: Todo | null
-  title: string
-  date: string
-  notes: string
 }
 
 function TaskDialog({
@@ -225,58 +338,133 @@ function TaskDialog({
 
 function TaskRow({
   task,
+  tasks,
   context,
+  now,
   onToggle,
   onEdit,
   onRestore,
   onDestroy
 }: {
   task: PanelTodo
+  tasks: readonly PanelTodo[]
   context: boolean
+  now: number
   onToggle: () => void
   onEdit: () => void
   onRestore: () => void
   onDestroy: () => void
 }) {
+  const raw = task.raw
+  const isDone = raw.status === 'done'
+  const isCancelled = raw.status === 'cancelled'
+  const dueInfo = task.trashed ? null : dueDisplay(raw, now)
+  const children = tasks.filter(
+    (item) =>
+      !item.trashed &&
+      item.raw.parentId === task.id &&
+      item.raw.status !== 'cancelled'
+  )
+  const badges = [
+    priorityBadge(raw.priority),
+    raw.remindAt !== undefined ? '有提醒' : '',
+    raw.kind === 'task' ? recurrenceLabel(raw.recurrence) : '',
+    children.length > 0
+      ? '子任务 ' + children.filter((item) => item.status === 'done').length + '/' + children.length
+      : raw.parentId
+        ? '子任务'
+        : '',
+    raw.noteId ? '关联笔记' : '',
+    raw.attachments.length > 0 ? raw.attachments.length + ' 张附件' : ''
+  ].filter(Boolean)
+  const notes = raw.description.trim()
+  let timeText = ''
+  if (raw.kind === 'event') {
+    timeText = dayjs(raw.startAt).format('HH:mm') + '–' + dayjs(raw.endAt).format('HH:mm')
+  } else if (raw.scheduledFor !== undefined && raw.scheduledAllDay !== true) {
+    timeText = '计划 ' + dayjs(raw.scheduledFor).format('HH:mm')
+  }
+  const noteText = [timeText, notes].filter(Boolean).join(' · ')
+  const detail = context
+    ? [task.date ? shortDate(task.date) : '收集箱', noteText].filter(Boolean).join(' · ')
+    : noteText
+  const secondary = [badges[0], detail].filter(Boolean).join(' · ')
+  const fullMeta = [isCancelled ? '已取消' : '', dueInfo?.text ?? '', ...badges, detail]
+    .filter(Boolean)
+    .join(' · ')
+  const hasMeta = isCancelled || Boolean(dueInfo) || badges.length > 0 || Boolean(detail)
+
   return (
     <li className="tp-task-row">
       {!task.trashed && (
         <button
           id={'tp-toggle-' + task.id}
           type="button"
-          aria-label={(task.done ? '取消完成' : '完成') + '：' + task.title}
-          aria-pressed={task.done}
+          aria-label={(isCancelled ? '重新打开' : isDone ? '取消完成' : '完成') + '：' + task.title}
+          aria-pressed={isCancelled ? undefined : isDone}
           onClick={onToggle}
           className="tp-icon-btn tp-task-toggle"
         >
-          <span className={'tp-check' + (task.done ? ' is-done' : '')}>
-            {task.done && <Mark name="check" size={14} />}
-          </span>
+          {isCancelled ? (
+            <span className="tp-cancel-icon">
+              <Mark name="restore" size={17} />
+            </span>
+          ) : (
+            <span className={'tp-check' + (isDone ? ' is-done' : '')}>
+              {isDone && <Mark name="check" size={14} />}
+            </span>
+          )}
         </button>
       )}
       {task.trashed ? (
         <div className="tp-task-row__trash-body">
           <p className="tp-task-row__title">{task.title}</p>
-          <p className="tp-task-row__sub">{task.date ? shortDate(task.date) : '收集箱'}</p>
+          <p className="tp-task-row__sub">
+            {(task.date ? shortDate(task.date) : '收集箱') + ' · ' + statusText(task.status)}
+          </p>
         </div>
       ) : (
         <button
           id={'tp-edit-' + task.id}
           type="button"
-          aria-label={'编辑：' + task.title}
+          aria-label={[
+            '编辑：' + task.title,
+            isCancelled ? '已取消' : isDone ? '已完成' : '',
+            dueInfo?.text ?? '',
+            ...badges,
+            detail
+          ]
+            .filter(Boolean)
+            .join('，')}
           onClick={onEdit}
           className="tp-task-row__main"
         >
           <span className="tp-task-row__copy">
-            <span className={'tp-task-row__title' + (task.done ? ' is-done' : '')}>
+            <span
+              className={
+                'tp-task-row__title' +
+                (isDone ? ' is-done' : '') +
+                (isCancelled ? ' is-cancelled' : '')
+              }
+            >
               {task.title}
             </span>
-            {(context || task.detail) && (
-              <span className="tp-task-row__sub">
-                {context
-                  ? (task.date ? shortDate(task.date) : '收集箱') +
-                    (task.detail ? ' · ' + task.detail : '')
-                  : task.detail}
+            {hasMeta && (
+              <span className="tp-task-row__meta">
+                <span className="tp-task-row__meta-text" title={fullMeta}>
+                  {isCancelled && <span>已取消</span>}
+                  {isCancelled && (dueInfo || secondary) && <span>{' · '}</span>}
+                  {dueInfo && (
+                    <span className={dueInfo.overdue ? 'tp-task-row__due is-overdue' : 'tp-task-row__due'}>
+                      {dueInfo.text}
+                    </span>
+                  )}
+                  {dueInfo && secondary && <span>{' · '}</span>}
+                  {secondary && <span>{secondary}</span>}
+                </span>
+                {badges.length > 1 && (
+                  <span className="tp-task-row__more">+{badges.length - 1}</span>
+                )}
               </span>
             )}
           </span>
@@ -327,15 +515,12 @@ export default function TodoPanel({
   onModalOpenChange
 }: TodoPanelProps) {
   const today = dateKey(new Date())
-  const [navigation, setNavigation] = useState<{ view: View; selected: string }>({
+  const [navigation, setNavigation] = useState<{ view: View; selected: string; smart?: Smart }>({
     view: 'day',
     selected: today
   })
   const { view, selected } = navigation
-  const setSelected = (next: string): void =>
-    setNavigation((previous) => ({ ...previous, selected: next }))
-  const setView = (next: View): void =>
-    setNavigation((previous) => ({ ...previous, view: next }))
+  const smart = view === 'day' || view === 'month' ? navigation.smart : undefined
 
   const [rawTodos, setRawTodos] = useState<Todo[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -367,25 +552,83 @@ export default function TodoPanel({
 
   const tasks = useMemo(() => rawTodos.map(toPanelTodo), [rawTodos])
 
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15000)
+    return () => window.clearInterval(timer)
+  }, [])
+
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')
-  const [editor, setEditor] = useState<EditorState | null>(null)
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
+  const [editor, setEditor] = useState<TodoDraft | null>(null)
+  const editorRef = useRef<TodoDraft | null>(null)
+  editorRef.current = editor
+  const originalDraft = useRef('')
+  const originalPanelDate = useRef('')
+  const [confirm, setConfirm] = useState<'discard' | 'cancel' | null>(null)
+  const [photo, setPhoto] = useState<PreviewAttachment | null>(null)
+  const [editorError, setEditorError] = useState<string | null>(null)
+  const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [destroy, setDestroy] = useState<PanelTodo | null>(null)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<{ text: string; undoId?: string } | null>(null)
   const noticeTimer = useRef<number | null>(null)
   const searchButton = useRef<HTMLButtonElement>(null)
   const searchField = useRef<HTMLInputElement>(null)
+  const filterButton = useRef<HTMLButtonElement>(null)
   const focusedTask = useRef<string | null>(null)
   const listScroll = useRef<HTMLDivElement>(null)
+  const searchScroll = useRef(0)
   const editorTitle = useRef<HTMLInputElement>(null)
   const editorReturn = useRef<{
     trigger: string
     scrollTop: number
     view: View
     selected: string
+    smart?: Smart
   } | null>(null)
   const editing = editor !== null
+  const notesState = useNotes(active && (editing || search))
+  const notes = notesState.data?.notes ?? []
+
+  const closeSearch = useCallback((focusButton = true): void => {
+    setSearch(false)
+    setQuery('')
+    setFiltersOpen(false)
+    setFilters(DEFAULT_FILTERS)
+    if (focusButton) searchButton.current?.focus()
+    window.requestAnimationFrame(() => {
+      if (listScroll.current) listScroll.current.scrollTop = searchScroll.current
+    })
+  }, [])
+
+  function releasePending(draft: TodoDraft | null): void {
+    if (!draft) return
+    for (const attachment of draft.pendingAttachments) {
+      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+    }
+  }
+
+  function closeEditor(): void {
+    releasePending(editorRef.current)
+    setEditor(null)
+    setConfirm(null)
+    setPhoto(null)
+    setEditorError(null)
+    setAttachmentError(null)
+  }
+
+  function leaveEditor(): void {
+    const current = editorRef.current
+    if (!current) return
+    if (draftFingerprint(current) !== originalDraft.current) {
+      setConfirm('discard')
+      return
+    }
+    closeEditor()
+  }
 
   useEffect(() => {
     if (editing) {
@@ -395,9 +638,11 @@ export default function TodoPanel({
         trigger,
         scrollTop,
         view: previousView,
-        selected: previousDate
+        selected: previousDate,
+        smart: previousSmart
       } = editorReturn.current
-      const sameView = previousView === view && previousDate === selected
+      const sameView =
+        previousView === view && previousDate === selected && previousSmart === smart
       if (sameView && listScroll.current) listScroll.current.scrollTop = scrollTop
       const target =
         (sameView ? document.getElementById(trigger) : null) ??
@@ -405,44 +650,50 @@ export default function TodoPanel({
       target?.focus({ preventScroll: sameView })
       editorReturn.current = null
     }
-  }, [editing, view, selected])
+  }, [editing, view, selected, smart])
 
   useEffect(() => {
     if (!editing) return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (confirm || photo) return
       const current = document.activeElement
-      // 焦点还在表单内时交给表单自己的 Esc 处理；焦点因按钮隐藏落到页面时在这里兜底。
+      // 焦点在表单内时由表单自己的 Esc 处理；焦点因按钮隐藏落到页面时这里兜底。
       if (current instanceof HTMLElement && current.closest('.tp-editor-form')) return
       event.preventDefault()
       event.stopPropagation()
-      setEditor(null)
+      leaveEditor()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [editing])
+  }, [editing, confirm, photo])
 
   useEffect(() => {
-    if (search) searchField.current?.focus()
-  }, [search])
-
-  useEffect(() => {
-    if (!search || editor || destroy) return
+    if (!search || editing || destroy) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
       event.stopPropagation()
-      setSearch(false)
-      setQuery('')
-      searchButton.current?.focus()
+      if (filtersOpen) {
+        setFiltersOpen(false)
+        filterButton.current?.focus()
+      } else {
+        closeSearch()
+      }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [search, editor, destroy])
+  }, [search, editing, destroy, filtersOpen, closeSearch])
+
+  useEffect(() => {
+    if (search && !editing) searchField.current?.focus()
+  }, [search, editing])
 
   useEffect(() => {
     if (!focusedTask.current) return
-    const element = document.getElementById('tp-toggle-' + focusedTask.current)
+    const element =
+      document.getElementById('tp-toggle-' + focusedTask.current) ??
+      document.getElementById('tp-list-title')
     if (element instanceof HTMLElement) element.focus()
     focusedTask.current = null
   }, [tasks])
@@ -450,6 +701,7 @@ export default function TodoPanel({
   useEffect(() => {
     return () => {
       if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+      releasePending(editorRef.current)
     }
   }, [])
 
@@ -462,151 +714,402 @@ export default function TodoPanel({
     )
   }
 
+  const activeTasks = tasks.filter((task) => !task.trashed)
   const selectedDate = localDate(selected)
   const month = selected.slice(0, 7)
   const weekStart = stepDay(selectedDate, -weekday(selectedDate))
   const first = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1, 12)
   const monthStart = stepDay(first, -weekday(first))
   const monthLength = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0).getDate()
-  const activeTasks = tasks.filter((task) => !task.trashed)
   const dayTasks = activeTasks.filter((task) => task.date === selected)
-  const calendar = !search && (view === 'day' || view === 'month')
   const scope =
     view === 'month'
-      ? activeTasks.filter((task) => task.date.startsWith(month))
-      : dayTasks
-  const complete = scope.filter((task) => task.done).length
-  const results = search
-    ? activeTasks.filter((task) => matchesQuery(task, query))
+      ? activeTasks.filter((task) => task.date.startsWith(month) && task.status !== 'cancelled')
+      : view === 'day'
+        ? dayTasks.filter((task) => task.status !== 'cancelled')
+        : []
+  const complete = scope.filter((task) => task.status === 'done').length
+
+  const todayDate = localDate(today)
+  const tomorrow = dateKey(stepDay(todayDate, 1))
+  const weekEnd = dateKey(stepDay(todayDate, 6 - weekday(todayDate)))
+  const late = sortByDeadline(
+    activeTasks.filter((task) => task.raw.kind === 'task' && isOverdue(task.raw, now))
+  )
+  const focus = sortByAnchorTasks(
+    activeTasks.filter(
+      (task) =>
+        task.status === 'pending' && task.date === today && !isOverdue(task.raw, now)
+    )
+  )
+  const future = sortByAnchorTasks(
+    activeTasks.filter(
+      (task) =>
+        task.status === 'pending' &&
+        task.date !== '' &&
+        task.date >= tomorrow &&
+        !isOverdue(task.raw, now)
+    )
+  )
+  const smartCounts: Record<Smart, number> = {
+    focus: late.length + focus.length,
+    upcoming: future.length,
+    overdue: late.length
+  }
+  const statsReady = loaded && !loadError
+
+  function setFilter(updates: Partial<FilterState>): void {
+    setFilters((previous) => {
+      const next: FilterState = { ...previous, ...updates }
+      if (Object.prototype.hasOwnProperty.call(updates, 'sort')) {
+        // 选“优先级”时默认高优先级在前；其他字段默认升序；清空排序回默认。
+        next.desc = updates.sort === 'priority'
+      }
+      return next
+    })
+  }
+
+  const filterTags: Array<{ label: string; reset: Partial<FilterState> }> = []
+  if (filters.priority.length > 0) {
+    filterTags.push({
+      label:
+        '优先级：' +
+        [...filters.priority].sort((a, b) => b - a).map((value) => priorityName(value)).join('、'),
+      reset: { priority: [] }
+    })
+  }
+  if (filters.status) {
+    filterTags.push({
+      label: filters.status === 'pending' ? '待完成' : filters.status === 'done' ? '已完成' : '已取消',
+      reset: { status: '' }
+    })
+  }
+  if (filters.reminder) filterTags.push({ label: '有提醒', reset: { reminder: false } })
+  if (filters.recurring) filterTags.push({ label: '重复任务', reset: { recurring: false } })
+  if (filters.note) {
+    const noteTitle = notes.find((note) => note.id === filters.note)?.title ?? '关联笔记'
+    filterTags.push({ label: '笔记：' + noteTitle, reset: { note: '' } })
+  }
+  if (filters.from || filters.to) {
+    filterTags.push({
+      label: '日期：' + (filters.from || '不限') + ' 至 ' + (filters.to || '不限'),
+      reset: { from: '', to: '' }
+    })
+  }
+  if (filters.sort || filters.desc) {
+    filterTags.push({
+      label: '排序：' + sortLabel(filters.sort) + ' · ' + (filters.desc ? '降序' : '升序'),
+      reset: { sort: '', desc: false }
+    })
+  }
+
+  const searchResults = search
+    ? sortSearchResults(
+        activeTasks.filter((task) => {
+          if (!matchesQuery(task, query)) return false
+          if (filters.priority.length > 0 && !filters.priority.includes(task.raw.priority)) return false
+          if (filters.status && task.raw.status !== filters.status) return false
+          if (filters.reminder && task.raw.remindAt === undefined) return false
+          if (
+            filters.recurring &&
+            !(task.raw.kind === 'task' && task.raw.recurrence !== undefined)
+          ) {
+            return false
+          }
+          if (filters.note && task.raw.noteId !== filters.note) return false
+          if (filters.from || filters.to) {
+            if (!task.date) return false
+            if (filters.from && task.date < filters.from) return false
+            if (filters.to && task.date > filters.to) return false
+          }
+          return true
+        }),
+        filters.sort,
+        filters.desc
+      )
+    : []
+
+  const results: PanelTodo[] = search
+    ? searchResults
     : view === 'inbox'
       ? activeTasks.filter((task) => !task.date)
       : view === 'trash'
         ? tasks
             .filter((task) => task.trashed)
             .sort((a, b) => (b.raw.deletedAt ?? 0) - (a.raw.deletedAt ?? 0))
-        : dayTasks
+        : smart === 'focus'
+          ? [...late, ...focus]
+          : smart === 'overdue'
+            ? late
+            : smart === 'upcoming'
+              ? future
+              : dayTasks
+
+  const calendar = !search && (view === 'day' || view === 'month')
   const title = search
     ? '搜索待办'
-    : view === 'inbox'
-      ? '收集箱'
-      : view === 'trash'
-        ? '回收站'
-        : view === 'day' && selected === today
-          ? '今日安排'
-          : shortDate(selected) + '安排'
+    : smart
+      ? SMART_VIEWS.find((item) => item.id === smart)?.label ?? ''
+      : view === 'inbox'
+        ? '收集箱'
+        : view === 'trash'
+          ? '回收站'
+          : view === 'day' && selected === today
+            ? '今日安排'
+            : shortDate(selected) + '安排'
   const dateTitle =
     view === 'month'
       ? selectedDate.getFullYear() + '年' + (selectedDate.getMonth() + 1) + '月'
       : shortDate(selected)
-  const isNew = editor !== null && editor.id === null
-  const groups =
-    view === 'trash' && !search
-      ? [{ label: '', items: results }]
-      : [
-          { label: '待完成', items: results.filter((task) => !task.done) },
-          { label: '已完成', items: results.filter((task) => task.done) }
-        ]
 
-  function selectView(next: View): void {
-    setSearch(false)
-    setQuery('')
-    setView(next)
+  const groups: Array<{ label: string; items: PanelTodo[]; tone?: 'danger' }> = search
+    ? [{ label: '', items: results }]
+    : smart === 'focus'
+      ? [
+          { label: '已逾期', items: late, tone: 'danger' as const },
+          { label: '今日', items: focus }
+        ]
+      : smart === 'upcoming'
+        ? [
+            { label: '明天', items: future.filter((task) => task.date === tomorrow) },
+            {
+              label: '本周剩余',
+              items: future.filter((task) => task.date > tomorrow && task.date <= weekEnd)
+            },
+            {
+              label: '更晚',
+              items: future.filter((task) => task.date > tomorrow && task.date > weekEnd)
+            }
+          ]
+        : smart === 'overdue' || view === 'trash'
+          ? [{ label: '', items: results }]
+          : [
+              { label: '待完成', items: results.filter((task) => task.status === 'pending') },
+              { label: '已完成', items: results.filter((task) => task.status === 'done') },
+              { label: '已取消', items: results.filter((task) => task.status === 'cancelled') }
+            ]
+
+  let emptyTitle = '这天没有待办'
+  let emptyDesc = '可以为这一天添加一件小事。'
+  if (search) {
+    if (filterTags.length > 0) {
+      emptyTitle = '没有符合筛选条件的待办'
+      emptyDesc = '调整或清除筛选。'
+    } else {
+      emptyTitle = '没找到相关待办'
+      emptyDesc = '试试其他关键词。'
+    }
+  } else if (smart === 'focus') {
+    emptyTitle = '今天没有待办'
+    emptyDesc = '留一点余地，或添加一件小事。'
+  } else if (smart === 'upcoming') {
+    emptyTitle = '未来还没有安排'
+    emptyDesc = '给接下来几天留一点计划。'
+  } else if (smart === 'overdue') {
+    emptyTitle = '没有逾期任务'
+    emptyDesc = '节奏很好，继续保持。'
+  } else if (view === 'inbox') {
+    emptyTitle = '收集箱是空的'
+    emptyDesc = '没设置日期的待办会出现在这里。'
+  } else if (view === 'trash') {
+    emptyTitle = '回收站是空的'
+    emptyDesc = '移除的待办会先出现在这里。'
   }
 
-  function closeSearch(): void {
-    setSearch(false)
-    setQuery('')
-    searchButton.current?.focus()
+  function selectView(next: View): void {
+    if (search) closeSearch(false)
+    setNavigation((previous) => ({ ...previous, view: next, smart: undefined }))
+  }
+
+  function selectDate(next: string): void {
+    setNavigation((previous) => ({ ...previous, selected: next, smart: undefined }))
   }
 
   function move(offset: number): void {
     if (view === 'day') {
-      setSelected(dateKey(stepDay(selectedDate, offset)))
+      selectDate(dateKey(stepDay(selectedDate, offset)))
       return
     }
     const next = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + offset, 1, 12)
     const last = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()
     next.setDate(Math.min(last, selectedDate.getDate()))
-    setSelected(dateKey(next))
+    selectDate(dateKey(next))
   }
 
-  function create(): void {
-    editorReturn.current = {
-      trigger: 'tp-new',
-      scrollTop: listScroll.current?.scrollTop ?? 0,
-      view,
-      selected
-    }
-    setEditor({
-      id: null,
-      raw: null,
-      title: '',
-      notes: '',
-      date: !search && (view === 'day' || view === 'month') ? selected : ''
-    })
-  }
-
-  function edit(task: PanelTodo): void {
+  function openEditorForTask(task: PanelTodo): void {
+    const draft = draftFromTodo(task.raw)
     editorReturn.current = {
       trigger: 'tp-edit-' + task.id,
       scrollTop: listScroll.current?.scrollTop ?? 0,
       view,
-      selected
+      selected,
+      ...(smart ? { smart } : {})
     }
-    setEditor({
-      id: task.id,
-      raw: task.raw,
-      title: task.title,
-      notes: task.notes,
-      date: task.date
-    })
+    originalDraft.current = draftFingerprint(draft)
+    originalPanelDate.current = task.date
+    setEditor(draft)
+    setEditorError(null)
+    setAttachmentError(null)
+    setConfirm(null)
+    setPhoto(null)
+  }
+
+  function create(): void {
+    const date =
+      search || view === 'inbox'
+        ? ''
+        : smart === 'upcoming'
+          ? tomorrow
+          : smart
+            ? today
+            : selected
+    const draft = emptyTodoDraft(date)
+    editorReturn.current = {
+      trigger: 'tp-new',
+      scrollTop: listScroll.current?.scrollTop ?? 0,
+      view,
+      selected,
+      ...(smart ? { smart } : {})
+    }
+    originalDraft.current = draftFingerprint(draft)
+    originalPanelDate.current = ''
+    setEditor(draft)
+    setEditorError(null)
+    setAttachmentError(null)
+    setConfirm(null)
+    setPhoto(null)
+  }
+
+  function patchDraft(updates: Partial<TodoDraft>): void {
+    setEditor((current) => (current ? { ...current, ...updates } : current))
+  }
+
+  async function addFiles(files: File[]): Promise<void> {
+    const current = editorRef.current
+    if (!current || files.length === 0) return
+    const editingId = current.id
+    const remaining =
+      MAX_ATTACHMENTS - current.existingAttachments.length - current.pendingAttachments.length
+    const validation = validateAttachmentSelection(files, remaining)
+    if (validation) {
+      setAttachmentError(validation)
+      return
+    }
+    setAttachmentError(null)
+    const added: PendingAttachment[] = []
+    try {
+      for (const file of files) {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        const previewUrl = URL.createObjectURL(file)
+        added.push({ key: crypto.randomUUID(), name: file.name, bytes, previewUrl })
+      }
+      setEditor((previous) =>
+        previous && previous.id === editingId
+          ? { ...previous, pendingAttachments: [...previous.pendingAttachments, ...added] }
+          : previous
+      )
+      if (editorRef.current?.id !== editingId) {
+        for (const attachment of added) URL.revokeObjectURL(attachment.previewUrl)
+      }
+    } catch {
+      for (const attachment of added) URL.revokeObjectURL(attachment.previewUrl)
+      setAttachmentError('附件读取失败，请重试。')
+    }
+  }
+
+  function removeExistingAttachment(id: string): void {
+    setAttachmentError(null)
+    setEditor((current) =>
+      current
+        ? {
+            ...current,
+            existingAttachments: current.existingAttachments.filter((item) => item.id !== id)
+          }
+        : current
+    )
+  }
+
+  function removePendingAttachment(key: string): void {
+    setAttachmentError(null)
+    const target = editorRef.current?.pendingAttachments.find((item) => item.key === key)
+    if (target) URL.revokeObjectURL(target.previewUrl)
+    setEditor((current) =>
+      current
+        ? {
+            ...current,
+            pendingAttachments: current.pendingAttachments.filter((item) => item.key !== key)
+          }
+        : current
+    )
   }
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
-    if (!editor || !editor.title.trim() || saving) return
+    const draft = editorRef.current
+    if (!draft || saving) return
+    if (!draft.title.trim()) return
+    const recurrenceProblem = draftRecurrenceError(draft)
+    if (recurrenceProblem) {
+      setEditorError(recurrenceProblem)
+      return
+    }
+    const uploads: TodoAttachmentUpload[] = draft.pendingAttachments.map((attachment) => ({
+      name: attachment.name,
+      data: attachment.bytes
+    }))
     setSaving(true)
-    const title = editor.title.trim()
-    const notes = editor.notes.trim()
+    setEditorError(null)
+    const isNew = draft.id === null
     try {
+      let saved: Todo
       if (isNew) {
-        await window.api.createTodo(newTaskInput(title, notes, editor.date))
-        if (!search) {
-          if (editor.date) {
-            setSelected(editor.date)
-            if (view !== 'month') setView('day')
+        saved = await window.api.createTodo(buildCreateInput(draft), uploads)
+        if (!search && !smart) {
+          const anchor = panelDateForTodo(saved)
+          if (anchor) {
+            setNavigation((previous) => ({
+              ...previous,
+              selected: anchor,
+              view: previous.view === 'month' ? 'month' : 'day'
+            }))
           } else {
-            setView('inbox')
+            setNavigation((previous) => ({ ...previous, view: 'inbox' }))
           }
         }
         showNotice('已添加待办')
-      } else if (editor.raw && editor.id) {
-        const rawDate = toPanelTodo(editor.raw).date
-        const patch: UpdateTodoPatch = {
-          title,
-          description: notes,
-          ...buildDatePatch(editor.raw, editor.date)
+      } else {
+        if (!draft.raw || !draft.id) return
+        const patch: UpdateTodoPatch = buildUpdatePatch(draft, uploads.length)
+        if (Object.keys(patch).length === 0 && uploads.length === 0) {
+          closeEditor()
+          return
         }
-        await window.api.updateTodo(editor.id, patch, [], editor.raw.version)
-        if (!search && editor.date !== rawDate) {
-          if (editor.date) {
-            setSelected(editor.date)
-            if (view !== 'month') setView('day')
-          } else {
-            setView('inbox')
+        saved = await window.api.updateTodo(draft.id, patch, uploads, draft.raw.version)
+        if (!search && !smart) {
+          const anchor = panelDateForTodo(saved)
+          if (anchor !== originalPanelDate.current) {
+            if (anchor) {
+              setNavigation((previous) => ({
+                ...previous,
+                selected: anchor,
+                view: previous.view === 'month' ? 'month' : 'day'
+              }))
+            } else {
+              setNavigation((previous) => ({ ...previous, view: 'inbox' }))
+            }
           }
         }
         showNotice('已保存修改')
       }
-      setEditor(null)
+      closeEditor()
       await refresh()
     } catch (err) {
       if (isConflict(err)) {
-        setEditor(null)
+        closeEditor()
         showNotice('待办已被其他窗口或 AI 修改，已刷新，请重新编辑')
         await refresh()
       } else {
-        showNotice(errorText(err))
+        setEditorError(errorText(err))
       }
     } finally {
       setSaving(false)
@@ -614,15 +1117,55 @@ export default function TodoPanel({
   }
 
   async function moveEditorToTrash(): Promise<void> {
-    if (!editor?.id) return
-    const id = editor.id
+    const current = editorRef.current
+    if (!current?.id) return
+    const id = current.id
     try {
       await window.api.deleteTodo(id)
-      setEditor(null)
+      closeEditor()
       showNotice('已移到回收站', id)
       await refresh()
     } catch (err) {
-      showNotice(errorText(err))
+      setEditorError(errorText(err))
+    }
+  }
+
+  async function cancelTaskFromEditor(): Promise<void> {
+    const current = editorRef.current
+    if (!current?.id || !current.raw) return
+    setConfirm(null)
+    try {
+      await window.api.setTodoStatus(current.id, 'cancelled', current.raw.version)
+      closeEditor()
+      showNotice('待办已取消')
+      await refresh()
+    } catch (err) {
+      if (isConflict(err)) {
+        closeEditor()
+        showNotice('待办已被其他窗口或 AI 修改，已刷新')
+        await refresh()
+      } else {
+        setEditorError(errorText(err))
+      }
+    }
+  }
+
+  async function reopenFromEditor(): Promise<void> {
+    const current = editorRef.current
+    if (!current?.id || !current.raw) return
+    try {
+      await window.api.setTodoStatus(current.id, 'pending', current.raw.version)
+      closeEditor()
+      showNotice('待办已重新打开')
+      await refresh()
+    } catch (err) {
+      if (isConflict(err)) {
+        closeEditor()
+        showNotice('待办已被其他窗口或 AI 修改，已刷新')
+        await refresh()
+      } else {
+        setEditorError(errorText(err))
+      }
     }
   }
 
@@ -661,12 +1204,10 @@ export default function TodoPanel({
 
   async function toggle(task: PanelTodo): Promise<void> {
     focusedTask.current = task.id
+    const next: TodoStatus =
+      task.raw.status === 'cancelled' ? 'pending' : task.raw.status === 'done' ? 'pending' : 'done'
     try {
-      await window.api.setTodoStatus(
-        task.id,
-        task.raw.status === 'pending' ? 'done' : 'pending',
-        task.raw.version
-      )
+      await window.api.setTodoStatus(task.id, next, task.raw.version)
       await refresh()
     } catch (err) {
       if (isConflict(err)) {
@@ -680,8 +1221,8 @@ export default function TodoPanel({
 
   function renderCell(date: Date, monthly: boolean): ReactNode {
     const key = dateKey(date)
-    const day = activeTasks.filter((task) => task.date === key)
-    const done = day.length > 0 && day.every((task) => task.done)
+    const day = activeTasks.filter((task) => task.date === key && task.status !== 'cancelled')
+    const done = day.length > 0 && day.every((task) => task.status === 'done')
     const picked = selected === key
     const classes = ['tp-cell']
     if (picked) classes.push('is-selected')
@@ -696,27 +1237,29 @@ export default function TodoPanel({
         aria-current={key === today ? 'date' : undefined}
         aria-pressed={picked}
         aria-label={label}
-        onClick={() => setSelected(key)}
+        onClick={() => selectDate(key)}
         className={classes.join(' ')}
       >
         {!monthly && <span className="tp-cell__weekday">{weekdays[weekday(date)]}</span>}
         <span className="tp-cell__num">{date.getDate()}</span>
         <span aria-hidden="true" className="tp-cell__dot-slot">
-          {day.length > 0 && (
-            <i className={'tp-cell__dot' + (done ? ' is-done' : '')} />
-          )}
+          {day.length > 0 && <i className={'tp-cell__dot' + (done ? ' is-done' : '')} />}
         </span>
       </button>
     )
   }
 
   if (editor) {
+    const isNew = editor.id === null
     const isEvent = editor.raw?.kind === 'event'
+    const recurrenceProblem = draftRecurrenceError(editor)
     const dateHelp = isEvent
       ? '事件保留当天原有时刻，只调整日期。'
       : editor.date
         ? '保存到所选日期的日程。'
-        : '不设日期，保存到收集箱。'
+        : editor.dueDate
+          ? '未设置安排日期，将以截止日期作为列表日期。'
+          : '不设日期，保存到收集箱。'
     return (
       <section aria-label="待办工作区" className="todo-panel">
         <form
@@ -731,16 +1274,16 @@ export default function TodoPanel({
             ) {
               event.preventDefault()
               event.stopPropagation()
-              setEditor(null)
+              leaveEditor()
             }
           }}
         >
           <div className="tp-editor-head">
             <button
               type="button"
-              aria-label="返回待办列表，不保存"
+              aria-label="返回待办列表"
               className="tp-icon-btn"
-              onClick={() => setEditor(null)}
+              onClick={leaveEditor}
             >
               <Mark name="left" />
             </button>
@@ -755,13 +1298,11 @@ export default function TodoPanel({
                 <input
                   ref={editorTitle}
                   required
-                  maxLength={120}
+                  maxLength={200}
                   className="tp-field"
                   value={editor.title}
                   placeholder="写下要做的事"
-                  onChange={(event) =>
-                    setEditor({ ...editor, title: event.target.value })
-                  }
+                  onChange={(event) => patchDraft({ title: event.target.value })}
                 />
               </label>
               <div className="tp-field-group">
@@ -775,9 +1316,7 @@ export default function TodoPanel({
                   className="tp-field"
                   value={editor.date}
                   required={isEvent}
-                  onChange={(event) =>
-                    setEditor({ ...editor, date: event.target.value })
-                  }
+                  onChange={(event) => patchDraft({ date: event.target.value })}
                 />
                 <div className="tp-date-help-row">
                   <p id="tp-date-help" className="tp-date-help">
@@ -788,7 +1327,7 @@ export default function TodoPanel({
                       type="button"
                       disabled={!editor.date}
                       className="tp-remove-date"
-                      onClick={() => setEditor({ ...editor, date: '' })}
+                      onClick={() => patchDraft({ date: '' })}
                     >
                       移除日期
                     </button>
@@ -798,45 +1337,134 @@ export default function TodoPanel({
               <label className="tp-field-group">
                 备注
                 <textarea
-                  maxLength={600}
+                  maxLength={5000}
                   rows={3}
                   className="tp-field tp-textarea"
                   value={editor.notes}
                   placeholder="可选"
-                  onChange={(event) =>
-                    setEditor({ ...editor, notes: event.target.value })
-                  }
+                  onChange={(event) => patchDraft({ notes: event.target.value })}
                 />
               </label>
             </div>
+
+            <TodoDetails
+              draft={editor}
+              tasks={activeTasks}
+              notes={notes}
+              notesLoading={notesState.loading}
+              notesError={notesState.error}
+              onRetryNotes={() => void notesState.refresh()}
+              onChange={patchDraft}
+              onAddFiles={(files) => void addFiles(files)}
+              onRemoveExistingAttachment={removeExistingAttachment}
+              onRemovePendingAttachment={removePendingAttachment}
+              onPreview={setPhoto}
+              attachmentError={attachmentError}
+            />
+
             {!isNew && (
-              <button
-                type="button"
-                className="tp-editor-trash-btn"
-                onClick={() => void moveEditorToTrash()}
-              >
-                <Mark name="trash" size={16} />
-                移到回收站
-              </button>
+              <div className="tp-editor-danger-row">
+                {editor.raw?.status === 'cancelled' ? (
+                  <button
+                    type="button"
+                    className="tp-editor-danger-btn"
+                    onClick={() => void reopenFromEditor()}
+                  >
+                    <Mark name="restore" size={16} />
+                    重新打开
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="tp-editor-danger-btn"
+                    onClick={() => setConfirm('cancel')}
+                  >
+                    标记为已取消
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="tp-editor-danger-btn"
+                  onClick={() => void moveEditorToTrash()}
+                >
+                  <Mark name="trash" size={16} />
+                  移到回收站
+                </button>
+              </div>
+            )}
+            {editorError && (
+              <p role="alert" className="tp-editor-error">
+                {editorError}
+              </p>
             )}
           </div>
           <footer className="tp-editor-footer">
-            <button
-              type="button"
-              className="tp-editor-cancel"
-              onClick={() => setEditor(null)}
-            >
+            <button type="button" className="tp-editor-cancel" onClick={leaveEditor}>
               取消
             </button>
             <button
               type="submit"
-              disabled={!editor.title.trim() || saving}
+              disabled={!editor.title.trim() || Boolean(recurrenceProblem) || saving}
               className="tp-save-btn"
             >
               {saving ? '保存中…' : isNew ? '添加待办' : '保存修改'}
             </button>
           </footer>
         </form>
+
+        {confirm && (
+          <TaskDialog
+            title={confirm === 'discard' ? '放弃未保存的修改？' : '标记为已取消？'}
+            onClose={() => setConfirm(null)}
+            onOpenChange={onModalOpenChange}
+          >
+            <p className="tp-confirm-text">
+              {confirm === 'discard'
+                ? '本次修改不会保存。'
+                : '任务会保留，但不再计入待办。'}
+            </p>
+            <div className="tp-dialog-actions tp-dialog-actions--confirm">
+              <button
+                type="button"
+                data-dialog-focus
+                className="tp-secondary-btn"
+                onClick={() => setConfirm(null)}
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="tp-danger-btn"
+                onClick={() => {
+                  if (confirm === 'discard') closeEditor()
+                  else void cancelTaskFromEditor()
+                }}
+              >
+                {confirm === 'discard' ? '放弃修改' : '取消任务'}
+              </button>
+            </div>
+          </TaskDialog>
+        )}
+
+        {photo && (
+          <TaskDialog
+            title={photo.name}
+            onClose={() => setPhoto(null)}
+            onOpenChange={onModalOpenChange}
+          >
+            <img src={photo.source} alt={photo.name} className="tp-photo-preview" />
+            <div className="tp-dialog-actions">
+              <button
+                type="button"
+                data-dialog-focus
+                className="tp-secondary-btn"
+                onClick={() => setPhoto(null)}
+              >
+                关闭预览
+              </button>
+            </div>
+          </TaskDialog>
+        )}
       </section>
     )
   }
@@ -865,31 +1493,43 @@ export default function TodoPanel({
             aria-label={search ? '关闭搜索' : '搜索待办'}
             aria-expanded={search}
             type="button"
-            onClick={() => (search ? closeSearch() : setSearch(true))}
+            onClick={() => {
+              if (search) {
+                closeSearch()
+              } else {
+                searchScroll.current = listScroll.current?.scrollTop ?? 0
+                if (listScroll.current) listScroll.current.scrollTop = 0
+                setSearch(true)
+              }
+            }}
             className="tp-icon-btn tp-search-btn"
           >
             <Mark name={search ? 'close' : 'search'} />
           </button>
         </div>
         {search && (
-          <label className="tp-search-field">
-            <span className="tp-sr-only">搜索标题或备注</span>
-            <input
-              ref={searchField}
-              type="search"
-              className="tp-field"
-              placeholder="搜索标题或备注"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  closeSearch()
-                }
-              }}
-            />
-          </label>
+          <div className="tp-search-row">
+            <label className="tp-search-field">
+              <span className="tp-sr-only">搜索标题或备注</span>
+              <input
+                ref={searchField}
+                type="search"
+                className="tp-field"
+                placeholder="搜索标题或备注"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            <button
+              ref={filterButton}
+              type="button"
+              aria-expanded={filtersOpen}
+              className={'tp-filter-btn' + (filtersOpen ? ' is-active' : '')}
+              onClick={() => setFiltersOpen((value) => !value)}
+            >
+              筛选{filterTags.length > 0 ? ' · ' + filterTags.length : ''}
+            </button>
+          </div>
         )}
       </div>
 
@@ -903,6 +1543,7 @@ export default function TodoPanel({
             </button>
           </div>
         )}
+
         {calendar && (
           <section aria-label={view === 'day' ? '周日历' : '月历'} className="tp-calendar-card">
             <div className="tp-calendar-head">
@@ -923,7 +1564,7 @@ export default function TodoPanel({
                 >
                   <Mark name="left" size={16} />
                 </button>
-                <button type="button" onClick={() => setSelected(today)} className="tp-today-btn">
+                <button type="button" onClick={() => selectDate(today)} className="tp-today-btn">
                   今天
                 </button>
                 <button
@@ -938,26 +1579,19 @@ export default function TodoPanel({
             </div>
             <div className="tp-progress-row">
               <span className="tp-progress-label">
-                {view === 'month' ? '本月' : '当日'}完成{' '}
-                <b>
-                  {complete}/{scope.length}
-                </b>
+                {view === 'month' ? '本月' : '当日'}完成 <b>{complete}/{scope.length}</b>
               </span>
               <div
                 role="progressbar"
                 aria-label={view === 'month' ? '本月完成进度' : '当日完成进度'}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={
-                  scope.length ? Math.round((complete / scope.length) * 100) : 0
-                }
+                aria-valuenow={scope.length ? Math.round((complete / scope.length) * 100) : 0}
                 className="tp-progress-track"
               >
                 <div
                   className="tp-progress-fill"
-                  style={{
-                    width: (scope.length ? (complete / scope.length) * 100 : 0) + '%'
-                  }}
+                  style={{ width: (scope.length ? (complete / scope.length) * 100 : 0) + '%' }}
                 />
               </div>
             </div>
@@ -988,6 +1622,205 @@ export default function TodoPanel({
           </section>
         )}
 
+        {calendar && (
+          <div aria-label="智能视图" className="tp-smart-row">
+            {SMART_VIEWS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={smart === item.id}
+                className={'tp-chip tp-smart-chip' + (smart === item.id ? ' is-selected' : '')}
+                onClick={() =>
+                  setNavigation((previous) => ({
+                    ...previous,
+                    smart: previous.smart === item.id ? undefined : item.id
+                  }))
+                }
+              >
+                {item.label}
+                <span className="tp-chip__count">
+                  {statsReady ? smartCounts[item.id] : '…'}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {search && filtersOpen && (
+          <section aria-label="筛选与排序" className="tp-filter-panel">
+            <fieldset className="tp-adv-fieldset">
+              <legend className="tp-adv-legend">优先级</legend>
+              <div className="tp-chip-row">
+                {[
+                  { value: 0 as TodoPriority, label: '无' },
+                  { value: 1 as TodoPriority, label: '低' },
+                  { value: 2 as TodoPriority, label: '中' },
+                  { value: 3 as TodoPriority, label: '高' }
+                ].map((option) => {
+                  const pressed = filters.priority.includes(option.value)
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={pressed}
+                      className={'tp-chip' + (pressed ? ' is-selected' : '')}
+                      onClick={() =>
+                        setFilter({
+                          priority: pressed
+                            ? filters.priority.filter((value) => value !== option.value)
+                            : [...filters.priority, option.value]
+                        })
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </fieldset>
+            <label className="tp-filter-label">
+              状态
+              <select
+                className="tp-field"
+                value={filters.status}
+                onChange={(event) => setFilter({ status: event.target.value as '' | TodoStatus })}
+              >
+                <option value="">全部</option>
+                <option value="pending">待完成</option>
+                <option value="done">已完成</option>
+                <option value="cancelled">已取消</option>
+              </select>
+            </label>
+            <div className="tp-chip-row">
+              <button
+                type="button"
+                aria-pressed={filters.reminder}
+                className={'tp-chip' + (filters.reminder ? ' is-selected' : '')}
+                onClick={() => setFilter({ reminder: !filters.reminder })}
+              >
+                有提醒
+              </button>
+              <button
+                type="button"
+                aria-pressed={filters.recurring}
+                className={'tp-chip' + (filters.recurring ? ' is-selected' : '')}
+                onClick={() => setFilter({ recurring: !filters.recurring })}
+              >
+                重复任务
+              </button>
+            </div>
+            <label className="tp-filter-label">
+              关联笔记
+              <select
+                className="tp-field"
+                value={filters.note}
+                onChange={(event) => setFilter({ note: event.target.value })}
+              >
+                <option value="">不限</option>
+                {notesState.loading && notes.length === 0 && (
+                  <option value="__loading" disabled>
+                    正在读取笔记…
+                  </option>
+                )}
+                {filters.note && !notes.some((note) => note.id === filters.note) && (
+                  <option value={filters.note}>已关联笔记（当前不可用）</option>
+                )}
+                {notes.map((note) => (
+                  <option key={note.id} value={note.id}>
+                    {note.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {notesState.error && (
+              <div className="tp-field-help">
+                笔记读取失败：{notesState.error}{' '}
+                <button
+                  type="button"
+                  className="tp-text-link"
+                  onClick={() => void notesState.refresh()}
+                >
+                  重试
+                </button>
+              </div>
+            )}
+            <fieldset className="tp-adv-fieldset">
+              <legend className="tp-adv-legend">日期范围 · 优先安排日期</legend>
+              <div className="tp-filter-date-grid">
+                <label className="tp-filter-label">
+                  起始
+                  <input
+                    type="date"
+                    className="tp-field"
+                    value={filters.from}
+                    onChange={(event) => setFilter({ from: event.target.value })}
+                  />
+                </label>
+                <label className="tp-filter-label">
+                  结束
+                  <input
+                    type="date"
+                    className="tp-field"
+                    value={filters.to}
+                    onChange={(event) => setFilter({ to: event.target.value })}
+                  />
+                </label>
+              </div>
+              {filters.from && filters.to && filters.to < filters.from && (
+                <p role="alert" className="tp-inline-error">
+                  结束日期不能早于起始日期。
+                </p>
+              )}
+            </fieldset>
+            <div className="tp-filter-actions">
+              <label className="tp-filter-label tp-filter-sort">
+                排序
+                <select
+                  className="tp-field"
+                  value={filters.sort}
+                  onChange={(event) => setFilter({ sort: event.target.value as SortField })}
+                >
+                  {SORT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                aria-pressed={filters.desc}
+                className="tp-chip"
+                onClick={() => setFilter({ desc: !filters.desc })}
+              >
+                {filters.desc ? '↓ 降序' : '↑ 升序'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {search && filterTags.length > 0 && (
+          <div aria-label="当前筛选" className="tp-filter-tags">
+            {filterTags.map((tag) => (
+              <button
+                key={tag.label}
+                type="button"
+                className="tp-chip tp-filter-tag"
+                onClick={() => setFilter(tag.reset)}
+              >
+                {tag.label} <span aria-hidden="true">×</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className="tp-chip tp-filter-tag"
+              onClick={() => setFilters(DEFAULT_FILTERS)}
+            >
+              清除全部
+            </button>
+          </div>
+        )}
+
         <section
           aria-labelledby="tp-list-title"
           className={'tp-list-section' + (calendar ? ' is-below-calendar' : '')}
@@ -996,7 +1829,9 @@ export default function TodoPanel({
             <h2 id="tp-list-title" tabIndex={-1} className="tp-list-title">
               {title}
             </h2>
-            <span className="tp-list-count">{results.length} 项</span>
+            <span className="tp-list-count">
+              {statsReady ? results.length + ' 项' : '…'}
+            </span>
           </div>
           {!calendar && (
             <p className="tp-list-hint">
@@ -1012,16 +1847,26 @@ export default function TodoPanel({
               {groups.map(
                 (group) =>
                   group.items.length > 0 && (
-                    <div key={group.label || 'trash'}>
-                      {group.label && <h3 className="tp-group-title">{group.label}</h3>}
+                    <div key={group.label || 'all'}>
+                      {group.label && (
+                        <h3
+                          className={
+                            'tp-group-title' + (group.tone === 'danger' ? ' is-danger' : '')
+                          }
+                        >
+                          {group.label}
+                        </h3>
+                      )}
                       <ul className="tp-list">
                         {group.items.map((task) => (
                           <TaskRow
                             key={task.id}
                             task={task}
-                            context={search}
+                            tasks={tasks}
+                            now={now}
+                            context={search || Boolean(smart)}
                             onToggle={() => void toggle(task)}
-                            onEdit={() => edit(task)}
+                            onEdit={() => openEditorForTask(task)}
                             onRestore={() => void restore(task)}
                             onDestroy={() => setDestroy(task)}
                           />
@@ -1031,7 +1876,7 @@ export default function TodoPanel({
                   )
               )}
             </div>
-          ) : loaded ? (
+          ) : loaded && !loadError ? (
             <div className="tp-empty">
               <span className="tp-empty__icon">
                 <Mark
@@ -1046,24 +1891,8 @@ export default function TodoPanel({
                   }
                 />
               </span>
-              <p className="tp-empty__title">
-                {search
-                  ? '没找到相关待办'
-                  : view === 'trash'
-                    ? '回收站是空的'
-                    : view === 'inbox'
-                      ? '收集箱是空的'
-                      : '这天没有待办'}
-              </p>
-              <p className="tp-empty__desc">
-                {search
-                  ? '试试其他关键词。'
-                  : view === 'trash'
-                    ? '移除的待办会先出现在这里。'
-                    : view === 'inbox'
-                      ? '没设置日期的待办会出现在这里。'
-                      : '可以为这一天添加一件小事。'}
-              </p>
+              <p className="tp-empty__title">{emptyTitle}</p>
+              <p className="tp-empty__desc">{emptyDesc}</p>
             </div>
           ) : null}
         </section>
@@ -1099,7 +1928,6 @@ export default function TodoPanel({
           )}
         </div>
       </footer>
-
 
       {destroy && (
         <TaskDialog

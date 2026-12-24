@@ -55,7 +55,21 @@ export const listTodosInput = z
     status: statusSchema.optional(),
     keyword: z.string().max(200).optional().describe('跨日期搜索标题与描述'),
     priority: prioritySchema.optional(),
+    priorities: z
+      .array(prioritySchema)
+      .min(1)
+      .max(4)
+      .optional()
+      .describe('按多个优先级过滤（高=3、中=2、低=1、无=0）'),
     parentId: z.string().min(1).optional(),
+    noteId: z.string().min(1).max(128).optional().describe('只返回关联了指定笔记 id 的待办'),
+    hasReminder: z.boolean().optional().describe('按是否设置提醒过滤'),
+    recurring: z.boolean().optional().describe('按是否为重复任务过滤'),
+    sort: z
+      .enum(['default', 'due', 'scheduled', 'priority', 'created', 'updated', 'completed', 'title'])
+      .optional()
+      .describe('排序字段；默认按当前视图智能排序'),
+    order: z.enum(['asc', 'desc']).optional().describe('排序方向；不传则按字段默认方向'),
     limit: z.number().int().min(1).max(200).optional(),
     cursor: z.string().optional()
   })
@@ -170,6 +184,31 @@ export const restoreTodoInput = z.object({
   id: z.string().min(1, '缺少待办 id')
 })
 
+const BATCH_LIMIT = 50
+
+export const batchCreateTodosInput = z.object({
+  todos: z
+    .array(createTodoInput)
+    .min(1, '至少提供 1 条待办')
+    .max(BATCH_LIMIT, '单次最多批量创建 50 条待办')
+    .describe('按顺序创建；任意一项校验失败则整批不写入')
+})
+
+export const batchUpdateTodosInput = z.object({
+  updates: z
+    .array(updateTodoInput)
+    .min(1, '至少提供 1 项更新')
+    .max(BATCH_LIMIT, '单次最多批量更新 50 条待办')
+    .describe('逐项独立更新；每一项可带 expectedVersion，也可通过 status 批量完成或重开')
+})
+
+export const batchDeleteTodosInput = z.object({
+  ids: z
+    .array(z.string().min(1))
+    .min(1, '至少提供 1 个待办 id')
+    .max(BATCH_LIMIT, '单次最多批量移入回收站 50 条待办')
+})
+
 export type ListTodosArgs = z.infer<typeof listTodosInput>
 export type GetTodoArgs = z.infer<typeof getTodoInput>
 export type CreateTodoArgs = z.infer<typeof createTodoInput>
@@ -177,6 +216,9 @@ export type UpdateTodoArgs = z.infer<typeof updateTodoInput>
 export type SetStatusArgs = z.infer<typeof setStatusInput>
 export type DeleteTodoArgs = z.infer<typeof deleteTodoInput>
 export type RestoreTodoArgs = z.infer<typeof restoreTodoInput>
+export type BatchCreateTodosArgs = z.infer<typeof batchCreateTodosInput>
+export type BatchUpdateTodosArgs = z.infer<typeof batchUpdateTodosInput>
+export type BatchDeleteTodosArgs = z.infer<typeof batchDeleteTodosInput>
 
 export interface ToolHooks {
   onActivity(activity: McpActivity): void
@@ -192,6 +234,9 @@ export interface TodoToolHandlers {
   setStatus(args: SetStatusArgs): Promise<CallToolResult>
   deleteTodo(args: DeleteTodoArgs): Promise<CallToolResult>
   restoreTodo(args: RestoreTodoArgs): Promise<CallToolResult>
+  batchCreateTodos(args: BatchCreateTodosArgs): Promise<CallToolResult>
+  batchUpdateTodos(args: BatchUpdateTodosArgs): Promise<CallToolResult>
+  batchDeleteTodos(args: BatchDeleteTodosArgs): Promise<CallToolResult>
 }
 
 interface PublicTodo {
@@ -235,6 +280,124 @@ export function localTimezoneName(): string {
 }
 
 export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoToolHandlers {
+  function errorCode(err: unknown): string {
+    if (err instanceof TodoConflictError) return 'conflict'
+    if (err instanceof TodoNotFoundError) return 'not_found'
+    if (err instanceof TodoValidationError || err instanceof AttachmentError) return 'validation'
+    const code = (err as { code?: unknown } | null)?.code
+    return typeof code === 'string' ? code : 'error'
+  }
+
+  function errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err)
+  }
+
+  async function cleanupUnusedImports(imported: Attachment[] | undefined, todo?: Todo): Promise<void> {
+    if (!imported || imported.length === 0) return
+    if (todo && imported.every((attachment) => todo.attachments.some((kept) => kept.id === attachment.id))) {
+      return
+    }
+    await removeImportedAttachments(store, imported)
+  }
+
+  async function prepareCreate(
+    args: CreateTodoArgs,
+    now: number
+  ): Promise<{ input: CreateTodoInput; imported?: Attachment[] }> {
+    const common = {
+      title: args.title,
+      description: args.description,
+      source: 'mcp' as const,
+      priority: args.priority,
+      remindAt:
+        args.remindAt !== undefined ? parseZonedIso(args.remindAt, 'remindAt') : undefined,
+      parentId: args.parentId,
+      noteId: args.noteId,
+      idempotencyKey: args.idempotencyKey
+    }
+    let input: CreateTodoInput
+    if (args.kind === 'event') {
+      input = {
+        ...common,
+        kind: 'event',
+        startAt: parseZonedIso(args.startAt ?? '', 'startAt'),
+        endAt: parseZonedIso(args.endAt ?? '', 'endAt')
+      }
+    } else {
+      const scheduled =
+        args.scheduledFor !== undefined
+          ? parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
+          : undefined
+      const due =
+        args.dueAt !== undefined ? parseTaskTimeArg(args.dueAt, 'dueAt', 'due') : undefined
+      input = {
+        ...common,
+        kind: 'task',
+        scheduledFor: scheduled?.value,
+        scheduledAllDay: scheduled?.allDay,
+        dueAt: due?.value,
+        dueAllDay: due?.allDay,
+        recurrence: args.recurrence
+      }
+    }
+    if (args.attachments !== undefined && args.attachments.length > 0) {
+      const imported = await importAttachments(store, args.attachments, now)
+      return { input: { ...input, attachments: imported }, imported }
+    }
+    return { input }
+  }
+
+  function buildUpdatePatch(args: UpdateTodoArgs): UpdateTodoPatch {
+    const patch: UpdateTodoPatch = {}
+    if (args.title !== undefined) patch.title = args.title
+    if (args.description !== undefined) patch.description = args.description
+    if (args.status !== undefined) patch.status = args.status
+    if (args.priority !== undefined) patch.priority = args.priority
+    if (args.startAt !== undefined) patch.startAt = parseZonedIso(args.startAt, 'startAt')
+    if (args.endAt !== undefined) patch.endAt = parseZonedIso(args.endAt, 'endAt')
+    if (args.scheduledFor !== undefined) {
+      if (args.scheduledFor === null) patch.scheduledFor = null
+      else {
+        const parsed = parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
+        patch.scheduledFor = parsed.value
+        patch.scheduledAllDay = parsed.allDay
+      }
+    }
+    if (args.dueAt !== undefined) {
+      if (args.dueAt === null) patch.dueAt = null
+      else {
+        const parsed = parseTaskTimeArg(args.dueAt, 'dueAt', 'due')
+        patch.dueAt = parsed.value
+        patch.dueAllDay = parsed.allDay
+      }
+    }
+    if (args.remindAt !== undefined) {
+      patch.remindAt = args.remindAt === null ? null : parseZonedIso(args.remindAt, 'remindAt')
+    }
+    if (args.parentId !== undefined) patch.parentId = args.parentId
+    if (args.noteId !== undefined) patch.noteId = args.noteId
+    if (args.recurrence !== undefined) patch.recurrence = args.recurrence
+    return patch
+  }
+
+  async function applyUpdate(args: UpdateTodoArgs): Promise<Todo> {
+    let imported: Attachment[] | undefined
+    let committed = false
+    try {
+      const patch = buildUpdatePatch(args)
+      if (args.attachments !== undefined) {
+        imported = await importAttachments(store, args.attachments, hooks.now())
+        patch.attachments = imported
+      }
+      const todo = await store.update(args.id, patch, { expectedVersion: args.expectedVersion })
+      committed = true
+      return todo
+    } catch (err) {
+      if (!committed && imported) await removeImportedAttachments(store, imported)
+      throw err
+    }
+  }
+
   return {
     async listTodos(args) {
       try {
@@ -243,7 +406,13 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
           status: args.status,
           keyword: args.keyword,
           priority: args.priority,
+          priorities: args.priorities,
           parentId: args.parentId,
+          noteId: args.noteId,
+          hasReminder: args.hasReminder,
+          recurring: args.recurring,
+          sort: args.sort,
+          order: args.order,
           limit: args.limit,
           cursor: args.cursor,
           now
@@ -326,7 +495,7 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
     },
 
     async createTodo(args) {
-      let imported: Attachment[] | undefined
+      let prepared: { input: CreateTodoInput; imported?: Attachment[] } | undefined
       let committed = false
       try {
         const now = hooks.now()
@@ -340,109 +509,25 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
             })
           }
         }
-        imported =
-          args.attachments !== undefined && args.attachments.length > 0
-            ? await importAttachments(store, args.attachments, now)
-            : undefined
-        const common = {
-          title: args.title,
-          description: args.description,
-          attachments: imported,
-          source: 'mcp' as const,
-          priority: args.priority,
-          remindAt:
-            args.remindAt !== undefined ? parseZonedIso(args.remindAt, 'remindAt') : undefined,
-          parentId: args.parentId,
-          noteId: args.noteId,
-          idempotencyKey: args.idempotencyKey
-        }
-        let input: CreateTodoInput
-        if (args.kind === 'event') {
-          input = {
-            ...common,
-            kind: 'event',
-            startAt: parseZonedIso(args.startAt ?? '', 'startAt'),
-            endAt: parseZonedIso(args.endAt ?? '', 'endAt')
-          }
-        } else {
-          const scheduled =
-            args.scheduledFor !== undefined
-              ? parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
-              : undefined
-          const due =
-            args.dueAt !== undefined ? parseTaskTimeArg(args.dueAt, 'dueAt', 'due') : undefined
-          input = {
-            ...common,
-            kind: 'task',
-            scheduledFor: scheduled?.value,
-            scheduledAllDay: scheduled?.allDay,
-            dueAt: due?.value,
-            dueAllDay: due?.allDay,
-            recurrence: args.recurrence
-          }
-        }
-        const todo = await store.create(input)
+        prepared = await prepareCreate(args, now)
+        const todo = await store.create(prepared.input)
         committed = true
-        if (
-          imported &&
-          imported.length > 0 &&
-          !imported.every((attachment) => todo.attachments.some((kept) => kept.id === attachment.id))
-        ) {
-          // 并发重试命中幂等键时，新复制的附件未被任务使用，立即回滚。
-          await removeImportedAttachments(store, imported)
-        }
+        await cleanupUnusedImports(prepared.imported, todo)
         hooks.onActivity({ at: now, action: 'create', title: todo.title })
         return ok({ now: formatLocalIso(now), todo: toPublicTodo(todo, now) })
       } catch (err) {
-        if (!committed && imported) await removeImportedAttachments(store, imported)
+        if (!committed) await cleanupUnusedImports(prepared?.imported)
         return failError(err, hooks.now())
       }
     },
 
     async updateTodo(args) {
-      let imported: Attachment[] | undefined
-      let committed = false
       try {
         const now = hooks.now()
-        const patch: UpdateTodoPatch = {}
-        if (args.title !== undefined) patch.title = args.title
-        if (args.description !== undefined) patch.description = args.description
-        if (args.status !== undefined) patch.status = args.status
-        if (args.priority !== undefined) patch.priority = args.priority
-        if (args.startAt !== undefined) patch.startAt = parseZonedIso(args.startAt, 'startAt')
-        if (args.endAt !== undefined) patch.endAt = parseZonedIso(args.endAt, 'endAt')
-        if (args.scheduledFor !== undefined) {
-          if (args.scheduledFor === null) patch.scheduledFor = null
-          else {
-            const parsed = parseTaskTimeArg(args.scheduledFor, 'scheduledFor', 'scheduled')
-            patch.scheduledFor = parsed.value
-            patch.scheduledAllDay = parsed.allDay
-          }
-        }
-        if (args.dueAt !== undefined) {
-          if (args.dueAt === null) patch.dueAt = null
-          else {
-            const parsed = parseTaskTimeArg(args.dueAt, 'dueAt', 'due')
-            patch.dueAt = parsed.value
-            patch.dueAllDay = parsed.allDay
-          }
-        }
-        if (args.remindAt !== undefined) {
-          patch.remindAt = args.remindAt === null ? null : parseZonedIso(args.remindAt, 'remindAt')
-        }
-        if (args.parentId !== undefined) patch.parentId = args.parentId
-        if (args.noteId !== undefined) patch.noteId = args.noteId
-        if (args.recurrence !== undefined) patch.recurrence = args.recurrence
-        if (args.attachments !== undefined) {
-          imported = await importAttachments(store, args.attachments, now)
-          patch.attachments = imported
-        }
-        const todo = await store.update(args.id, patch, { expectedVersion: args.expectedVersion })
-        committed = true
+        const todo = await applyUpdate(args)
         hooks.onActivity({ at: now, action: 'update', title: todo.title })
         return ok({ now: formatLocalIso(now), todo: toPublicTodo(todo, now) })
       } catch (err) {
-        if (!committed && imported) await removeImportedAttachments(store, imported)
         return failError(err, hooks.now())
       }
     },
@@ -482,6 +567,132 @@ export function createToolHandlers(store: TodoStore, hooks: ToolHooks): TodoTool
         const todo = store.get(args.id) ?? existing
         hooks.onActivity({ at: now, action: 'restore', title: todo.title })
         return ok({ restored: true, todo: toPublicTodo(todo, now) })
+      } catch (err) {
+        return failError(err, hooks.now())
+      }
+    },
+
+    async batchCreateTodos(args) {
+      const prepared: Array<{ input: CreateTodoInput; imported?: Attachment[] }> = []
+      let committed = false
+      try {
+        const now = hooks.now()
+        for (const item of args.todos) {
+          prepared.push(await prepareCreate(item, now))
+        }
+        const result = await store.batchCreate(prepared.map((item) => item.input))
+        committed = true
+        for (let index = 0; index < result.items.length; index += 1) {
+          await cleanupUnusedImports(prepared[index]?.imported, result.items[index]!.todo)
+        }
+        hooks.onActivity({
+          at: now,
+          action: 'create',
+          title: '批量新建 ' + result.createdCount + ' 条待办'
+        })
+        return ok({
+          now: formatLocalIso(now),
+          createdCount: result.createdCount,
+          deduplicatedCount: result.deduplicatedCount,
+          items: result.items.map((item, index) => ({
+            index,
+            created: item.created,
+            todo: toPublicTodo(item.todo, now)
+          }))
+        })
+      } catch (err) {
+        if (!committed) {
+          for (const item of prepared) await cleanupUnusedImports(item.imported)
+        }
+        return failError(err, hooks.now())
+      }
+    },
+
+    async batchUpdateTodos(args) {
+      try {
+        const now = hooks.now()
+        const results: Array<Record<string, unknown>> = []
+        let succeeded = 0
+        let failed = 0
+        for (let index = 0; index < args.updates.length; index += 1) {
+          const item = args.updates[index]!
+          try {
+            const todo = await applyUpdate(item)
+            succeeded += 1
+            results.push({
+              index,
+              id: item.id,
+              ok: true,
+              todo: toPublicTodo(todo, now)
+            })
+          } catch (err) {
+            failed += 1
+            results.push({
+              index,
+              id: item.id,
+              ok: false,
+              code: errorCode(err),
+              message: errorMessage(err),
+              ...(err instanceof TodoConflictError
+                ? { latest: toPublicTodo(err.latest, now) }
+                : {})
+            })
+          }
+        }
+        hooks.onActivity({
+          at: now,
+          action: 'update',
+          title: '批量更新待办（成功 ' + succeeded + '，失败 ' + failed + '）'
+        })
+        return ok({
+          now: formatLocalIso(now),
+          total: args.updates.length,
+          succeeded,
+          failed,
+          results
+        })
+      } catch (err) {
+        return failError(err, hooks.now())
+      }
+    },
+
+    async batchDeleteTodos(args) {
+      try {
+        const now = hooks.now()
+        const results: Array<Record<string, unknown>> = []
+        let succeeded = 0
+        let failed = 0
+        for (let index = 0; index < args.ids.length; index += 1) {
+          const id = args.ids[index]!
+          try {
+            const existing = store.get(id)
+            if (!existing) throw new TodoNotFoundError(id)
+            await store.delete(id)
+            succeeded += 1
+            results.push({ index, id, ok: true, deleted: true, trashed: true })
+          } catch (err) {
+            failed += 1
+            results.push({
+              index,
+              id,
+              ok: false,
+              code: errorCode(err),
+              message: errorMessage(err)
+            })
+          }
+        }
+        hooks.onActivity({
+          at: now,
+          action: 'delete',
+          title: '批量移入回收站（成功 ' + succeeded + '，失败 ' + failed + '）'
+        })
+        return ok({
+          now: formatLocalIso(now),
+          total: args.ids.length,
+          succeeded,
+          failed,
+          results
+        })
       } catch (err) {
         return failError(err, hooks.now())
       }
@@ -578,6 +789,40 @@ export function registerTodoTools(server: McpServer, store: TodoStore, hooks: To
       inputSchema: restoreTodoInput
     },
     (args) => handlers.restoreTodo(args)
+  )
+
+  server.registerTool(
+    'batch_create_todos',
+    {
+      title: '批量新建待办',
+      description:
+        '原子批量创建 1–50 条待办，单条字段与 create_todo 相同。任意一项校验失败则整批不写入；相同 idempotencyKey 会复用已有任务。返回逐项 index、created 与 todo。',
+      inputSchema: batchCreateTodosInput
+    },
+    (args) => handlers.batchCreateTodos(args)
+  )
+
+  server.registerTool(
+    'batch_update_todos',
+    {
+      title: '批量更新待办',
+      description:
+        '逐项更新 1–50 条待办，每条可带任意 update_todo 字段（含 status、scheduledFor、dueAt、priority 等），用于批量完成、重排或改优先级。每项独立返回 ok/todo 或 code/message/latest，允许部分成功；建议带 expectedVersion。',
+      inputSchema: batchUpdateTodosInput
+    },
+    (args) => handlers.batchUpdateTodos(args)
+  )
+
+  server.registerTool(
+    'batch_delete_todos',
+    {
+      title: '批量移入回收站',
+      description:
+        '把 1–50 条待办批量移入回收站，保留恢复能力；逐项返回结果，允许部分成功。',
+      inputSchema: batchDeleteTodosInput,
+      annotations: { destructiveHint: true }
+    },
+    (args) => handlers.batchDeleteTodos(args)
   )
 }
 

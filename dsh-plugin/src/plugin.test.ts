@@ -29,9 +29,9 @@ afterEach(async () => {
 })
 
 describe('weibai-dsh-plugin', () => {
-  it('注册 19 个工具且参数 schema 可直接被 DSH 校验', async () => {
+  it('注册 22 个工具且参数 schema 可直接被 DSH 校验', async () => {
     const { tools } = await setup()
-    expect(tools.size).toBe(19)
+    expect(tools.size).toBe(22)
     for (const tool of tools.values()) {
       expect(tool.description.length).toBeGreaterThan(5)
       expect(tool.parameters.type).toBe('object')
@@ -86,6 +86,42 @@ describe('weibai-dsh-plugin', () => {
       to: new Date(when + 60_000).toISOString()
     })
     expect(after.count).toBe(0)
+  })
+
+  it('通过工具完成批量创建、批量更新与批量移入回收站', async () => {
+    const { tools } = await setup()
+    const dueAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    const created = await call(tools.get('weibai_batch_create_todos')!, {
+      todos: [
+        { kind: 'task', title: '批量任务 A', dueAt, priority: 2, idempotencyKey: 'batch-a' },
+        { kind: 'task', title: '批量任务 B' },
+        { kind: 'task', title: '批量任务 A 重复', dueAt, idempotencyKey: 'batch-a' }
+      ]
+    })
+    expect(created.createdCount).toBe(2)
+    expect(created.deduplicatedCount).toBe(1)
+    const items = created.items as Array<{ created: boolean; todo: Record<string, unknown> }>
+    expect(items).toHaveLength(3)
+    expect(items[0].todo.id).toBe(items[2].todo.id)
+
+    const updated = await call(tools.get('weibai_batch_update_todos')!, {
+      updates: [
+        { id: items[0].todo.id, status: 'done' },
+        { id: 'missing-id', title: '不会成功' }
+      ]
+    })
+    expect(updated.succeeded).toBe(1)
+    expect(updated.failed).toBe(1)
+    const results = updated.results as Array<Record<string, unknown>>
+    expect((results[0].todo as Record<string, unknown>).status).toBe('done')
+    expect(results[1].ok).toBe(false)
+
+    const removed = await call(tools.get('weibai_batch_delete_todos')!, {
+      ids: [items[0].todo.id, items[1].todo.id]
+    })
+    expect(removed.succeeded).toBe(2)
+    const trashed = await call(tools.get('weibai_list_todos')!, { view: 'trash' })
+    expect(trashed.total).toBe(2)
   })
 
   it('通过工具完成笔记的新建、读取、搜索、正则检索、移动、文件夹与回收站删除', async () => {
@@ -170,8 +206,8 @@ describe('weibai-dsh-plugin', () => {
       }
     }
     apply(ctx, { dataDir: root })
-    expect(names).toHaveLength(19)
-    expect(new Set(names).size).toBe(19)
+    expect(names).toHaveLength(22)
+    expect(new Set(names).size).toBe(22)
     expect(route?.kind).toBe('prefix')
     expect(route?.path).toBe('/weibai-api')
     expect(route?.auth).toBe('required')

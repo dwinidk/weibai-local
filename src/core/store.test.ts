@@ -615,6 +615,78 @@ describe('TodoStore AI 可读写契约', () => {
   })
 })
 
+describe('批量创建、筛选与排序', () => {
+  it('batchCreate 原子创建并按幂等键去重', async () => {
+    const store = await openStore()
+    const first = await store.batchCreate([
+      { kind: 'task', title: '批量 A', idempotencyKey: 'batch-key-a' },
+      { kind: 'task', title: '批量 B' },
+      { kind: 'task', title: '批量 A 重复', idempotencyKey: 'batch-key-a' }
+    ])
+    expect(first.createdCount).toBe(2)
+    expect(first.deduplicatedCount).toBe(1)
+    expect(first.items[0]?.created).toBe(true)
+    expect(first.items[2]?.created).toBe(false)
+    expect(first.items[2]?.todo.id).toBe(first.items[0]?.todo.id)
+    expect(store.list()).toHaveLength(2)
+
+    const second = await store.batchCreate([
+      { kind: 'task', title: '批量 A 重试', idempotencyKey: 'batch-key-a' },
+      { kind: 'task', title: '批量 C' }
+    ])
+    expect(second.createdCount).toBe(1)
+    expect(second.deduplicatedCount).toBe(1)
+    expect(second.items[0]?.todo.id).toBe(first.items[0]?.todo.id)
+    expect(store.list()).toHaveLength(3)
+
+    await expect(
+      store.batchCreate([
+        { kind: 'task', title: '合法项' },
+        { kind: 'task', title: '' }
+      ])
+    ).rejects.toThrow(TodoValidationError)
+    await expect(
+      store.batchCreate([
+        { kind: 'task', title: '合法但不应落盘' },
+        { kind: 'task', title: '坏父任务', parentId: 'missing-parent' }
+      ])
+    ).rejects.toThrow(TodoValidationError)
+    expect(store.list()).toHaveLength(3)
+  })
+
+  it('支持 noteId / hasReminder / recurring 组合筛选和排序', async () => {
+    const store = await openStore()
+    const alpha = await store.create({
+      kind: 'task',
+      title: 'Alpha',
+      priority: 1,
+      noteId: 'note-1',
+      dueAt: ts(12, 20)
+    })
+    const beta = await store.create({
+      kind: 'task',
+      title: 'Beta',
+      priority: 3,
+      dueAt: ts(12, 18),
+      remindAt: ts(12, 18, 9),
+      recurrence: { frequency: 'daily', interval: 1 }
+    })
+    await store.create({ kind: 'task', title: 'Gamma', priority: 2 })
+
+    expect(store.list({ noteId: 'note-1' }).map((todo) => todo.id)).toEqual([alpha.id])
+    expect(store.list({ hasReminder: true }).map((todo) => todo.id)).toEqual([beta.id])
+    expect(store.list({ recurring: true }).map((todo) => todo.id)).toEqual([beta.id])
+    expect(store.list({ hasReminder: true, priority: 3 }).map((todo) => todo.id)).toEqual([beta.id])
+    expect(store.list({ priorities: [1, 2] }).map((todo) => todo.title).sort()).toEqual(['Alpha', 'Gamma'])
+    expect(store.list({ view: 'open', priorities: [2, 3] }).map((todo) => todo.title).sort()).toEqual(['Beta', 'Gamma'])
+    expect(store.list({ sort: 'priority' }).map((todo) => todo.title)).toEqual(['Beta', 'Gamma', 'Alpha'])
+    expect(store.list({ sort: 'priority', order: 'asc' }).map((todo) => todo.title)).toEqual(['Alpha', 'Gamma', 'Beta'])
+    expect(store.list({ sort: 'due', order: 'asc' }).map((todo) => todo.title)).toEqual(['Beta', 'Alpha', 'Gamma'])
+    expect(store.list({ sort: 'due', order: 'desc' }).map((todo) => todo.title)).toEqual(['Gamma', 'Alpha', 'Beta'])
+    expect(store.list({ sort: 'title', order: 'asc' }).map((todo) => todo.title)).toEqual(['Alpha', 'Beta', 'Gamma'])
+  })
+})
+
 describe('原子写', () => {
   it('序列化失败时原文件不变且不残留临时文件', async () => {
     const target = join(dir, 'atomic.json')

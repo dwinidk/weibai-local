@@ -52,6 +52,9 @@ jobs:
           Copy-Item -LiteralPath 'release/未白-portable.exe' -Destination 'release/Weibai-portable.exe' -Force
           node scripts/generate-release-metadata.mjs --artifact 'release/Weibai-portable.exe' --asset-name 'Weibai-portable.exe' --output 'release/latest.json' --notes-output 'release/release-notes.md'
 
+      - name: Build DSH plugin package
+        run: npm run plugin:pack
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,4 +65,6 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne $tag) {
             throw "Tag $env:GITHUB_REF_NAME 与 package.json 版本 $version 不一致"
           }
-          gh release create $tag 'release/Weibai-portable.exe' 'release/latest.json' --title "未白 $tag" --notes-file 'release/release-notes.md' --latest --verify-tag
+          $plugin = Get-ChildItem -Path 'release' -Filter 'weibai-dsh-plugin-*.tgz' -File | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $plugin) { throw '未找到 DSH 插件 tgz 产物' }
+          gh release create $tag 'release/Weibai-portable.exe' 'release/latest.json' $plugin.FullName --title "未白 $tag" --notes-file 'release/release-notes.md' --latest --verify-tag
