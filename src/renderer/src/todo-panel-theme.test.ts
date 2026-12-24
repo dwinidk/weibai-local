@@ -3,10 +3,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'todo-panel.css'), 'utf8')
+// GitHub Actions checkout uses CRLF on Windows; normalize before slicing token and rule sections.
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'todo-panel.css'), 'utf8').replace(/\r\n?/g, '\n')
 const bodyMarker = '.todo-panel,\n.todo-panel *,'
 const bodyStart = css.indexOf(bodyMarker)
 const tokens = css.slice(0, bodyStart)
+if (bodyStart < 0) throw new Error('todo-panel.css 缺少规则区标记')
 const rules = css.slice(bodyStart)
 
 function blockTokens(selector: string): Set<string> {
