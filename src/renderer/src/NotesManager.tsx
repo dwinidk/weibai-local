@@ -5,6 +5,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,13 +34,11 @@ import { resolveWikilink } from '../../shared/note-links'
 import {
   BrandMark,
   CloseIcon,
-  FocusLayoutIcon,
   FolderIcon,
   GraphIcon,
   HistoryIcon,
   MaximizeIcon,
   MinimizeIcon,
-  PanelRightIcon,
   PlusIcon,
   RestoreIcon,
   SearchIcon,
@@ -49,6 +48,16 @@ import { useNotes } from './useNotes'
 import { readDeviceProfile } from '../../shared/device-profile'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
 import NoteGraph from './NoteGraph'
+import { NoteLayoutToggle } from './NoteLayoutToggle'
+import {
+  LAYOUT_MOTION,
+  NOTE_LAYOUTS,
+  clampLayoutShift,
+  cycleLayout,
+  readLayoutPreference,
+  saveLayoutPreference,
+  type NoteLayout
+} from './note-layout'
 import {
   ALL_FOLDERS,
   ROOT_FOLDER,
@@ -59,7 +68,6 @@ import './notes-knowledge.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
-const FOCUS_PREF_KEY = 'weibai.notes.focusWriting'
 const OUTLINE_LINE = 84
 // Milkdown 需要把整篇 Markdown 解析成 ProseMirror 文档并创建同样多的 DOM 节点，
 // 几万字的大笔记首次打开会明显变慢；超过阈值时先进入轻量 Markdown 编辑，可一键切换富文本。
@@ -83,12 +91,82 @@ interface OutlineItem {
   el: HTMLElement
 }
 
-function readFocusPref(): boolean {
-  try {
-    return window.localStorage.getItem(FOCUS_PREF_KEY) === '1'
-  } catch {
-    return false
+interface ContentPosition {
+  element: HTMLElement
+  left: number
+}
+
+type ReadingAnchor =
+  | { kind: 'dom'; scroller: HTMLElement; element: HTMLElement; top: number }
+  | { kind: 'ratio'; scroller: HTMLElement; ratio: number }
+
+interface PendingLayoutMotion {
+  from: NoteLayout
+  content: ContentPosition[]
+}
+
+const CONTENT_POSITION_SELECTOR = [
+  '.nm-doc-head__inner',
+  '.nm-doc-foot__inner',
+  '.note-editor__content',
+  '.note-editor__lite-bar',
+  '.note-editor__lite-input'
+].join(', ')
+
+/** 记录正文列在切换前的横向位置，只跟随仍然存活的同一 DOM 节点。 */
+function collectContentPositions(root: HTMLElement | null): ContentPosition[] {
+  if (!root) return []
+  return Array.from(root.querySelectorAll<HTMLElement>(CONTENT_POSITION_SELECTOR)).map((element) => ({
+    element,
+    left: element.getBoundingClientRect().left
+  }))
+}
+
+/**
+ * 记录正文阅读锚点：富文本取当前滚动容器顶部第一个可见内容块；
+ * 轻量 textarea 无法按元素定位，用相对滚动比例近似。宽窄列切换引起重新换行后，
+ * 在播放任何过渡之前先把同一内容块滚回原来的纵向位置。
+ */
+function captureReadingAnchor(root: HTMLElement | null): ReadingAnchor | null {
+  if (!root) return null
+  const surface = root.querySelector<HTMLElement>('.note-editor__surface')
+  if (surface) {
+    const content = surface.querySelector<HTMLElement>('.note-editor__content')
+    if (!content) return null
+    const surfaceRect = surface.getBoundingClientRect()
+    const readingLine = surfaceRect.top + 16
+    const blocks = content.querySelectorAll<HTMLElement>(
+      'h1, h2, h3, p, li, blockquote, pre, table, aside'
+    )
+    for (const block of blocks) {
+      const rect = block.getBoundingClientRect()
+      if (rect.height <= 0) continue
+      if (rect.bottom > readingLine && rect.top < surfaceRect.bottom) {
+        return { kind: 'dom', scroller: surface, element: block, top: rect.top }
+      }
+    }
+    return null
   }
+  const textarea = root.querySelector<HTMLTextAreaElement>('.note-editor__lite-input')
+  if (textarea) {
+    const max = textarea.scrollHeight - textarea.clientHeight
+    if (max <= 0) return null
+    return { kind: 'ratio', scroller: textarea, ratio: textarea.scrollTop / max }
+  }
+  return null
+}
+
+function restoreReadingAnchor(anchor: ReadingAnchor): void {
+  if (anchor.kind === 'dom') {
+    if (!anchor.element.isConnected) return
+    const delta = anchor.element.getBoundingClientRect().top - anchor.top
+    if (Math.abs(delta) > 0.5) {
+      anchor.scroller.scrollTop = Math.max(0, anchor.scroller.scrollTop + delta)
+    }
+    return
+  }
+  const max = Math.max(0, anchor.scroller.scrollHeight - anchor.scroller.clientHeight)
+  anchor.scroller.scrollTop = Math.max(0, Math.min(max, anchor.ratio * max))
 }
 
 function prefersReducedMotion(): boolean {
@@ -110,9 +188,6 @@ export default function NotesManager({
   const [selected, setSelected] = useState<NoteRecord | null>(null)
   const [connections, setConnections] = useState<NoteConnections | null>(null)
   const [connectionsLoading, setConnectionsLoading] = useState(false)
-  const [inspectorOpen, setInspectorOpen] = useState(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 1120
-  )
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('links')
   const [history, setHistory] = useState<NoteHistoryEntry[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -157,12 +232,26 @@ export default function NotesManager({
   const scrollAnimRef = useRef<number | null>(null)
   const selectNoteRef = useRef<(id: string) => void>(() => undefined)
 
-  const [focusMode, setFocusMode] = useState(readFocusPref)
+  const [layout, setLayout] = useState<NoteLayout>(() =>
+    typeof window === 'undefined'
+      ? 'inspect'
+      : readLayoutPreference(window.localStorage, window.innerWidth)
+  )
   const [outline, setOutline] = useState<OutlineItem[]>([])
   const [activeHeading, setActiveHeading] = useState('')
   const [announcement, setAnnouncement] = useState('')
-  const focusModeRef = useRef(focusMode)
-  focusModeRef.current = focusMode
+  const layoutRef = useRef<NoteLayout>(layout)
+  layoutRef.current = layout
+  const renderedLayoutRef = useRef<NoteLayout>(layout)
+  const previousNonFocusLayoutRef = useRef<Exclude<NoteLayout, 'focus'>>(
+    layout === 'focus' ? 'inspect' : layout
+  )
+  const pendingReadingAnchorRef = useRef<ReadingAnchor | null>(null)
+  const layoutMotionRef = useRef<PendingLayoutMotion | null>(null)
+  const layoutAnimationsRef = useRef<Animation[]>([])
+  const layoutIconRef = useRef<HTMLSpanElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const focusMode = layout === 'focus'
 
   const notes = data?.notes ?? []
   const folders = data?.folders ?? []
@@ -638,7 +727,7 @@ export default function NotesManager({
       showToast('外部文件不参与笔记库历史；可在原文件旁由系统恢复历史')
       return
     }
-    setInspectorOpen(true)
+    transitionToLayout('inspect')
     setInspectorTab('history')
     setGraphOpen(false)
   }
@@ -907,25 +996,104 @@ export default function NotesManager({
     setOutline(items)
   }, [])
 
-  const toggleFocusMode = useCallback(() => {
-    const next = !focusModeRef.current
-    if (next) {
-      setGraphOpen(false)
-      collectOutline()
+  /**
+   * 三态布局的唯一入口：先记录阅读锚点与正文横向位置，再一次性提交新列宽。
+   * 切点动画由 useLayoutEffect 用 WAAPI 播放，快速连点时先取消上一段，不排队。
+   */
+  const transitionToLayout = useCallback(
+    (next: NoteLayout) => {
+      const current = layoutRef.current
+      if (next === current) return
+      for (const animation of layoutAnimationsRef.current) animation.cancel()
+      layoutAnimationsRef.current = []
+      if (next === 'focus' && current !== 'focus') previousNonFocusLayoutRef.current = current
+      if (next !== 'focus') previousNonFocusLayoutRef.current = next
+      if (next === 'focus') {
+        setGraphOpen(false)
+        collectOutline()
+      }
+      pendingReadingAnchorRef.current = captureReadingAnchor(mainRef.current)
+      const reduceMotion = typeof window !== 'undefined' && prefersReducedMotion()
+      layoutMotionRef.current = reduceMotion
+        ? null
+        : { from: renderedLayoutRef.current, content: collectContentPositions(mainRef.current) }
+      layoutRef.current = next
+      setLayout(next)
+      saveLayoutPreference(typeof window === 'undefined' ? null : window.localStorage, next)
+      setAnnouncement(NOTE_LAYOUTS[next].announcement)
+    },
+    [collectOutline]
+  )
+
+  const cycleNoteLayout = useCallback(() => {
+    transitionToLayout(cycleLayout(layoutRef.current))
+  }, [transitionToLayout])
+
+  /** Ctrl+\ 保留专注阅读快捷键：进入两栏，再按一次回到进入前的三/四栏布局。 */
+  const toggleFocusShortcut = useCallback(() => {
+    const current = layoutRef.current
+    transitionToLayout(current === 'focus' ? previousNonFocusLayoutRef.current : 'focus')
+  }, [transitionToLayout])
+
+  useLayoutEffect(() => {
+    const anchor = pendingReadingAnchorRef.current
+    pendingReadingAnchorRef.current = null
+    if (anchor) restoreReadingAnchor(anchor)
+    const motion = layoutMotionRef.current
+    layoutMotionRef.current = null
+    const previousRendered = renderedLayoutRef.current
+    renderedLayoutRef.current = layout
+    if (!motion || previousRendered === layout) return
+    const animations: Animation[] = []
+    const animate = (element: HTMLElement | null, frames: Keyframe[], duration: number): void => {
+      if (!element || typeof element.animate !== 'function') return
+      animations.push(element.animate(frames, { duration, easing: LAYOUT_MOTION.easing }))
     }
-    focusModeRef.current = next
-    setFocusMode(next)
-    try {
-      window.localStorage.setItem(FOCUS_PREF_KEY, next ? '1' : '0')
-    } catch {
-      // 隐私模式下 localStorage 可能不可写，专注模式仍可本次生效
+    // 正文：列宽已一次到位；若内容列左边界变化，从差值平移到 0（限制 ±42px）。
+    for (const item of motion.content) {
+      if (!item.element.isConnected) continue
+      const shift = clampLayoutShift(item.left, item.element.getBoundingClientRect().left)
+      if (shift === null) continue
+      animate(
+        item.element,
+        [{ transform: `translateX(${shift}px)` }, { transform: 'translateX(0)' }],
+        LAYOUT_MOTION.contentMs
+      )
     }
-    setAnnouncement(
-      next
-        ? '已进入专注写作模式，笔记库和笔记列表已收起，文档目录已展开。'
-        : '已退出专注写作模式，笔记库和笔记列表已恢复。'
+    // 侧栏：右侧栏出现或内容切换时从右侧停靠边展开 12px；左侧栏只在离开专注态重新出现时展开。
+    const rails = bodyRef.current?.querySelectorAll<HTMLElement>('[data-layout-rail]:not([hidden])') ?? []
+    for (const rail of rails) {
+      const right = rail.dataset.layoutRail === 'right'
+      if (!right && motion.from !== 'focus') continue
+      const reveal = LAYOUT_MOTION.railRevealPx
+      const inset = right ? `inset(0 0 0 ${reveal}px)` : `inset(0 ${reveal}px 0 0)`
+      animate(
+        rail,
+        [
+          { opacity: LAYOUT_MOTION.railFromOpacity, clipPath: inset },
+          { opacity: 1, clipPath: 'inset(0)' }
+        ],
+        LAYOUT_MOTION.railMs
+      )
+    }
+    // 图标：直接替换成新图形后，只对内部图形做缩放与淡入，按钮外框与尺寸不动。
+    animate(
+      layoutIconRef.current,
+      [
+        { transform: `scale(${LAYOUT_MOTION.glyphFromScale})`, opacity: LAYOUT_MOTION.glyphFromOpacity },
+        { transform: 'scale(1)', opacity: 1 }
+      ],
+      LAYOUT_MOTION.glyphMs
     )
-  }, [collectOutline])
+    layoutAnimationsRef.current = animations
+  }, [layout])
+
+  useEffect(() => {
+    return () => {
+      for (const animation of layoutAnimationsRef.current) animation.cancel()
+      layoutAnimationsRef.current = []
+    }
+  }, [])
 
   function scrollSurfaceTo(surface: HTMLElement, top: number): void {
     if (scrollAnimRef.current !== null) {
@@ -952,7 +1120,7 @@ export default function NotesManager({
 
   function handleOutlineSelect(item: OutlineItem): void {
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
-    if (!surface) return
+    if (!surface || !item.el.isConnected) return
     const offset =
       item.el.getBoundingClientRect().top -
       surface.getBoundingClientRect().top +
@@ -969,7 +1137,7 @@ export default function NotesManager({
   }
 
   useEffect(() => {
-    if (!focusMode && !inspectorOpen) {
+    if (layout !== 'focus' || graphOpen) {
       setOutline([])
       setActiveHeading('')
       return
@@ -979,16 +1147,16 @@ export default function NotesManager({
     return () => {
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current)
     }
-  }, [focusMode, inspectorOpen, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [layout, graphOpen, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if ((!focusMode && !inspectorOpen) || !selected) return
+    if (layout !== 'focus' || graphOpen || !selected) return
     const timers = [setTimeout(collectOutline, 120), setTimeout(collectOutline, 500)]
     return () => timers.forEach((timer) => clearTimeout(timer))
-  }, [focusMode, inspectorOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [layout, graphOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if ((!focusMode && !inspectorOpen) || outline.length === 0) return
+    if (layout !== 'focus' || graphOpen || outline.length === 0) return
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
     if (!surface) return
     let frame = 0
@@ -1020,7 +1188,7 @@ export default function NotesManager({
       surface.removeEventListener('scroll', onScroll)
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [focusMode, inspectorOpen, outline, selected?.id])
+  }, [layout, graphOpen, outline, selected?.id])
 
   useEffect(() => {
     return () => {
@@ -1052,7 +1220,7 @@ export default function NotesManager({
     const onKeyDown = (event: KeyboardEvent): void => {
       if ((event.ctrlKey || event.metaKey) && event.code === 'Backslash') {
         event.preventDefault()
-        toggleFocusMode()
+        toggleFocusShortcut()
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -1062,7 +1230,7 @@ export default function NotesManager({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [toggleFocusMode])
+  }, [toggleFocusShortcut])
 
   useEffect(() => {
     if (!selected || !focusTitleRef.current) return
@@ -1196,7 +1364,8 @@ export default function NotesManager({
 
   return (
     <div
-      className={`notes-manager${focusMode ? ' is-focus' : ''}${((!focusMode && !inspectorOpen) || graphOpen) ? ' is-inspector-closed' : ''}${graphOpen ? ' is-graph-open' : ''}`}
+      className={`notes-manager${focusMode ? ' is-focus' : ''}${graphOpen ? ' is-graph-open' : ''}`}
+      data-note-layout={layout}
     >
       <header
         className="nm-topbar"
@@ -1217,17 +1386,6 @@ export default function NotesManager({
         <div className="nm-topbar__right">
           <button
             type="button"
-            className={`nm-icon-btn${!focusMode && inspectorOpen && !graphOpen ? ' is-active' : ''}`}
-            aria-pressed={!focusMode && inspectorOpen && !graphOpen}
-            aria-label={!focusMode && inspectorOpen ? '收起知识面板' : '展开知识面板'}
-            aria-controls="note-outline"
-            title={!focusMode && inspectorOpen ? '收起知识面板' : '展开知识面板'}
-            onClick={() => setInspectorOpen((value) => !value)}
-          >
-            <PanelRightIcon />
-          </button>
-          <button
-            type="button"
             className={`nm-icon-btn${graphOpen ? ' is-active' : ''}`}
             aria-pressed={graphOpen}
             aria-label={graphOpen ? '返回笔记编辑' : '打开关系图谱'}
@@ -1238,7 +1396,7 @@ export default function NotesManager({
           </button>
           <button
             type="button"
-            className={`nm-icon-btn${!focusMode && inspectorOpen && !graphOpen && inspectorTab === 'history' ? ' is-active' : ''}`}
+            className={`nm-icon-btn${layout === 'inspect' && !graphOpen && inspectorTab === 'history' ? ' is-active' : ''}`}
             aria-label="查看历史版本"
             title={externalDoc ? '外部文件不参与笔记库历史' : '历史版本'}
             disabled={Boolean(externalDoc)}
@@ -1246,17 +1404,9 @@ export default function NotesManager({
           >
             <HistoryIcon />
           </button>
-          <button
-            type="button"
-            className={`nm-icon-btn nm-focus-btn${focusMode ? ' is-active' : ''}`}
-            aria-pressed={focusMode}
-            aria-label={focusMode ? '退出专注写作模式' : '进入专注写作模式'}
-            aria-controls="note-workspace-layout note-outline"
-            title={`${focusMode ? '退出专注' : '专注写作'}  ${/Mac/i.test(navigator.userAgent) ? '⌘\\' : 'Ctrl+\\'}`}
-            onClick={toggleFocusMode}
-          >
-            <FocusLayoutIcon />
-          </button>
+          {selected && !graphOpen && (
+            <NoteLayoutToggle layout={layout} onCycle={cycleNoteLayout} glyphRef={layoutIconRef} />
+          )}
           <div className="nm-window-controls" role="group" aria-label="窗口控制">
             <button
               type="button"
@@ -1290,8 +1440,8 @@ export default function NotesManager({
         </div>
       </header>
 
-      <div className="nm-body" id="note-workspace-layout">
-        <aside className="nm-sidebar" aria-label="文件夹">
+      <div className="nm-body" id="note-workspace-layout" ref={bodyRef}>
+        <aside className="nm-sidebar" data-layout-rail="left" hidden={focusMode} aria-label="文件夹">
           <div className="nm-sidebar__head">
             <span>笔记库</span>
             <button
@@ -1422,7 +1572,12 @@ export default function NotesManager({
           </div>
         </aside>
 
-        <section className="nm-list" aria-label={mode === 'trash' ? '回收站' : currentFolderLabel}>
+        <section
+          className="nm-list"
+          data-layout-rail="left"
+          hidden={focusMode}
+          aria-label={mode === 'trash' ? '回收站' : currentFolderLabel}
+        >
           <div className="nm-list__head">
             <div className="nm-list__titles">
               <span className="nm-list__title">{mode === 'trash' ? '回收站' : currentFolderLabel}</span>
@@ -1748,29 +1903,30 @@ export default function NotesManager({
         </main>
 
         <aside
-          className={`nm-outline${focusMode ? '' : ' nm-inspector-shell'}`}
+          className={`nm-outline${layout === 'inspect' ? ' nm-inspector-shell' : ''}`}
           id="note-outline"
-          aria-hidden={focusMode ? false : graphOpen || !inspectorOpen || !selected}
+          data-layout-rail="right"
+          hidden={graphOpen || layout === 'browse'}
         >
           {focusMode ? (
             <div className="nm-outline__inner">
               <div className="nm-outline__head">
-                <span>本文目录</span>
+                <span>本文大纲</span>
                 {outline.length > 0 && (
                   <span className="nm-outline__count">{outline.length}</span>
                 )}
               </div>
               {outline.length === 0 ? (
                 <div className="nm-outline__empty">
-                  <p className="nm-outline__empty-title">还没有目录</p>
+                  <p className="nm-outline__empty-title">还没有大纲</p>
                   <p className="nm-outline__empty-hint">
                     添加标题后，
                     <br />
-                    目录会自动出现在这里。
+                    大纲会自动出现在这里。
                   </p>
                 </div>
               ) : (
-                <nav className="nm-outline__list" aria-label="本文目录">
+                <nav className="nm-outline__list" aria-label="本文大纲">
                   {outline.map((item) => (
                     <button
                       key={item.id}
@@ -1795,12 +1951,6 @@ export default function NotesManager({
               connectionsLoading={connectionsLoading}
               tab={inspectorTab}
               onTabChange={setInspectorTab}
-              outline={outline}
-              activeHeading={activeHeading}
-              onOutlineSelect={(item) => {
-                const full = outline.find((entry) => entry.id === item.id)
-                if (full) handleOutlineSelect(full)
-              }}
               history={history}
               historyLoading={historyLoading}
               onOpenNote={(id) => void selectNote(id)}

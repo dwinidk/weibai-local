@@ -1,21 +1,35 @@
-/* 未白本地版 v0.7 · 笔记知识工作区样式。所有颜色均来自既有主题 Token。 */
+/* 未白本地版 · 笔记知识工作区样式。组件规则只引用 Token；具体色值集中在顶部 Token 区。 */
 
-/* ── 四列工作区：左目录 / 列表 / 编辑或图谱 / 右侧知识面板 ── */
+/* ── 布局与控件 Token ── */
 .notes-manager {
   --nm-inspector-w: 276px;
-}
+  --nm-sidebar-w: 180px;
+  --nm-list-w: 260px;
 
-.notes-manager.is-inspector-closed:not(.is-focus) {
-  --nm-inspector-w: 0px;
-}
-
-.notes-manager .nm-body {
-  grid-template-columns: 180px 260px minmax(0, 1fr) var(--nm-inspector-w);
+  --nm-layout-lime: #D9F576;
+  --nm-layout-lime-hover: #E8FA9C;
+  --nm-layout-ink: #29342A;
+  --nm-layout-browse-bg: #303D33;
+  --nm-layout-browse-border: #576653;
+  --nm-layout-browse-fg: #EEF2E8;
+  --nm-layout-browse-hover: #42533E;
+  --nm-layout-focus-bg: #42533E;
+  --nm-layout-focus-border: #809475;
+  --nm-layout-focus-hover: #4E6048;
+  --nm-layout-inspect-bg: #D9F576;
+  --nm-layout-inspect-border: #D9F576;
+  --nm-layout-inspect-fg: #29342A;
+  --nm-layout-tooltip-bg: #303D33;
+  --nm-layout-tooltip-border: #576653;
+  --nm-layout-tooltip-fg: #EEF2E8;
+  --nm-layout-tooltip-muted: #C4D4BF;
+  --nm-layout-tooltip-shadow: 0 10px 26px rgb(18 26 20 / 28%);
 }
 
 @media (min-width: 1280px) {
-  .notes-manager .nm-body {
-    grid-template-columns: 210px 286px minmax(0, 1fr) var(--nm-inspector-w);
+  .notes-manager {
+    --nm-sidebar-w: 210px;
+    --nm-list-w: 286px;
   }
 }
 
@@ -32,29 +46,219 @@
 }
 
 @media (max-width: 900px) {
-  .notes-manager .nm-body {
-    grid-template-columns: 150px 210px minmax(0, 1fr) var(--nm-inspector-w);
+  .notes-manager {
+    --nm-sidebar-w: 150px;
+    --nm-list-w: 210px;
   }
 }
 
 @media (max-width: 780px) {
-  .notes-manager .nm-body {
-    grid-template-columns: 132px 190px minmax(0, 1fr) var(--nm-inspector-w);
+  .notes-manager {
+    --nm-sidebar-w: 132px;
+    --nm-list-w: 190px;
   }
 }
 
-.notes-manager.is-focus .nm-body {
-  grid-template-columns: 0px 0px minmax(0, 1fr) var(--nm-outline-w);
+/* ── 三态布局：浏览（三栏）/ 知识面板（四栏）/ 专注阅读（两栏） ── */
+/* 列宽一次到位：禁止对 grid-template-columns 做过渡；视觉衔接由 WAAPI 完成。 */
+.notes-manager .nm-body {
+  grid-template-columns: var(--nm-sidebar-w) var(--nm-list-w) minmax(0, 1fr);
+  transition: none;
+}
+
+.notes-manager[data-note-layout='browse'] .nm-body {
+  grid-template-columns: var(--nm-sidebar-w) var(--nm-list-w) minmax(0, 1fr);
+}
+
+.notes-manager[data-note-layout='inspect'] .nm-body {
+  grid-template-columns: var(--nm-sidebar-w) var(--nm-list-w) minmax(0, 1fr) var(--nm-inspector-w);
+}
+
+.notes-manager[data-note-layout='focus'] .nm-body {
+  grid-template-columns: minmax(0, 1fr) var(--nm-outline-w);
+}
+
+.notes-manager .nm-sidebar {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.notes-manager .nm-list {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.notes-manager .nm-main {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.notes-manager .nm-outline {
+  grid-column: 4;
+  grid-row: 1;
+}
+
+.notes-manager[data-note-layout='focus'] .nm-main {
+  grid-column: 1;
+}
+
+.notes-manager[data-note-layout='focus'] .nm-outline {
+  grid-column: 2;
+}
+
+/* 收起的侧栏立即退出布局与 Tab 顺序，不保留 0px 占位或延迟隐藏。 */
+.notes-manager [data-layout-rail][hidden] {
+  display: none !important;
+}
+
+/* 关系图谱打开时保留原侧栏，但让正文区独占右栏；返回后恢复进入前的布局。 */
+.notes-manager.is-graph-open[data-note-layout='inspect'] .nm-body {
+  grid-template-columns: var(--nm-sidebar-w) var(--nm-list-w) minmax(0, 1fr);
+}
+
+.notes-manager.is-graph-open[data-note-layout='focus'] .nm-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.notes-manager.is-graph-open[data-note-layout='focus'] .nm-main {
+  grid-column: 1;
+}
+
+/* ── 顶栏三态布局按钮：44 × 44px，图标 25 × 25px ── */
+.nm-layout-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  margin: 0 3px;
+}
+
+.nm-layout-toggle {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--nm-layout-browse-border);
+  border-radius: 8px;
+  background: var(--nm-layout-browse-bg);
+  color: var(--nm-layout-browse-fg);
+  cursor: pointer;
+  transition:
+    background-color 150ms cubic-bezier(.2, .75, .25, 1),
+    border-color 150ms cubic-bezier(.2, .75, .25, 1),
+    color 150ms cubic-bezier(.2, .75, .25, 1);
+}
+
+.nm-layout-toggle[data-note-layout='browse']:hover {
+  border-color: var(--nm-layout-focus-border);
+  background: var(--nm-layout-browse-hover);
+}
+
+.nm-layout-toggle[data-note-layout='inspect'] {
+  border-color: var(--nm-layout-inspect-border);
+  background: var(--nm-layout-inspect-bg);
+  color: var(--nm-layout-inspect-fg);
+}
+
+.nm-layout-toggle[data-note-layout='inspect']:hover {
+  border-color: var(--nm-layout-lime-hover);
+  background: var(--nm-layout-lime-hover);
+}
+
+.nm-layout-toggle[data-note-layout='focus'] {
+  border-color: var(--nm-layout-focus-border);
+  background: var(--nm-layout-focus-bg);
+  color: var(--nm-layout-lime);
+}
+
+.nm-layout-toggle[data-note-layout='focus']:hover {
+  background: var(--nm-layout-focus-hover);
+}
+
+.nm-layout-toggle:focus-visible {
+  outline: 2px solid var(--nm-layout-lime);
+  outline-offset: 2px;
+}
+
+.nm-layout-glyph {
+  width: 25px;
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+  pointer-events: none;
+}
+
+.nm-layout-glyph svg {
+  display: block;
+  width: 25px;
+  height: 25px;
+}
+
+.nm-layout-glyph__accent {
+  stroke: var(--nm-layout-lime);
+}
+
+.nm-layout-tooltip {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 80;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  padding: 9px 12px;
+  border: 1px solid var(--nm-layout-tooltip-border);
+  border-radius: 8px;
+  background: var(--nm-layout-tooltip-bg);
+  box-shadow: var(--nm-layout-tooltip-shadow);
+  color: var(--nm-layout-tooltip-fg);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease,
+    visibility 0s 120ms;
+}
+
+.nm-layout-switch:hover .nm-layout-tooltip,
+.nm-layout-switch:focus-within .nm-layout-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease,
+    visibility 0s;
+}
+
+.nm-layout-tooltip__state {
+  display: block;
+  font-weight: 600;
+}
+
+.nm-layout-tooltip__next {
+  display: block;
+  color: var(--nm-layout-tooltip-muted);
 }
 
 /* ── 顶栏图标按钮的激活 / 禁用态 ── */
-.nm-topbar .nm-icon-btn.is-active:not(.nm-focus-btn) {
+.nm-topbar .nm-icon-btn.is-active {
   background: var(--notes-current-bg);
   color: var(--notes-focus);
   box-shadow: var(--notes-current-inset);
 }
 
-[data-skin='fluorite'] .nm-topbar .nm-icon-btn.is-active:not(.nm-focus-btn) {
+[data-skin='fluorite'] .nm-topbar .nm-icon-btn.is-active {
   background: var(--notes-acid);
   color: var(--notes-header-bg);
 }
@@ -263,7 +467,7 @@
 .nm-inspector__tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
   margin: 0 14px 12px;
   padding: 3px;
@@ -587,48 +791,6 @@ button.nm-insp__tag:hover {
   font-weight: 400;
   text-align: right;
   overflow-wrap: anywhere;
-}
-
-.nm-insp__outline nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.nm-insp__outline-item {
-  width: 100%;
-  padding: 8px 9px;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--notes-nav-radius);
-  background: transparent;
-  color: var(--notes-outline-muted);
-  font-family: var(--font-body);
-  font-size: 12px;
-  line-height: 1.45;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nm-insp__outline-item.is-h2 {
-  padding-left: 20px;
-}
-
-.nm-insp__outline-item.is-h3 {
-  padding-left: 32px;
-}
-
-.nm-insp__outline-item:hover {
-  background: var(--notes-outline-hover);
-  color: var(--notes-outline-text);
-}
-
-.nm-insp__outline-item.is-active {
-  background: var(--notes-outline-active-bg);
-  color: var(--notes-outline-active);
-  font-weight: 600;
 }
 
 .nm-insp__hint {
@@ -1244,6 +1406,11 @@ button.nm-insp__tag:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nm-layout-toggle,
+  .nm-layout-tooltip {
+    transition: none;
+  }
+
   .nm-graph {
     animation: none;
   }

@@ -54,15 +54,6 @@ export function BrandMark({ variant = 'todo' }: { variant?: 'todo' | 'notes' | '
   )
 }
 
-export function FocusLayoutIcon() {
-  return (
-    <svg className="icon" viewBox="0 0 20 20" aria-hidden="true">
-      <rect x="2.6" y="3.6" width="14.8" height="12.8" rx="1.4" />
-      <path d="M12.6 3.6v12.8" />
-    </svg>
-  )
-}
-
 export function FolderIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -231,15 +222,6 @@ export function UpdateIcon() {
     </svg>
   )
 }
-export function PanelRightIcon() {
-  return (
-    <svg className="icon" viewBox="0 0 20 20" aria-hidden="true">
-      <rect x="2.6" y="3.6" width="14.8" height="12.8" rx="1.4" />
-      <path d="M12.2 3.6v12.8" />
-    </svg>
-  )
-}
-
 export function GraphIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">

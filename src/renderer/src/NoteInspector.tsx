@@ -2,13 +2,7 @@ import dayjs from 'dayjs'
 import type { NoteConnections, NoteHistoryEntry, NoteRecord } from '../../shared/notes'
 import { formatPropertyValue } from './note-workspace'
 
-export type InspectorTab = 'links' | 'properties' | 'outline' | 'history'
-
-export interface InspectorOutlineItem {
-  id: string
-  level: 1 | 2 | 3
-  text: string
-}
+export type InspectorTab = 'links' | 'properties' | 'history'
 
 export interface NoteInspectorProps {
   note: NoteRecord
@@ -16,9 +10,6 @@ export interface NoteInspectorProps {
   connectionsLoading: boolean
   tab: InspectorTab
   onTabChange(tab: InspectorTab): void
-  outline: readonly InspectorOutlineItem[]
-  activeHeading: string
-  onOutlineSelect(item: InspectorOutlineItem): void
   history: readonly NoteHistoryEntry[]
   historyLoading: boolean
   onOpenNote(id: string): void
@@ -30,7 +21,6 @@ export interface NoteInspectorProps {
 const TABS: ReadonlyArray<{ id: InspectorTab; label: string }> = [
   { id: 'links', label: '链接' },
   { id: 'properties', label: '属性' },
-  { id: 'outline', label: '大纲' },
   { id: 'history', label: '历史' }
 ]
 
@@ -40,9 +30,6 @@ export default function NoteInspector({
   connectionsLoading,
   tab,
   onTabChange,
-  outline,
-  activeHeading,
-  onOutlineSelect,
   history,
   historyLoading,
   onOpenNote,
@@ -145,31 +132,6 @@ export default function NoteInspector({
                 <p className="nm-insp__empty">还没有自定义 YAML 属性；已有属性在保存时会原样保留。</p>
               )}
             </section>
-          </div>
-        )}
-        {tab === 'outline' && (
-          <div className="nm-insp__outline">
-            {outline.length === 0 ? (
-              <div className="nm-insp__empty-block">
-                <p className="nm-insp__empty-title">还没有大纲</p>
-                <p className="nm-insp__empty">添加 H1–H3 标题后，目录会出现在这里。</p>
-              </div>
-            ) : (
-              <nav aria-label="本文大纲">
-                {outline.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`nm-insp__outline-item is-h${item.level}${activeHeading === item.id ? ' is-active' : ''}`}
-                    aria-current={activeHeading === item.id ? 'location' : undefined}
-                    title={item.text}
-                    onClick={() => onOutlineSelect(item)}
-                  >
-                    {item.text}
-                  </button>
-                ))}
-              </nav>
-            )}
           </div>
         )}
         {tab === 'history' && (
