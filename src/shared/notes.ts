@@ -61,6 +61,8 @@ export interface NoteCreateInput {
   folder?: string
   /** 另存为副本时复制源笔记的图片附件目录。 */
   copyAssetsFrom?: string
+  /** 从外部 Markdown 导入时，主进程用它定位原文档目录并复制相对图片；必须是有效的 ext_ 会话编号。 */
+  fromExternalDocId?: string
 }
 
 export interface NoteUpdateInput {

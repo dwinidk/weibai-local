@@ -22,6 +22,7 @@ import {
 } from './note-ipc-input'
 import { openFolderInExplorer, revealFileInFolder } from './reveal'
 import { isSenderAllowed, liveWindows } from './sender'
+import { fromExternalEditorMarkdown } from '../shared/external-links'
 
 export interface NoteIpcHandle {
   dispose(): void
@@ -35,6 +36,8 @@ interface NoteIpcOptions {
   openNotesManager: (request: NotesManagerRequest) => void
   closeNotesManager: () => void
 }
+
+const IMPORTABLE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 
 export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
   const { vault } = options
@@ -68,9 +71,33 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
     return vault.get(requireString(id, '笔记编号不正确'))
   })
 
-  ipcMain.handle('notes:create', (event, input: unknown): Promise<NoteRecord> => {
+  ipcMain.handle('notes:create', async (event, input: unknown): Promise<NoteRecord> => {
     assertAllowed(event.sender)
-    return vault.create(parseNoteCreateInput(input))
+    const parsed = parseNoteCreateInput(input)
+    const externalId = parsed.fromExternalDocId
+    if (!externalId) return vault.create(parsed)
+    const docs = options.externalDocs
+    if (!docs) throw new Error('外部文档导入不可用')
+    const doc = await docs.get(externalId)
+    if (!doc) throw new Error('外部文档已关闭，请重新打开后再导入')
+    const content = fromExternalEditorMarkdown(parsed.content ?? doc.content, doc.id)
+    return vault.createFromExternal(
+      { title: parsed.title, content, folder: parsed.folder },
+      async (relativePath) => {
+        try {
+          // NoteVault 传入解码后的相对路径；ExternalDocStore.assetPath 需要先编码再解码一次，避免特殊字符二次解释。
+          const lookup = relativePath
+            .split('/')
+            .map((part) => encodeURIComponent(part))
+            .join('/')
+          const absolute = await docs.assetPath(externalId, lookup)
+          return IMPORTABLE_IMAGE_EXTENSIONS.has(extname(absolute).toLowerCase()) ? absolute : null
+        } catch {
+          // 缺失、越界、符号链接逃逸或超过 20MB 的图片不阻断整篇导入，保留原链接。
+          return null
+        }
+      }
+    )
   })
 
   ipcMain.handle('notes:update', (event, input: unknown): Promise<NoteRecord> => {

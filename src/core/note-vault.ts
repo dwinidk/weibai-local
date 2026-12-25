@@ -59,6 +59,7 @@ const META_DIR = '.weibai'
 const DEFAULT_FOLDER = '未分类'
 const MAX_NOTE_BYTES = 4 * 1024 * 1024
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const IMPORTABLE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const MAX_TITLE_LENGTH = 200
 const MAX_FOLDER_DEPTH = 8
 const MAX_FILE_STEM_LENGTH = 80
@@ -415,6 +416,24 @@ export class NoteVault {
   }
 
   async create(input: NoteCreateInput): Promise<NoteRecord> {
+    return this.createInternal(input)
+  }
+
+  /**
+   * 从外部 Markdown 导入为新笔记。resolveImportImage 由主进程绑定到 ExternalDocStore.assetPath，
+   * 只返回已校验仍在原文档目录内且不超过大小限制的图片绝对路径；返回 null 时保留原链接不动。
+   */
+  async createFromExternal(
+    input: NoteCreateInput,
+    resolveImportImage: (relativePath: string) => Promise<string | null>
+  ): Promise<NoteRecord> {
+    return this.createInternal(input, resolveImportImage)
+  }
+
+  private async createInternal(
+    input: NoteCreateInput,
+    resolveImportImage?: (relativePath: string) => Promise<string | null>
+  ): Promise<NoteRecord> {
     return this.enqueueWrite(async () => {
       const title = sanitizeTitle(input.title)
       const folder = sanitizeFolder(input.folder ?? DEFAULT_FOLDER)
@@ -428,9 +447,14 @@ export class NoteVault {
       const file = `${targetBase}.md`
       const absolute = join(folderAbs, file)
       let content = normalizeContent(input.content ?? '')
+      let importedImages = new Map<string, Buffer>()
       if (source) {
         const sourceBase = basename(source.meta.file, extname(source.meta.file))
         content = retargetAssetLinks(content, sourceBase, targetBase)
+      } else if (resolveImportImage) {
+        const imported = await rewriteImportedImages(content, targetBase, resolveImportImage)
+        content = imported.content
+        importedImages = imported.files
       }
       const targetAssets = join(folderAbs, `${targetBase}.assets`)
       let assetsTouched = false
@@ -446,6 +470,12 @@ export class NoteVault {
               force: false,
               errorOnExist: true
             })
+          }
+        }
+        if (!source && importedImages.size > 0) {
+          assetsTouched = true
+          for (const [fileName, data] of importedImages) {
+            await atomicWriteFile(join(targetAssets, fileName), data)
           }
         }
         const parsed: ParsedFile = {
@@ -1660,7 +1690,7 @@ function stripMarkdown(value: string): string {
 }
 
 function firstImage(content: string): string | null {
-  const regex = /!\[[^\]]*\]\(([^)]+)\)/g
+  const regex = /!\[[^\]]*\]\(([^)]+?)(?:\s+"[^"]*")?\)/g
   let match: RegExpExecArray | null
   while ((match = regex.exec(content))) {
     const src = match[1]?.trim().replace(/[?#].*$/, '')
@@ -1746,6 +1776,100 @@ function normalizeImageExt(value: string): string | null {
 function retargetAssetLinks(content: string, fromBase: string, toBase: string): string {
   if (!fromBase || fromBase === toBase) return content
   return content.split(`./${fromBase}.assets/`).join(`./${toBase}.assets/`)
+}
+
+interface ImportedImageFiles {
+  content: string
+  files: Map<string, Buffer>
+}
+
+/** 仅处理正文内联 Markdown 图片；解析到新 assets 的图片按内容哈希命名，避免重名和特殊字符破坏链接。 */
+async function rewriteImportedImages(
+  markdown: string,
+  targetBase: string,
+  resolveImportImage: (relativePath: string) => Promise<string | null>
+): Promise<ImportedImageFiles> {
+  const pattern = /!\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)/g
+  const files = new Map<string, Buffer>()
+  const resolved = new Map<string, string | null>()
+  let content = ''
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(markdown)) !== null) {
+    const whole = match[0]
+    const alt = match[1] ?? ''
+    const destination = match[2] ?? ''
+    const titlePart = match[3] ?? ''
+    content += markdown.slice(lastIndex, match.index)
+    lastIndex = match.index + whole.length
+    const relativePath = normalizeRelativeImagePath(destination)
+    if (!relativePath) {
+      content += whole
+      continue
+    }
+    let importedName: string | null
+    if (resolved.has(relativePath)) {
+      importedName = resolved.get(relativePath) ?? null
+    } else {
+      importedName = null
+      let absolute: string | null = null
+      try {
+        absolute = await resolveImportImage(relativePath)
+      } catch {
+        absolute = null
+      }
+      if (absolute) {
+        const ext = extname(absolute).toLowerCase()
+        if (IMPORTABLE_IMAGE_EXTENSIONS.has(ext)) {
+          try {
+            const data = await readFile(absolute)
+            if (data.length > 0 && data.length <= MAX_IMAGE_BYTES) {
+              const hash = createHash('sha1').update(data).digest('hex').slice(0, 16)
+              importedName = `${hash}${ext}`
+              if (!files.has(importedName)) files.set(importedName, data)
+            }
+          } catch {
+            importedName = null
+          }
+        }
+      }
+      resolved.set(relativePath, importedName)
+    }
+    content += importedName
+      ? `![${alt}](./${targetBase}.assets/${importedName}${titlePart})`
+      : whole
+  }
+  content += markdown.slice(lastIndex)
+  return { content, files }
+}
+
+/** 外部 Markdown 相对路径解码并规范化；远程地址、绝对路径、越界路径都返回 null。 */
+function normalizeRelativeImagePath(destination: string): string | null {
+  if (
+    !destination ||
+    destination.startsWith('#') ||
+    destination.startsWith('/') ||
+    destination.startsWith('\\') ||
+    /^[a-z][a-z0-9+.-]*:/i.test(destination)
+  ) {
+    return null
+  }
+  let decoded: string
+  try {
+    decoded = destination
+      .split('/')
+      .map((part) => decodeURIComponent(part))
+      .join('/')
+  } catch {
+    return null
+  }
+  const normalized = decoded.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  if (!normalized || normalized.includes('\0')) return null
+  const rawSegments = normalized.split('/')
+  if (rawSegments.includes('..')) return null
+  const segments = rawSegments.filter((part) => part !== '' && part !== '.')
+  if (segments.length === 0 || segments.some((part) => /^[a-z]:$/i.test(part))) return null
+  return segments.join('/')
 }
 
 async function pathExists(file: string): Promise<boolean> {

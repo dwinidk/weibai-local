@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseHistoryRestoreInput, parseNoteUpdateInput } from './note-ipc-input'
+import { parseHistoryRestoreInput, parseNoteCreateInput, parseNoteUpdateInput } from './note-ipc-input'
 
 describe('parseNoteUpdateInput', () => {
   it('接受标量、字符串数组与 null 删除的属性补丁', () => {
@@ -67,5 +67,27 @@ describe('parseHistoryRestoreInput', () => {
     expect(() => parseHistoryRestoreInput({ id: 'nt_demo', file: '../x.md' })).toThrow(/不合法/)
     expect(() => parseHistoryRestoreInput({ id: 'nt_demo', file: 'abc.md' })).toThrow(/不合法/)
     expect(() => parseHistoryRestoreInput({ file: '1799999999999.md' })).toThrow(/编号/)
+  })
+})
+
+describe('parseNoteCreateInput', () => {
+  it('只保留合法的外部文档导入会话编号，普通创建不受影响', () => {
+    expect(
+      parseNoteCreateInput({
+        title: '外部导入',
+        content: '![图](./pic.png)',
+        folder: '未分类',
+        fromExternalDocId: 'ext_0123456789ab'
+      })
+    ).toEqual({
+      title: '外部导入',
+      content: '![图](./pic.png)',
+      folder: '未分类',
+      copyAssetsFrom: undefined,
+      fromExternalDocId: 'ext_0123456789ab'
+    })
+    expect(parseNoteCreateInput({ title: '普通笔记' }).fromExternalDocId).toBeUndefined()
+    expect(parseNoteCreateInput({ fromExternalDocId: '../secret' }).fromExternalDocId).toBeUndefined()
+    expect(parseNoteCreateInput({ fromExternalDocId: 'ext_0123456789AB' }).fromExternalDocId).toBeUndefined()
   })
 })

@@ -910,7 +910,8 @@ export default function NotesManager({
       const note = await window.api.createNote({
         title: `${title}（来自外部文件）`,
         content,
-        folder: '未分类'
+        folder: '未分类',
+        fromExternalDocId: external.id
       })
       void refresh()
       // 导入请求期间若用户继续改了外部草稿，副本已保存但不要强行切走而丢掉后续修改。
@@ -2178,13 +2179,13 @@ function externalToNoteRecord(doc: ExternalDocRecord): NoteRecord {
 }
 function toEditorMarkdown(markdown: string, note: NoteRecord): string {
   return markdown.replace(
-    /!\[([^\]]*)\]\((\.\/[^)]*?\.assets\/([^)]+))\)/g,
-    (_match, alt: string, _path: string, file: string) => {
+    /!\[([^\]]*)\]\((\.\/[^)]*?\.assets\/([^)]+?))(\s+"[^"]*")?\)/g,
+    (_match, alt: string, _path: string, file: string, titlePart = '') => {
       const encoded = file
         .split('/')
         .map((part) => encodeURIComponent(part))
         .join('/')
-      return `![${alt}](weibai-note://note/${encodeURIComponent(note.id)}/${encoded})`
+      return `![${alt}](weibai-note://note/${encodeURIComponent(note.id)}/${encoded}${titlePart})`
     }
   )
 }
@@ -2193,8 +2194,8 @@ function toStorageMarkdown(markdown: string, note: NoteRecord): string {
   const file = note.file.split('/').pop() ?? `${note.id}.md`
   const base = file.replace(/\.md$/i, '')
   return markdown.replace(
-    /!\[([^\]]*)\]\((weibai-note:\/\/note\/[^/]+\/([^)]+))\)/g,
-    (_match, alt: string, _url: string, path: string) => {
+    /!\[([^\]]*)\]\((weibai-note:\/\/note\/[^/]+\/([^)]+?))(\s+"[^"]*")?\)/g,
+    (_match, alt: string, _url: string, path: string, titlePart = '') => {
       const decoded = path
         .split('/')
         .map((part) => {
@@ -2206,7 +2207,7 @@ function toStorageMarkdown(markdown: string, note: NoteRecord): string {
           }
         })
         .join('/')
-      return `![${alt}](./${base}.assets/${decoded})`
+      return `![${alt}](./${base}.assets/${decoded}${titlePart})`
     }
   )
 }

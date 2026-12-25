@@ -16,6 +16,10 @@ export function parseNoteCreateInput(value: unknown): NoteCreateInput {
     copyAssetsFrom:
       typeof record.copyAssetsFrom === 'string' && record.copyAssetsFrom.length > 0
         ? record.copyAssetsFrom.slice(0, 80)
+        : undefined,
+    fromExternalDocId:
+      typeof record.fromExternalDocId === 'string' && /^ext_[0-9a-f]{12}$/.test(record.fromExternalDocId)
+        ? record.fromExternalDocId
         : undefined
   }
 }
