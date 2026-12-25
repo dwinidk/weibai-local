@@ -2,6 +2,7 @@ import { StrictMode, Suspense, lazy, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles.css'
+import './notes-scrollbar.css'
 
 const ImageViewer = lazy(() => import('./ImageViewer'))
 const NotesManager = lazy(() => import('./NotesManager'))

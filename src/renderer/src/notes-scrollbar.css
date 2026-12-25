@@ -1,0 +1,97 @@
+/* 未白笔记滚动条：滚动条是位置提示，不是栏位分隔线。原生滚动，只替换外观。 */
+
+.note-scrollbar {
+  --note-scrollbar-vault: #39443630;
+  --note-scrollbar-list: #39443642;
+  --note-scrollbar-body: #39443650;
+  --note-scrollbar-panel: #39443630;
+  --note-scrollbar-hover: #717C6D;
+  --note-scrollbar-thumb-hover: #5E6A59;
+  --note-scrollbar-thumb-active: #4C5848;
+  --note-scrollbar-rest: var(--note-scrollbar-list);
+  --note-scrollbar-current: var(--note-scrollbar-rest);
+  --scroll-inset: 5px;
+
+  scrollbar-width: thin;
+  scrollbar-color: var(--note-scrollbar-current) transparent;
+}
+
+.note-scrollbar--vault {
+  --note-scrollbar-rest: var(--note-scrollbar-vault);
+}
+
+.note-scrollbar--list {
+  --note-scrollbar-rest: var(--note-scrollbar-list);
+}
+
+.note-scrollbar--body {
+  --note-scrollbar-rest: var(--note-scrollbar-body);
+  --scroll-inset: 4px;
+  scrollbar-gutter: stable both-edges;
+}
+
+.note-scrollbar--panel {
+  --note-scrollbar-rest: var(--note-scrollbar-panel);
+}
+
+/* 只加深当前栏：鼠标进入整栏或该栏内有键盘焦点。 */
+.note-scrollbar:hover,
+.note-scrollbar:focus-within,
+.note-scrollbar-column:hover .note-scrollbar,
+.note-scrollbar-column:focus-within .note-scrollbar {
+  --note-scrollbar-current: var(--note-scrollbar-hover);
+}
+
+@supports selector(::-webkit-scrollbar) {
+  @media (forced-colors: none) {
+    .note-scrollbar,
+    .note-scrollbar:hover,
+    .note-scrollbar:focus-within {
+      scrollbar-color: auto;
+      scrollbar-width: auto;
+    }
+
+    .note-scrollbar::-webkit-scrollbar {
+      width: 14px;
+    }
+
+    .note-scrollbar::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .note-scrollbar::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    .note-scrollbar::-webkit-scrollbar-button {
+      display: none;
+    }
+
+    /* 透明边框决定可见宽度和上下留白，整条 14px 仍可拖拽。 */
+    .note-scrollbar::-webkit-scrollbar-thumb {
+      border: var(--scroll-inset, 5px) solid transparent;
+      border-block-width: 5px;
+      border-radius: 999px;
+      background: var(--note-scrollbar-current) padding-box;
+    }
+
+    @media (hover: hover) {
+      .note-scrollbar::-webkit-scrollbar-thumb:hover {
+        background-color: var(--note-scrollbar-thumb-hover);
+      }
+    }
+
+    .note-scrollbar::-webkit-scrollbar-thumb:active {
+      background-color: var(--note-scrollbar-thumb-active);
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .note-scrollbar,
+  .note-scrollbar:hover,
+  .note-scrollbar:focus-within {
+    scrollbar-color: auto;
+    scrollbar-width: auto;
+  }
+}

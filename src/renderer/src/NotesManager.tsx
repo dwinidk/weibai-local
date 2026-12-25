@@ -1471,7 +1471,7 @@ export default function NotesManager({
       </header>
 
       <div className="nm-body" id="note-workspace-layout" ref={bodyRef}>
-        <aside className="nm-sidebar" data-layout-rail="left" hidden={focusMode} aria-label="文件夹">
+        <aside className="nm-sidebar note-scrollbar-column" data-layout-rail="left" hidden={focusMode} aria-label="文件夹">
           <div className="nm-sidebar__head">
             <span>笔记库</span>
             <button
@@ -1502,7 +1502,7 @@ export default function NotesManager({
               </button>
             </div>
           )}
-          <div className="nm-folder-list">
+          <div className="nm-folder-list note-scrollbar note-scrollbar--vault">
             <button
               type="button"
               className={`nm-folder${folderFilter === ALL_FOLDERS ? ' is-active' : ''}`}
@@ -1603,7 +1603,7 @@ export default function NotesManager({
         </aside>
 
         <section
-          className="nm-list"
+          className="nm-list note-scrollbar-column"
           data-layout-rail="left"
           hidden={focusMode}
           aria-label={mode === 'trash' ? '回收站' : currentFolderLabel}
@@ -1637,7 +1637,7 @@ export default function NotesManager({
           </div>
 
           {mode === 'trash' ? (
-            <div className="nm-list__scroll">
+            <div className="nm-list__scroll note-scrollbar note-scrollbar--list">
               {trash.length === 0 ? (
                 <p className="nm-placeholder">回收站是空的</p>
               ) : (
@@ -1678,7 +1678,7 @@ export default function NotesManager({
                 <code>tag:项目</code>
                 <code>path:阅读</code>
               </div>
-              <div className="nm-list__scroll">
+              <div className="nm-list__scroll note-scrollbar note-scrollbar--list">
                 {error ? (
                   <p className="nm-placeholder">{error}</p>
                 ) : loading && notes.length === 0 ? (
@@ -1715,7 +1715,7 @@ export default function NotesManager({
         </section>
 
         <main
-          className="nm-main"
+          className="nm-main note-scrollbar-column"
           ref={mainRef}
           aria-label="笔记编辑"
           onBlurCapture={() => {
@@ -1871,7 +1871,7 @@ export default function NotesManager({
                     </button>
                   </div>
                   <textarea
-                    className="note-editor__lite-input"
+                    className="note-editor__lite-input note-scrollbar note-scrollbar--body"
                     aria-label="Markdown 正文"
                     spellCheck
                     value={draftContent}
@@ -1941,7 +1941,7 @@ export default function NotesManager({
         </main>
 
         <aside
-          className={`nm-outline${layout === 'inspect' ? ' nm-inspector-shell' : ''}`}
+          className={`nm-outline note-scrollbar-column${layout === 'inspect' ? ' nm-inspector-shell' : ''}`}
           id="note-outline"
           data-layout-rail="right"
           hidden={graphOpen || layout === 'browse'}

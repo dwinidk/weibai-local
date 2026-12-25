@@ -6170,8 +6170,6 @@ button:disabled {
   overflow-y: auto;
   margin: 0 -8px;
   padding: 8px 8px 20px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-border) transparent;
 }
 
 .note-cards {
@@ -6643,8 +6641,6 @@ button:disabled {
   min-height: 0;
   overflow-y: auto;
   padding: 4px 8px 12px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-border) transparent;
 }
 
 .nm-folder-tree {
@@ -6976,8 +6972,6 @@ button:disabled {
   min-height: 0;
   overflow-y: auto;
   padding: 2px 8px 18px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-border) transparent;
 }
 
 .nm-placeholder {
@@ -7611,8 +7605,6 @@ button:disabled {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-outline-border) transparent;
 }
 
 .nm-outline__item {
@@ -7819,8 +7811,6 @@ button:disabled {
   tab-size: 2;
   white-space: pre-wrap;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-border) transparent;
 }
 
 .note-editor__surface {
@@ -7830,8 +7820,6 @@ button:disabled {
   flex-direction: column;
   overflow-y: auto;
   padding: 30px var(--notes-gutter) 80px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-border) transparent;
 }
 
 .note-editor__surface > [data-milkdown-root],

@@ -68,7 +68,7 @@ export default function NoteInspector({
           </button>
         ))}
       </div>
-      <div className="nm-inspector__body" role="tabpanel">
+      <div className="nm-inspector__body note-scrollbar note-scrollbar--panel" role="tabpanel">
         {tab === 'links' && (
           <LinksPanel
             connections={connections}

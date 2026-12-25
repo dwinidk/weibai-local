@@ -155,7 +155,7 @@ function EditorSurface({
 
   return (
     <div className="note-editor">
-      <div className="note-editor__surface" ref={surfaceRef}>
+      <div className="note-editor__surface note-scrollbar note-scrollbar--body" ref={surfaceRef}>
         <Milkdown />
       </div>
     </div>

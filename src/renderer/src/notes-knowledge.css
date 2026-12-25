@@ -506,8 +506,6 @@
   min-height: 0;
   overflow-y: auto;
   padding: 4px 16px 28px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--notes-outline-border) transparent;
 }
 
 .nm-inspector__placeholder-text {

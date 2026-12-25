@@ -28,7 +28,7 @@ export function NoteOutline({ items, activeId, onSelect, className }: NoteOutlin
           <p className="nm-outline__empty-hint">添加 H1–H3 标题后，大纲会出现在这里，并随正文滚动标记当前章节。</p>
         </div>
       ) : (
-        <nav className="nm-outline__list" aria-label="本文大纲">
+        <nav className="nm-outline__list note-scrollbar note-scrollbar--panel" aria-label="本文大纲">
           {items.map((item) => (
             <button
               key={item.id}

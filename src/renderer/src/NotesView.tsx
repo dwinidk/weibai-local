@@ -30,7 +30,7 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
   }, [keyword, notes, searchable])
 
   return (
-    <div className="notes-view">
+    <div className="notes-view note-scrollbar-column">
       <div className="notes-view__head">
         <span className="notes-view__label">全部笔记</span>
         <span className="notes-view__count">{notes.length}</span>
@@ -61,7 +61,7 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
         ) : null}
       </div>
 
-      <div className="notes-view__scroll">
+      <div className="notes-view__scroll note-scrollbar note-scrollbar--list">
         {error ? (
           <>
             <p className="empty__title">笔记读取失败</p>
