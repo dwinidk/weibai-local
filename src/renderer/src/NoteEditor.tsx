@@ -24,6 +24,7 @@ import {
 } from '@milkdown/kit/prose/view'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
+import { wikilinkTargetAtOffset } from '../../shared/note-links'
 import { createMilkdownClipboardHandlers } from './milkdown-clipboard'
 
 interface NoteEditorProps {
@@ -33,6 +34,7 @@ interface NoteEditorProps {
   onChange(markdown: string): void
   onError(message: string): void
   onReady?: () => void
+  onOpenWikilink?: (target: string) => void
 }
 
 export default function NoteEditor(props: NoteEditorProps) {
@@ -49,7 +51,8 @@ function EditorSurface({
   syncToken,
   onChange,
   onError,
-  onReady
+  onReady,
+  onOpenWikilink
 }: NoteEditorProps) {
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -61,6 +64,8 @@ function EditorSurface({
   initialMarkdownRef.current = initialMarkdown
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  const onOpenWikilinkRef = useRef(onOpenWikilink)
+  onOpenWikilinkRef.current = onOpenWikilink
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const lastTokenRef = useRef(syncToken)
   // 外部切换笔记或重新加载时，忽略 replaceAll 产生的首次 markdownUpdated 回调。
@@ -99,6 +104,7 @@ function EditorSurface({
       .use(clipboard)
       .use(cursor)
       .use(placeholderPlugin)
+      .use(createWikilinkPlugin(() => onOpenWikilinkRef.current))
       .use(listener)
       .config((ctx) => {
         ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
@@ -297,3 +303,58 @@ const placeholderPlugin = $prose(
       }
     })
 )
+
+function createWikilinkPlugin(getHandler: () => ((target: string) => void) | undefined) {
+  return $prose(
+    () =>
+      new Plugin({
+        props: {
+          decorations(state) {
+            const decorations: Decoration[] = []
+            state.doc.descendants((node, pos) => {
+              if (!node.isText) return
+              const text = node.text ?? ''
+              const regex = /!?\[\[([^\[\]\n]+)\]\]/g
+              let match: RegExpExecArray | null
+              while ((match = regex.exec(text))) {
+                const raw = match[0]
+                const inner = match[1] ?? ''
+                const left = inner.split('|')[0] ?? ''
+                const target = (left.split('#')[0] ?? '').trim()
+                const start = pos + match.index
+                decorations.push(
+                  Decoration.inline(start, start + raw.length, {
+                    class: raw.startsWith('!') ? 'nm-wikilink is-embed' : 'nm-wikilink',
+                    'data-wikilink': target,
+                    title: target ? `Ctrl/Cmd + 点击打开：${target}` : '本文标题锚点'
+                  })
+                )
+              }
+            })
+            return DecorationSet.create(state.doc, decorations)
+          },
+          handleClick(view, pos, event) {
+            if (!(event.ctrlKey || event.metaKey)) return false
+            let target: string | null = null
+            const element = (event.target as HTMLElement | null)?.closest?.(
+              '[data-wikilink]'
+            ) as HTMLElement | null
+            if (element) {
+              const attribute = element.getAttribute('data-wikilink')
+              if (attribute !== null) target = attribute
+            }
+            if (target === null) {
+              const resolved = view.state.doc.resolve(pos)
+              if (resolved.parent.isTextblock) {
+                target = wikilinkTargetAtOffset(resolved.parent.textContent, resolved.parentOffset)
+              }
+            }
+            if (target === null) return false
+            event.preventDefault()
+            getHandler()?.(target)
+            return true
+          }
+        }
+      })
+  )
+}

@@ -15,9 +15,13 @@ import dayjs from 'dayjs'
 import type {
   ExternalDocRecord,
   MarkdownDefaultState,
+  NoteConnections,
   NoteFolderNode,
+  NoteGraphPayload,
+  NoteHistoryEntry,
   NoteMeta,
   NoteRecord,
+  NoteSearchHit,
   NoteTrashItem,
   NotesManagerRequest
 } from '../../shared/notes'
@@ -25,13 +29,17 @@ import {
   fromExternalEditorMarkdown,
   toExternalEditorMarkdown
 } from '../../shared/external-links'
+import { resolveWikilink } from '../../shared/note-links'
 import {
   BrandMark,
   CloseIcon,
   FocusLayoutIcon,
   FolderIcon,
+  GraphIcon,
+  HistoryIcon,
   MaximizeIcon,
   MinimizeIcon,
+  PanelRightIcon,
   PlusIcon,
   RestoreIcon,
   SearchIcon,
@@ -39,11 +47,17 @@ import {
 } from './icons'
 import { useNotes } from './useNotes'
 import { readDeviceProfile } from '../../shared/device-profile'
+import NoteInspector, { type InspectorTab } from './NoteInspector'
+import NoteGraph from './NoteGraph'
+import {
+  ALL_FOLDERS,
+  ROOT_FOLDER,
+  buildNoteViewItems,
+  buildTagCounts
+} from './note-workspace'
+import './notes-knowledge.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
-
-const ALL_FOLDERS = '__all__'
-const ROOT_FOLDER = '__root__'
 const AUTOSAVE_DELAY = 700
 const FOCUS_PREF_KEY = 'weibai.notes.focusWriting'
 const OUTLINE_LINE = 84
@@ -89,8 +103,22 @@ export default function NotesManager({
   const { data, loading, error, refresh } = useNotes(true)
   const [mode, setMode] = useState<ListMode>('notes')
   const [folderFilter, setFolderFilter] = useState(ALL_FOLDERS)
+  const [tagFilter, setTagFilter] = useState('')
   const [query, setQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<NoteSearchHit[] | null>(null)
+  const [searching, setSearching] = useState(false)
   const [selected, setSelected] = useState<NoteRecord | null>(null)
+  const [connections, setConnections] = useState<NoteConnections | null>(null)
+  const [connectionsLoading, setConnectionsLoading] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1120
+  )
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('links')
+  const [history, setHistory] = useState<NoteHistoryEntry[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [graphOpen, setGraphOpen] = useState(false)
+  const [graph, setGraph] = useState<NoteGraphPayload | null>(null)
+  const [graphLoading, setGraphLoading] = useState(false)
   const [externalDoc, setExternalDoc] = useState<ExternalDocRecord | null>(null)
   const [externalChanged, setExternalChanged] = useState(false)
   const [mdDefault, setMdDefault] = useState<MarkdownDefaultState | null>(null)
@@ -140,32 +168,115 @@ export default function NotesManager({
   const folders = data?.folders ?? []
   const flatFolders = useMemo(() => flattenFolders(folders), [folders])
 
-  // 搜索输入保持即时响应；列表过滤与重排可以被 React 延后到空闲帧执行。
+  // 搜索输入保持即时响应；先本地展示，再以防抖调用 NoteVault 全文/操作符检索。
   const deferredQuery = useDeferredValue(query)
-  const searchableNotes = useMemo(
+  const searchingQuery = deferredQuery.trim()
+  const tagCounts = useMemo(() => buildTagCounts(notes), [notes])
+  const viewItems = useMemo(
     () =>
-      notes.map((note) => ({
-        note,
-        haystack: `${note.title}\n${note.excerpt}\n${note.folder}\n${note.file}`.toLowerCase()
-      })),
-    [notes]
+      buildNoteViewItems(notes, {
+        folderFilter,
+        tagFilter,
+        searchHits: searchingQuery ? (searchHits ?? []) : null
+      }),
+    [notes, folderFilter, tagFilter, searchingQuery, searchHits]
   )
 
-  const filteredNotes = useMemo(() => {
-    const keyword = deferredQuery.trim().toLowerCase()
-    const matched: NoteMeta[] = []
-    for (const item of searchableNotes) {
-      const note = item.note
-      if (folderFilter === ROOT_FOLDER) {
-        if (note.folder !== '') continue
-      } else if (folderFilter !== ALL_FOLDERS) {
-        if (!(note.folder === folderFilter || note.folder.startsWith(`${folderFilter}/`))) continue
-      }
-      if (keyword && !item.haystack.includes(keyword)) continue
-      matched.push(note)
+  useEffect(() => {
+    if (!searchingQuery) {
+      setSearchHits(null)
+      setSearching(false)
+      return
     }
-    return matched
-  }, [deferredQuery, folderFilter, searchableNotes])
+    let cancelled = false
+    setSearching(true)
+    setSearchHits(null)
+    const timer = setTimeout(() => {
+      void window.api
+        .searchNotes(searchingQuery)
+        .then((payload) => {
+          if (cancelled) return
+          setSearchHits(payload.hits)
+          setSearching(false)
+        })
+        .catch(() => {
+          if (cancelled) return
+          setSearchHits([])
+          setSearching(false)
+        })
+    }, 160)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [searchingQuery, data?.revision])
+
+  useEffect(() => {
+    if (!selected || externalDoc) {
+      setConnections(null)
+      setConnectionsLoading(false)
+      return
+    }
+    let cancelled = false
+    setConnectionsLoading(true)
+    void window.api
+      .getNoteConnections(selected.id)
+      .then((result) => {
+        if (cancelled) return
+        setConnections(result)
+        setConnectionsLoading(false)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setConnections(null)
+        setConnectionsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selected?.id, selected?.updatedAt, externalDoc?.id, externalDoc?.updatedAt, data?.revision])
+
+  useEffect(() => {
+    if (inspectorTab !== 'history' || !selected || externalDoc) return
+    let cancelled = false
+    setHistory([])
+    setHistoryLoading(true)
+    void window.api
+      .listNoteHistory(selected.id)
+      .then((items) => {
+        if (cancelled) return
+        setHistory(items)
+        setHistoryLoading(false)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setHistory([])
+        setHistoryLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [inspectorTab, selected?.id, externalDoc, externalDoc?.id, data?.revision])
+
+  useEffect(() => {
+    if (!graphOpen) return
+    let cancelled = false
+    setGraphLoading(true)
+    void window.api
+      .getNoteGraph()
+      .then((payload) => {
+        if (cancelled) return
+        setGraph(payload)
+        setGraphLoading(false)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setGraphLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [graphOpen, data?.revision])
 
   function showToast(message: string): void {
     setToast(message)
@@ -244,6 +355,7 @@ export default function NotesManager({
     bumpEditor: boolean,
     external: ExternalDocRecord | null = null
   ): void {
+    setGraphOpen(false)
     externalRef.current = external
     setExternalDoc(external)
     setExternalChanged(false)
@@ -493,6 +605,91 @@ export default function NotesManager({
     }
   }
 
+  async function restoreHistoryFile(fileName: string): Promise<void> {
+    const current = selectedRef.current
+    if (!current || externalRef.current) return
+    if (!window.confirm('恢复这个历史版本？当前内容会先保存到历史，可再次回退。')) return
+    try {
+      const updated = await window.api.restoreNoteHistory(current.id, fileName)
+      applySelected(updated, true)
+      void refresh()
+      showToast('已恢复历史版本，当前版本已保留到历史')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢复历史版本失败')
+    }
+  }
+
+  async function openGraph(): Promise<void> {
+    if (!(await saveNow())) {
+      showToast('当前笔记尚未保存，请先处理保存问题')
+      return
+    }
+    setGraphOpen(true)
+  }
+
+  async function openGraphNote(id: string): Promise<void> {
+    setGraphOpen(false)
+    if (selectedRef.current?.id === id && !externalRef.current) return
+    await selectNote(id)
+  }
+
+  function openHistoryPanel(): void {
+    if (externalRef.current) {
+      showToast('外部文件不参与笔记库历史；可在原文件旁由系统恢复历史')
+      return
+    }
+    setInspectorOpen(true)
+    setInspectorTab('history')
+    setGraphOpen(false)
+  }
+
+  function chooseTag(tag: string): void {
+    const next = tagFilter.toLowerCase() === tag.toLowerCase() ? '' : tag
+    setTagFilter(next)
+    if (next) setFolderFilter(ALL_FOLDERS)
+    setMode('notes')
+    setGraphOpen(false)
+  }
+
+  async function openWikilinkTarget(rawTarget: string): Promise<void> {
+    const cleanTarget = rawTarget.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+    if (!cleanTarget) {
+      showToast('这是指向本文标题的锚点')
+      return
+    }
+    const current = selectedRef.current
+    const hit = resolveWikilink(
+      cleanTarget,
+      data?.notes ?? [],
+      current ? { id: current.id, folder: current.folder } : undefined
+    )
+    if (hit) {
+      if (hit.id === current?.id) {
+        showToast(`已在《${hit.title}》中`)
+        return
+      }
+      await selectNote(hit.id)
+      return
+    }
+    if (!(await settleBeforeLeave())) return
+    const withoutExt = cleanTarget.replace(/\.md$/i, '')
+    const parts = withoutExt.split('/').filter(Boolean)
+    const title = parts.pop() ?? ''
+    if (!title) {
+      showToast('链接目标为空，无法创建笔记')
+      return
+    }
+    const folder = parts.length > 0 ? parts.join('/') : current?.folder || '未分类'
+    try {
+      const created = await window.api.createNote({ title, content: '', folder })
+      applySelected(created, true)
+      void refresh()
+      showToast(`已创建并打开《${created.title}》`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '创建链接目标失败')
+    }
+  }
+
   async function changeVault(): Promise<void> {
     if (externalRef.current) {
       showToast('外部文档打开时不能切换笔记库')
@@ -712,7 +909,10 @@ export default function NotesManager({
 
   const toggleFocusMode = useCallback(() => {
     const next = !focusModeRef.current
-    if (next) collectOutline()
+    if (next) {
+      setGraphOpen(false)
+      collectOutline()
+    }
     focusModeRef.current = next
     setFocusMode(next)
     try {
@@ -769,7 +969,7 @@ export default function NotesManager({
   }
 
   useEffect(() => {
-    if (!focusMode) {
+    if (!focusMode && !inspectorOpen) {
       setOutline([])
       setActiveHeading('')
       return
@@ -779,16 +979,16 @@ export default function NotesManager({
     return () => {
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current)
     }
-  }, [focusMode, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [focusMode, inspectorOpen, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (!focusMode || !selected) return
+    if ((!focusMode && !inspectorOpen) || !selected) return
     const timers = [setTimeout(collectOutline, 120), setTimeout(collectOutline, 500)]
     return () => timers.forEach((timer) => clearTimeout(timer))
-  }, [focusMode, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [focusMode, inspectorOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (!focusMode || outline.length === 0) return
+    if ((!focusMode && !inspectorOpen) || outline.length === 0) return
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
     if (!surface) return
     let frame = 0
@@ -820,7 +1020,7 @@ export default function NotesManager({
       surface.removeEventListener('scroll', onScroll)
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [focusMode, outline, selected?.id])
+  }, [focusMode, inspectorOpen, outline, selected?.id])
 
   useEffect(() => {
     return () => {
@@ -995,7 +1195,9 @@ export default function NotesManager({
             : mdDefault.message
 
   return (
-    <div className={`notes-manager${focusMode ? ' is-focus' : ''}`}>
+    <div
+      className={`notes-manager${focusMode ? ' is-focus' : ''}${((!focusMode && !inspectorOpen) || graphOpen) ? ' is-inspector-closed' : ''}${graphOpen ? ' is-graph-open' : ''}`}
+    >
       <header
         className="nm-topbar"
         onPointerDown={(event) => void handleTopbarPointerDown(event)}
@@ -1013,6 +1215,37 @@ export default function NotesManager({
           {externalDoc ? '外部文件 · 直接写回原文件' : '本地保存'} · {saveText || '就绪'}
         </span>
         <div className="nm-topbar__right">
+          <button
+            type="button"
+            className={`nm-icon-btn${!focusMode && inspectorOpen && !graphOpen ? ' is-active' : ''}`}
+            aria-pressed={!focusMode && inspectorOpen && !graphOpen}
+            aria-label={!focusMode && inspectorOpen ? '收起知识面板' : '展开知识面板'}
+            aria-controls="note-outline"
+            title={!focusMode && inspectorOpen ? '收起知识面板' : '展开知识面板'}
+            onClick={() => setInspectorOpen((value) => !value)}
+          >
+            <PanelRightIcon />
+          </button>
+          <button
+            type="button"
+            className={`nm-icon-btn${graphOpen ? ' is-active' : ''}`}
+            aria-pressed={graphOpen}
+            aria-label={graphOpen ? '返回笔记编辑' : '打开关系图谱'}
+            title={graphOpen ? '返回笔记编辑' : '关系图谱'}
+            onClick={() => (graphOpen ? setGraphOpen(false) : void openGraph())}
+          >
+            <GraphIcon />
+          </button>
+          <button
+            type="button"
+            className={`nm-icon-btn${!focusMode && inspectorOpen && !graphOpen && inspectorTab === 'history' ? ' is-active' : ''}`}
+            aria-label="查看历史版本"
+            title={externalDoc ? '外部文件不参与笔记库历史' : '历史版本'}
+            disabled={Boolean(externalDoc)}
+            onClick={openHistoryPanel}
+          >
+            <HistoryIcon />
+          </button>
           <button
             type="button"
             className={`nm-icon-btn nm-focus-btn${focusMode ? ' is-active' : ''}`}
@@ -1124,6 +1357,28 @@ export default function NotesManager({
                 setMode('notes')
               }}
             />
+            {tagCounts.length > 0 && (
+              <div className="nm-tags" aria-label="按标签筛选">
+                <div className="nm-tags__head">
+                  <span>标签</span>
+                  <span>{tagCounts.length}</span>
+                </div>
+                <div className="nm-tags__list">
+                  {tagCounts.slice(0, 80).map((item) => (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      className={`nm-tag${tagFilter.toLowerCase() === item.tag.toLowerCase() ? ' is-active' : ''}`}
+                      title={`筛选 #${item.tag}`}
+                      onClick={() => chooseTag(item.tag)}
+                    >
+                      <span className="nm-tag__name">#{item.tag}</span>
+                      <span className="nm-tag__count">{item.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <div className="nm-sidebar__foot">
             <button
@@ -1169,7 +1424,20 @@ export default function NotesManager({
 
         <section className="nm-list" aria-label={mode === 'trash' ? '回收站' : currentFolderLabel}>
           <div className="nm-list__head">
-            <span className="nm-list__title">{mode === 'trash' ? '回收站' : currentFolderLabel}</span>
+            <div className="nm-list__titles">
+              <span className="nm-list__title">{mode === 'trash' ? '回收站' : currentFolderLabel}</span>
+              {mode === 'notes' && tagFilter && (
+                <button
+                  type="button"
+                  className="nm-filter-chip"
+                  title="清除标签筛选"
+                  onClick={() => setTagFilter('')}
+                >
+                  #{tagFilter}
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
             {mode === 'notes' && (
               <button
                 type="button"
@@ -1217,26 +1485,40 @@ export default function NotesManager({
                 <input
                   type="search"
                   value={query}
-                  placeholder="搜索笔记"
+                  placeholder="搜索笔记，支持 tag: / path:"
                   onChange={(event) => setQuery(event.target.value)}
                 />
               </label>
+              <div className="nm-search-hints" aria-hidden="true">
+                <code>tag:项目</code>
+                <code>path:阅读</code>
+              </div>
               <div className="nm-list__scroll">
                 {error ? (
                   <p className="nm-placeholder">{error}</p>
                 ) : loading && notes.length === 0 ? (
                   <p className="nm-placeholder">正在读取…</p>
-                ) : filteredNotes.length === 0 ? (
+                ) : searchingQuery && (searching || searchHits === null) ? (
+                  <p className="nm-placeholder">正在搜索…</p>
+                ) : viewItems.length === 0 ? (
                   <p className="nm-placeholder">
-                    {notes.length === 0 ? '还没有笔记，点击“新建”开始。' : '没有匹配的笔记。'}
+                    {notes.length === 0
+                      ? '还没有笔记，点击“新建”开始。'
+                      : searchingQuery
+                        ? '没有匹配的笔记。试试其他关键词，或检查操作符。'
+                        : tagFilter || folderFilter !== ALL_FOLDERS
+                          ? '没有符合筛选条件的笔记。'
+                          : '没有匹配的笔记。'}
                   </p>
                 ) : (
                   <ul className="nm-notes">
-                    {filteredNotes.map((note) => (
+                    {viewItems.map((item) => (
                       <NoteListItem
-                        key={note.id}
-                        note={note}
-                        active={selected?.id === note.id}
+                        key={item.note.id}
+                        note={item.note}
+                        excerpt={item.excerpt}
+                        fromSearch={item.fromSearch}
+                        active={selected?.id === item.note.id}
                         onSelect={handleSelectNote}
                       />
                     ))}
@@ -1255,7 +1537,15 @@ export default function NotesManager({
             if (dirtyRef.current) void saveNow()
           }}
         >
-          {selected ? (
+          {graphOpen ? (
+            <NoteGraph
+              graph={graph}
+              loading={graphLoading}
+              focusId={selected?.id ?? null}
+              onOpenNote={(id) => void openGraphNote(id)}
+              onClose={() => setGraphOpen(false)}
+            />
+          ) : selected ? (
             <>
               <div className="nm-doc-head">
                 <div className="nm-doc-head__inner">
@@ -1417,6 +1707,7 @@ export default function NotesManager({
                     }}
                     onError={(message) => showToast(message)}
                     onReady={handleEditorReady}
+                    onOpenWikilink={(target) => void openWikilinkTarget(target)}
                   />
                 </Suspense>
               )}
@@ -1456,43 +1747,78 @@ export default function NotesManager({
           )}
         </main>
 
-        <aside className="nm-outline" id="note-outline" aria-hidden={!focusMode}>
-          <div className="nm-outline__inner">
-            <div className="nm-outline__head">
-              <span>本文目录</span>
-              {outline.length > 0 && (
-                <span className="nm-outline__count">{outline.length}</span>
+        <aside
+          className={`nm-outline${focusMode ? '' : ' nm-inspector-shell'}`}
+          id="note-outline"
+          aria-hidden={focusMode ? false : graphOpen || !inspectorOpen || !selected}
+        >
+          {focusMode ? (
+            <div className="nm-outline__inner">
+              <div className="nm-outline__head">
+                <span>本文目录</span>
+                {outline.length > 0 && (
+                  <span className="nm-outline__count">{outline.length}</span>
+                )}
+              </div>
+              {outline.length === 0 ? (
+                <div className="nm-outline__empty">
+                  <p className="nm-outline__empty-title">还没有目录</p>
+                  <p className="nm-outline__empty-hint">
+                    添加标题后，
+                    <br />
+                    目录会自动出现在这里。
+                  </p>
+                </div>
+              ) : (
+                <nav className="nm-outline__list" aria-label="本文目录">
+                  {outline.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`nm-outline__item is-h${item.level}${
+                        activeHeading === item.id ? ' is-active' : ''
+                      }`}
+                      aria-current={activeHeading === item.id ? 'location' : undefined}
+                      title={item.text}
+                      onClick={() => handleOutlineSelect(item)}
+                    >
+                      {item.text}
+                    </button>
+                  ))}
+                </nav>
               )}
             </div>
-            {outline.length === 0 ? (
-              <div className="nm-outline__empty">
-                <p className="nm-outline__empty-title">还没有目录</p>
-                <p className="nm-outline__empty-hint">
-                  添加标题后，
-                  <br />
-                  目录会自动出现在这里。
-                </p>
+          ) : selected ? (
+            <NoteInspector
+              note={selected}
+              connections={connections}
+              connectionsLoading={connectionsLoading}
+              tab={inspectorTab}
+              onTabChange={setInspectorTab}
+              outline={outline}
+              activeHeading={activeHeading}
+              onOutlineSelect={(item) => {
+                const full = outline.find((entry) => entry.id === item.id)
+                if (full) handleOutlineSelect(full)
+              }}
+              history={history}
+              historyLoading={historyLoading}
+              onOpenNote={(id) => void selectNote(id)}
+              onCreateLink={(target) => void openWikilinkTarget(target)}
+              onRestoreHistory={(file) => void restoreHistoryFile(file)}
+              onFilterTag={chooseTag}
+            />
+          ) : (
+            <div className="nm-inspector__inner nm-inspector__placeholder">
+              <div className="nm-inspector__head">
+                <span className="nm-inspector__eyebrow">知识面板</span>
+                <span className="nm-inspector__caption">INSPECTOR</span>
               </div>
-            ) : (
-              <nav className="nm-outline__list" aria-label="本文目录">
-                {outline.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`nm-outline__item is-h${item.level}${
-                      activeHeading === item.id ? ' is-active' : ''
-                    }`}
-                    aria-current={activeHeading === item.id ? 'location' : undefined}
-                    title={item.text}
-                    tabIndex={focusMode ? 0 : -1}
-                    onClick={() => handleOutlineSelect(item)}
-                  >
-                    {item.text}
-                  </button>
-                ))}
-              </nav>
-            )}
-          </div>
+              <p className="nm-inspector__placeholder-text">
+                选择一篇笔记后，在这里查看出链、反向链接、属性与历史版本。
+              </p>
+            </div>
+          )}
         </aside>
       </div>
 
@@ -1511,6 +1837,8 @@ export default function NotesManager({
 
 interface NoteListItemProps {
   note: NoteMeta
+  excerpt: string
+  fromSearch: boolean
   active: boolean
   onSelect(id: string): void
 }
@@ -1519,17 +1847,31 @@ interface NoteListItemProps {
  * 单条笔记行只在自身数据或选中态变化时重绘；几百篇笔记的列表在勾选、切页、搜索时
  * 不会因为父组件重渲染而把全部行重新创建一遍。
  */
-const NoteListItem = memo(function NoteListItem({ note, active, onSelect }: NoteListItemProps) {
+const NoteListItem = memo(function NoteListItem({
+  note,
+  excerpt,
+  fromSearch,
+  active,
+  onSelect
+}: NoteListItemProps) {
   return (
     <li>
       <button
         type="button"
-        className={`nm-note${active ? ' is-active' : ''}`}
+        className={`nm-note${active ? ' is-active' : ''}${fromSearch ? ' is-search-hit' : ''}`}
         title={note.file}
         onClick={() => onSelect(note.id)}
       >
         <span className="nm-note__title">{note.title}</span>
-        <span className="nm-note__excerpt">{note.excerpt || '空白笔记'}</span>
+        <span className="nm-note__excerpt">{excerpt || '空白笔记'}</span>
+        {note.tags.length > 0 && (
+          <span className="nm-note__tags">
+            {note.tags.slice(0, 2).map((tag) => (
+              <em key={tag}>#{tag}</em>
+            ))}
+            {note.tags.length > 2 && <em>+{note.tags.length - 2}</em>}
+          </span>
+        )}
         <span className="nm-note__meta">
           {note.thumbnailUrl && <img src={note.thumbnailUrl} alt="" loading="lazy" decoding="async" />}
           <i>{note.folder || '根目录'}</i>
@@ -1602,6 +1944,9 @@ function externalToNoteRecord(doc: ExternalDocRecord): NoteRecord {
     updatedAt: doc.updatedAt,
     hasImage: false,
     thumbnailUrl: null,
+    tags: [],
+    aliases: [],
+    properties: {},
     content: doc.content
   }
 }

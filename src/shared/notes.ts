@@ -1,3 +1,6 @@
+export type NotePropertyValue = string | number | boolean | string[] | null
+export type NoteProperties = Record<string, NotePropertyValue>
+
 export interface NoteMeta {
   id: string
   title: string
@@ -8,10 +11,16 @@ export interface NoteMeta {
   updatedAt: number
   hasImage: boolean
   thumbnailUrl: string | null
+  /** YAML `tags` 与正文 `#tag` 的并集（大小写不敏感去重，保留首次写法）。 */
+  tags: string[]
+  /** 来自 YAML `aliases` 的别名，用于链接解析与检索。 */
+  aliases: string[]
 }
 
 export interface NoteRecord extends NoteMeta {
   content: string
+  /** 用户 YAML 属性（包含规范化后的 tags/aliases；不包含未白保留键 id/title/created/updated）。 */
+  properties: NoteProperties
 }
 
 export interface NoteFolderNode {
@@ -59,6 +68,8 @@ export interface NoteUpdateInput {
   title?: string
   content?: string
   baseUpdatedAt?: number
+  /** 按顶层键合并用户 YAML 属性；值为 null 删除该键。保留键不可写。 */
+  properties?: Record<string, NotePropertyValue>
 }
 
 export interface NoteMoveInput {
@@ -155,4 +166,84 @@ export interface NoteReadPayload {
   content: string
   nextOffset: number | null
   totalChunks: number
+}
+
+export interface NoteLinkRef {
+  /** 原始 wikilink 文本，例如 `[[目标#标题|别名]]`。 */
+  raw: string
+  /** 链接目标（不含锚点与别名；可为空表示本文标题锚点）。 */
+  target: string
+  heading: string | null
+  blockId: string | null
+  alias: string | null
+  embed: boolean
+  resolvedId: string | null
+  resolvedTitle: string | null
+}
+
+export interface NoteBacklink {
+  sourceId: string
+  sourceTitle: string
+  sourceFolder: string
+  sourceFile: string
+  context: string
+  link: NoteLinkRef
+}
+
+export interface NoteMention {
+  sourceId: string
+  sourceTitle: string
+  sourceFolder: string
+  sourceFile: string
+  context: string
+}
+
+export interface NoteConnections {
+  noteId: string
+  outgoing: NoteLinkRef[]
+  backlinks: NoteBacklink[]
+  unlinkedMentions: NoteMention[]
+}
+
+export interface NoteTagCount {
+  tag: string
+  count: number
+}
+
+export interface NoteGraphNode {
+  id: string
+  title: string
+  folder: string
+  tags: string[]
+  inDegree: number
+  outDegree: number
+  degree: number
+}
+
+export interface NoteGraphEdge {
+  source: string
+  target: string
+  count: number
+}
+
+export interface NoteGraphUnresolved {
+  target: string
+  sources: string[]
+  count: number
+}
+
+export interface NoteGraphPayload {
+  nodes: NoteGraphNode[]
+  edges: NoteGraphEdge[]
+  unresolved: NoteGraphUnresolved[]
+  tags: NoteTagCount[]
+  revision: number
+}
+
+export interface NoteHistoryEntry {
+  file: string
+  savedAt: number
+  size: number
+  title: string
+  excerpt: string
 }

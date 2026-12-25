@@ -17,15 +17,19 @@ import {
 import {
   createNoteInput,
   deleteNoteInput,
+  getNoteConnectionsInput,
+  getNoteGraphInput,
   grepNotesInput,
   listNoteFoldersInput,
+  listNoteTagsInput,
   listNotesInput,
   moveNoteInput,
   readNoteInput,
   searchNotesInput,
   updateNoteInput
 } from '../../src/main/mcp/note-tools'
-import { formatLocalIso } from '../../src/main/mcp/time-args'
+import { buildLocalGraph, filterGraph } from '../../src/shared/note-graph'
+import { formatLocalIsoMs } from '../../src/main/mcp/time-args'
 import type { DshToolDefinition, DshToolRunContext } from './types'
 import type { WeibaiRuntime } from './runtime'
 
@@ -90,14 +94,32 @@ function toPublicNote(note: NoteMeta): Record<string, unknown> {
     folder: note.folder,
     file: note.file,
     excerpt: note.excerpt,
-    createdAt: formatLocalIso(note.createdAt),
-    updatedAt: formatLocalIso(note.updatedAt),
-    hasImage: note.hasImage
+    createdAt: formatLocalIsoMs(note.createdAt),
+    updatedAt: formatLocalIsoMs(note.updatedAt),
+    updatedAtMs: note.updatedAt,
+    hasImage: note.hasImage,
+    tags: [...note.tags],
+    aliases: [...note.aliases]
   }
 }
 
 function toPublicRecord(note: NoteRecord): Record<string, unknown> {
-  return { ...toPublicNote(note), content: note.content }
+  const properties: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(note.properties)) {
+    properties[key] = Array.isArray(value) ? [...value] : value
+  }
+  return { ...toPublicNote(note), content: note.content, properties }
+}
+
+function parseBaseUpdatedAt(value: number | string | undefined): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return value
+    throw new Error('baseUpdatedAt 不是有效时间')
+  }
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) throw new Error('baseUpdatedAt 需要是毫秒时间戳或 ISO 8601 时间')
+  return parsed
 }
 
 function makeTool(
@@ -243,8 +265,53 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
       }
     ),
     makeTool(
+      'weibai_list_note_tags',
+      '查看本机未白笔记库的全部标签及出现次数（YAML tags 与正文 #tag 合并）。',
+      parametersOf(listNoteTagsInput),
+      async () => {
+        const vault = await runtime.getVault()
+        const tags = vault.getTagCounts()
+        return { count: tags.length, tags }
+      }
+    ),
+    makeTool(
+      'weibai_get_note_connections',
+      '查看本机一条笔记的出链、带上下文的反向链接与未链接的标题/别名提及。',
+      parametersOf(getNoteConnectionsInput),
+      async (args) => {
+        const parsed = parseInput(getNoteConnectionsInput, args)
+        const vault = await runtime.getVault()
+        const connections = vault.getConnections(parsed.id)
+        if (!connections) throw new Error('笔记不存在')
+        return connections
+      }
+    ),
+    makeTool(
+      'weibai_get_note_graph',
+      '查看本机未白笔记的关系图谱：省略 noteId 为全库，提供 noteId 时按 depth（1–3）返回局部邻域。',
+      parametersOf(getNoteGraphInput),
+      async (args) => {
+        const parsed = parseInput(getNoteGraphInput, args)
+        const vault = await runtime.getVault()
+        if (parsed.noteId && !vault.get(parsed.noteId)) throw new Error('笔记不存在')
+        let graph = parsed.noteId
+          ? buildLocalGraph(vault.getGraph(), parsed.noteId, parsed.depth)
+          : vault.getGraph()
+        if (parsed.includeOrphans === false) {
+          graph = filterGraph(graph, { mode: 'global', includeOrphans: false, query: '' })
+        }
+        if (parsed.includeUnresolved === false) graph = { ...graph, unresolved: [] }
+        return {
+          mode: parsed.noteId ? 'local' : 'global',
+          focusId: parsed.noteId ?? null,
+          depth: parsed.noteId ? parsed.depth : null,
+          ...graph
+        }
+      }
+    ),
+    makeTool(
       'weibai_list_notes',
-      '按最近更新时间倒序列出本机未白的笔记，可按文件夹（包含子文件夹）和关键字过滤。',
+      '按最近更新时间倒序列出本机未白的笔记，可按文件夹（含子文件夹）、tag（含嵌套子标签）与关键字过滤；返回标签、别名与 updatedAtMs。',
       parametersOf(listNotesInput),
       async (args) => {
         const parsed = parseInput(listNotesInput, args)
@@ -252,12 +319,22 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
         const keyword = parsed.keyword?.trim().toLowerCase() ?? ''
         const folder =
           parsed.folder?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') ?? ''
+        const tag = parsed.tag?.trim().replace(/^#+/, '').toLowerCase() ?? ''
         const notes: Record<string, unknown>[] = []
         for (const meta of vault.listMeta()) {
           if (folder && !(meta.folder === folder || meta.folder.startsWith(`${folder}/`))) continue
+          if (
+            tag &&
+            !meta.tags.some((item) => {
+              const lower = item.toLowerCase()
+              return lower === tag || lower.startsWith(`${tag}/`)
+            })
+          ) {
+            continue
+          }
           if (keyword) {
             const record = vault.get(meta.id)
-            const haystack = `${meta.title}\n${meta.folder}\n${meta.excerpt}\n${record?.content ?? ''}`
+            const haystack = `${meta.title}\n${meta.folder}\n${meta.excerpt}\n${meta.tags.join(' ')}\n${meta.aliases.join(' ')}\n${JSON.stringify(record?.properties ?? {})}\n${record?.content ?? ''}`
             if (!haystack.toLowerCase().includes(keyword)) continue
           }
           notes.push(toPublicNote(meta))
@@ -274,7 +351,7 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_search_notes',
-      '在标题、文件夹和正文中搜索本机未白笔记，返回命中的笔记与摘要片段。',
+      '本地全文检索本机未白笔记，支持引号短语、-排除及 tag:/path:/folder:/title: 操作符；tag:研究 同时匹配嵌套标签。',
       parametersOf(searchNotesInput),
       async (args) => {
         const parsed = parseInput(searchNotesInput, args)
@@ -315,8 +392,10 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
         const vault = await runtime.getVault()
         const payload = vault.readForMcp(parsed.id, parsed.offset, parsed.limit, parsed.query)
         if (!payload) throw new Error('笔记不存在')
+        const record = vault.get(parsed.id)
         return {
           note: toPublicNote(payload.note),
+          properties: record ? { ...record.properties } : {},
           chunks: payload.chunks,
           content: payload.content,
           offset: parsed.offset,
@@ -342,17 +421,34 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_update_note',
-      '按 id 修改本机未白笔记的标题或整体替换 Markdown 正文，只传需要修改的字段。',
+      '按 id 修改本机未白笔记的标题、正文或 YAML 属性（properties，null 删除键）；传 baseUpdatedAt（updatedAtMs 或 ISO）防止覆盖并发修改。',
       parametersOf(updateNoteInput),
       async (args) => {
         const parsed = parseInput(updateNoteInput, args)
         const vault = await runtime.getVault()
-        const note = await vault.update({
-          id: parsed.id,
-          title: parsed.title,
-          content: parsed.content
-        })
-        return { note: toPublicRecord(note) }
+        try {
+          const note = await vault.update({
+            id: parsed.id,
+            title: parsed.title,
+            content: parsed.content,
+            properties: parsed.properties,
+            baseUpdatedAt: parseBaseUpdatedAt(parsed.baseUpdatedAt)
+          })
+          return { note: toPublicRecord(note) }
+        } catch (err) {
+          if (err instanceof Error && err.name === 'NoteConflictError') {
+            const latest = vault.get(parsed.id)
+            throw new Error(
+              JSON.stringify({
+                ok: false,
+                code: 'CONFLICT',
+                message: err.message,
+                latest: latest ? toPublicRecord(latest) : null
+              })
+            )
+          }
+          throw err
+        }
       }
     ),
     makeTool(

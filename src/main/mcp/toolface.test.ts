@@ -219,12 +219,12 @@ describe('本地 MCP 工具面：说明、分层与自描述', () => {
       version: '0.6.0-test',
       embedded_llm: false,
       lazy_mode: true,
-      total_tools: 23
+      total_tools: 26
     })
     expect(lazyInfo.always_visible).toContain('search_tools')
     expect(lazyInfo.always_visible).toContain('platform_info')
     expect((lazyInfo.domains as Record<string, string[]>)['todo 待办']).toHaveLength(11)
-    expect((lazyInfo.domains as Record<string, string[]>)['notes 笔记']).toHaveLength(11)
+    expect((lazyInfo.domains as Record<string, string[]>)['notes 笔记']).toHaveLength(14)
     expect((lazyInfo.resources as Array<{ uri: string }>).map((item) => item.uri)).toEqual([
       'weibai://guide/todos',
       'weibai://guide/notes',
@@ -245,6 +245,7 @@ describe('本地 MCP 工具面：说明、分层与自描述', () => {
 
   it('工具面地图与资源指南可读，未知资源有可用列表', () => {
     expect(domainCatalog(catalog).find((item) => item.domain === 'todo 待办')?.tools).toHaveLength(11)
+    expect(domainCatalog(catalog).find((item) => item.domain === 'notes 笔记')?.tools).toHaveLength(14)
     expect(LOCAL_MCP_RESOURCES).toHaveLength(3)
     for (const key of ['todos', 'notes', 'toolface']) {
       expect(LOCAL_MCP_GUIDES[key]?.content.length).toBeGreaterThan(400)

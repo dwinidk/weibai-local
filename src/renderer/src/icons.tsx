@@ -231,3 +231,31 @@ export function UpdateIcon() {
     </svg>
   )
 }
+export function PanelRightIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 20 20" aria-hidden="true">
+      <rect x="2.6" y="3.6" width="14.8" height="12.8" rx="1.4" />
+      <path d="M12.2 3.6v12.8" />
+    </svg>
+  )
+}
+
+export function GraphIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="6" cy="7" r="2.2" />
+      <circle cx="18" cy="8" r="2.2" />
+      <circle cx="12" cy="17" r="2.2" />
+      <path d="m8.1 7.4 7.8.4M7.1 8.8l3.8 6.2M16.9 9.8l-3.7 5.3" />
+    </svg>
+  )
+}
+
+export function HistoryIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4.2 12a7.8 7.8 0 1 0 2.4-5.6L4 9" />
+      <path d="M4 4.8V9h4.2M12 7.5V12l3 2" />
+    </svg>
+  )
+}

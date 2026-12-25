@@ -42,7 +42,10 @@ export const LOCAL_MCP_DOMAINS: Record<LocalToolDomain, readonly string[]> = {
     'update_note',
     'move_note',
     'delete_note',
-    'create_note_folder'
+    'create_note_folder',
+    'list_note_tags',
+    'get_note_connections',
+    'get_note_graph'
   ],
   'platform 平台': ['platform_info']
 }
@@ -78,13 +81,13 @@ export const LOCAL_MCP_DOMAIN_DETAILS: Record<LocalToolDomain, string> = {
   'todo 待办':
     '本地待办与事件：语义视图/概览、计划日与截止日、优先级、单次提醒、基础重复、一层子任务、关联笔记、回收站与批量操作。',
   'notes 笔记':
-    '本地 Markdown 笔记：笔记库/文件夹、列表、关键词与正则检索、分段读取、新建/更新/移动/移入回收站。',
+    '本地 Markdown 笔记：笔记库/文件夹、标签与属性、双向链接与关系图谱、全文/正则检索、分段读取、新建/更新/移动/移入回收站。',
   'platform 平台': '能力自描述 platform_info；更细的使用口径见 weibai://guide/* 资源。'
 }
 
 export const LOCAL_MCP_RESOURCES = [
   { uri: 'weibai://guide/todos', name: 'guide-todos', title: '待办工具使用口径', description: '待办/事件字段、日期语义、提醒与重复边界、版本冲突与批量结果说明。' },
-  { uri: 'weibai://guide/notes', name: 'guide-notes', title: '笔记工具使用口径', description: '笔记 id、文件夹、Markdown 读写、搜索/正则/分段读取与回收站说明。' },
+  { uri: 'weibai://guide/notes', name: 'guide-notes', title: '笔记工具使用口径', description: '笔记 id、文件夹、标签/属性、双向链接与图谱、全文检索操作符、并发冲突与回收站说明。' },
   { uri: 'weibai://guide/toolface', name: 'guide-toolface', title: '工具面分层说明', description: '为什么按需加载、search_tools / call_tool 的正确用法与未白不内置 LLM 的边界。' }
 ] as const
 
@@ -193,6 +196,18 @@ export const TOOL_KEYWORDS: Record<string, readonly string[]> = {
     '新建文件夹', '新建一个文件夹', '建一个文件夹', '创建个文件夹', '创建文件夹', '新建目录', '建个文件夹', '建个目录', '创建笔记文件夹',
     'new folder', 'create folder', 'make folder', 'mkdir'
   ],
+  list_note_tags: [
+    '标签列表', '有哪些标签', '查看标签', '标签统计', '标签云', '所有标签', '笔记标签',
+    'list tags', 'note tags', 'all tags', 'tag list', 'tag cloud'
+  ],
+  get_note_connections: [
+    '双向链接', '出链', '反链', '反向链接', '谁链接了我', '谁引用了我', '未链接提及', '提及', '笔记连接', '笔记关系',
+    'backlinks', 'outgoing links', 'linked mentions', 'unlinked mentions', 'note connections', 'who links to'
+  ],
+  get_note_graph: [
+    '关系图谱', '知识图谱', '图谱', '网络图', '全库图谱', '局部图谱', '链接关系图', '孤立笔记',
+    'graph view', 'knowledge graph', 'note graph', 'local graph', 'global graph', 'orphans'
+  ],
   platform_info: [
     '平台能力', '能力', '有哪些能力', '有哪些工具', '工具列表', '使用说明', '帮助', '平台信息', '版本',
     'capabilities', 'what can you do', 'platform info', 'help', 'version', 'tools list'
@@ -222,6 +237,9 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   move_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   delete_note: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   create_note_folder: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_note_tags: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_note_connections: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_note_graph: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   platform_info: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   search_tools: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 }
@@ -578,32 +596,45 @@ export const LOCAL_MCP_GUIDES: Record<string, { title: string; description: stri
   },
   notes: {
     title: '笔记工具使用口径',
-    description: '笔记 id、文件夹、Markdown 读写、搜索/正则/分段读取与回收站说明。',
+    description: '笔记 id、文件夹、标签/属性、双向链接与图谱、全文检索操作符、并发冲突与回收站说明。',
     content: [
       '# 未白本地笔记：MCP 使用口径',
       '',
       '- 笔记是保存在本机数据目录里的 Markdown 文件；所有工具只操作本机笔记库，不访问网络。',
       '- 笔记 id 不是文件路径，从 list_notes / search_notes 的返回里取；文件夹是相对笔记库的路径（如 研发/MCP），不存在时会自动创建。',
+      '- tags 是 YAML tags 与正文 #tag 的合并；aliases/properties 来自 YAML frontmatter。未白保存时会保留未知 YAML 字段原文。',
       '',
       '## 查询',
       '- list_note_books：笔记库路径与总篇数。',
       '- list_note_folders：文件夹树；count 包含子文件夹的笔记数。',
-      '- list_notes({folder?, keyword?, limit?})：按更新时间倒序；folder 包含子文件夹；keyword 搜标题/文件夹/摘要/正文。',
-      '- search_notes({query, limit?})：本地关键字搜索，返回命中笔记和摘要片段。',
-      '- grep_notes({pattern, limit?})：不区分大小写的正则检索正文，返回片段；复杂精确匹配用这个。',
-      '- read_note({id, offset?, limit?, query?})：按段读取；offset 是段序号，limit 1–20，返回 chunks、content、nextOffset、totalChunks。长笔记分页读，不要一次索取全部。',
+      '- list_notes({folder?, keyword?, tag?, limit?})：按更新时间倒序；folder 包含子文件夹；tag 同时匹配自身与嵌套子标签；keyword 搜标题/文件夹/摘要/标签/别名/属性/正文。返回项含 tags、aliases、updatedAtMs。',
+      '- list_note_tags({})：全库标签及出现次数，按次数降序。',
+      '- search_notes({query, limit?})：本地全文检索。空格分词为 AND；支持 "引号短语"、-排除、tag:、path:、folder:、title: 操作符；tag:研究 同时匹配 研究 与 研究/子方法。示例：tag:项目 "本地优先" -草稿。',
+      '- grep_notes({pattern, limit?})：不区分大小写的正则检索正文，返回片段；需要正则/精确模式时用这个。',
+      '- read_note({id, offset?, limit?, query?})：按段读取；offset 是段序号，limit 1–20，返回 chunks、content、nextOffset、totalChunks，以及 note.tags/aliases 与顶层 properties。长笔记分页读，不要一次索取全部。',
+      '- get_note_connections({id})：返回该笔记的 outgoing（出链与解析结果）、backlinks（来源与上下文摘录）、unlinkedMentions（未链接的标题/别名提及）。',
+      '- get_note_graph({noteId?, depth?, includeOrphans?, includeUnresolved?})：省略 noteId 返回全库图谱；提供 noteId 时按 depth（1–3）返回局部邻域。节点带 inDegree/outDegree/tags，边按 source→target 聚合计 count。',
       '',
       '## 写入',
       '- create_note({title, content?, folder?})：省略 folder 放“未分类”。',
-      '- update_note({id, title?, content?})：只传要改的字段；content 是整体替换 Markdown 正文，不是追加。修改前先 read_note 读全文，避免覆盖。',
-      '- move_note({id, folder})：移动笔记，图片资源随笔记一起移动。',
+      '- update_note({id, title?, content?, properties?, baseUpdatedAt?})：只传要改的字段；content 整体替换 Markdown 正文，不是追加。properties 按顶层键合并，值为 null 删除该键；tags/aliases 自动规范化；id/title/created/updated 为保留键不可写。',
+      '- 并发保护：把上次读取的 updatedAtMs（或 updatedAt 的带毫秒 ISO 字符串）作为 baseUpdatedAt 传入。若已被其他窗口或 AI 修改，工具返回 isError 与 JSON {ok:false,code:"CONFLICT",message,latest}；先读 latest 再决定是否重试，不要盲目覆盖。',
+      '- move_note({id, folder})：移动笔记，图片资源随笔记一起移动；其他笔记里显式带旧文件夹路径的 [[wikilink]] 会同步改写，纯标题链接保持不变。',
+      '- 修改标题时，其他笔记中指向它的 [[旧标题#小节|别名]] 与 ![[旧标题]] 会自动回写为新标题，并保留锚点、别名与嵌入标记。',
       '- create_note_folder({folder})：创建文件夹，返回最新文件夹树。',
       '- delete_note({id})：把笔记移到回收站，MCP 没有恢复/彻底删除工具；需要恢复时请让用户在未白桌面笔记管理窗口操作。',
       '',
+      '## 链接语法',
+      '- 支持 [[标题]]、[[标题.md]]、[[文件夹/标题]]、[[标题#小节|别名]]、[[标题#^block]]、![[嵌入]]、[[#仅本文小节]]。',
+      '- 围栏代码块、行内代码与 %%注释%% 中的伪链接/伪标签不会进入索引、图谱或未链接提及。',
+      '- 新工具 list_note_tags、get_note_connections、get_note_graph 属按需工具；若不在当前常驻清单，先用 search_tools 检索，再通过 call_tool 调用。',
+      '',
       '## 诚实边界',
-      '- 只汇报实际成功的结果；不要编造笔记 id、文件路径或未读取的正文。'
+      '- 只汇报实际成功的结果；不要编造笔记 id、文件路径、链接关系或未读取的正文。',
+      '- 图谱与连接计数只代表当前本机笔记库里的解析结果；不要声称理解了未读取的内容。'
     ].join('\n')
   },
+
   toolface: {
     title: '工具面分层说明',
     description: '为什么按需加载、search_tools / call_tool 的正确用法与未白不内置 LLM 的边界。',

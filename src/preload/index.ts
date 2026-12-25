@@ -2,8 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppApi, ImageViewerRequest, TodoAttachmentUpload } from '../shared/api'
 import type {
   NoteChangesEvent,
+  NoteConnections,
   NoteCreateInput,
   NoteFolderNode,
+  NoteGraphPayload,
+  NoteHistoryEntry,
   NoteImageResult,
   NoteListPayload,
   NoteRecord,
@@ -123,6 +126,13 @@ const api: AppApi = {
     ipcRenderer.invoke('notes:folder-create', folder) as Promise<NoteFolderNode[]>,
   searchNotes: (query: string) =>
     ipcRenderer.invoke('notes:search', query) as Promise<NoteSearchPayload>,
+  getNoteConnections: (id: string) =>
+    ipcRenderer.invoke('notes:connections', id) as Promise<NoteConnections | null>,
+  getNoteGraph: () => ipcRenderer.invoke('notes:graph') as Promise<NoteGraphPayload>,
+  listNoteHistory: (id: string) =>
+    ipcRenderer.invoke('notes:history-list', id) as Promise<NoteHistoryEntry[]>,
+  restoreNoteHistory: (id: string, file: string) =>
+    ipcRenderer.invoke('notes:history-restore', { id, file }) as Promise<NoteRecord>,
   listNoteTrash: () => ipcRenderer.invoke('notes:trash-list') as Promise<NoteTrashItem[]>,
   restoreNote: (id: string) => ipcRenderer.invoke('notes:trash-restore', id) as Promise<boolean>,
   purgeNote: (id: string) => ipcRenderer.invoke('notes:trash-purge', id) as Promise<boolean>,

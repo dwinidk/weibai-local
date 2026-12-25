@@ -350,6 +350,364 @@ describe('NoteVault', () => {
     expect(raw).toContain('./旧版文章.assets/a.png')
     expect(raw).not.toContain(`./${legacyBase}.assets/`)
   })
+
+  it('保留 Obsidian YAML 属性，正文标签合并，并在保存后保持未知条目原文', async () => {
+    const obsidianRaw = [
+      '---',
+      'tags:',
+      '  - 研究',
+      '  - AI',
+      'aliases: [笔记系统, PKM]',
+      'status: active',
+      'cssclasses:',
+      '  - wide',
+      '# 保留这条注释',
+      '---',
+      '# 知识库',
+      '',
+      '正文 #灵感'
+    ].join('\n')
+    await writeFile(join(vault.vaultPath(), 'obsidian.md'), obsidianRaw, 'utf8')
+    await vault.dispose()
+    vault = new NoteVault(dir)
+    await vault.init()
+
+    const meta = vault.listMeta().find((item) => item.file === 'obsidian.md')
+    expect(meta).toBeTruthy()
+    expect(meta?.tags).toEqual(['研究', 'AI', '灵感'])
+    expect(meta?.aliases).toEqual(['笔记系统', 'PKM'])
+    const before = vault.get(meta!.id)
+    expect(before?.properties).toEqual({
+      tags: ['研究', 'AI'],
+      aliases: ['笔记系统', 'PKM'],
+      status: 'active',
+      cssclasses: ['wide']
+    })
+    expect(before?.content).not.toContain('cssclasses')
+    expect(before?.content).toContain('正文 #灵感')
+
+    const updated = await vault.update({
+      id: meta!.id,
+      content: '# 知识库\n\n新正文 #输出'
+    })
+    expect(updated.tags).toEqual(['研究', 'AI', '输出'])
+    const raw = await readFile(join(vault.vaultPath(), updated.file), 'utf8')
+    expect(raw).toContain('tags:\n  - 研究\n  - AI')
+    expect(raw).toContain('aliases: [笔记系统, PKM]')
+    expect(raw).toContain('status: active')
+    expect(raw).toContain('cssclasses:\n  - wide\n# 保留这条注释')
+    expect(raw).toContain('新正文 #输出')
+    expect(raw).toContain(`id: ${meta!.id}`)
+  })
+
+  it('属性补丁可更新和删除用户属性，拒绝写入保留键或非法值', async () => {
+    const note = await vault.create({ title: '属性测试', content: '正文' })
+    const first = await vault.update({
+      id: note.id,
+      properties: {
+        tags: ['旧标签', '研究'],
+        aliases: ['别名A'],
+        status: 'draft',
+        cssclasses: ['wide'],
+        obsolete: 'remove-me',
+        pinned: true
+      }
+    })
+    expect(first.properties).toMatchObject({
+      tags: ['旧标签', '研究'],
+      aliases: ['别名A'],
+      status: 'draft',
+      cssclasses: ['wide'],
+      obsolete: 'remove-me',
+      pinned: true
+    })
+    expect(first.tags).toEqual(['旧标签', '研究'])
+
+    const second = await vault.update({
+      id: note.id,
+      properties: {
+        cssclasses: null,
+        obsolete: null,
+        status: 'done',
+        tags: ['研究', 'AI']
+      }
+    })
+    expect(second.properties).toEqual({
+      tags: ['研究', 'AI'],
+      aliases: ['别名A'],
+      status: 'done',
+      pinned: true
+    })
+    expect(second.tags).toEqual(['研究', 'AI'])
+    const raw = await readFile(join(vault.vaultPath(), second.file), 'utf8')
+    expect(raw).not.toContain('cssclasses')
+    expect(raw).not.toContain('obsolete')
+    expect(raw).not.toContain('旧标签')
+    expect(raw).toContain('status: done')
+    expect(raw).toContain('tags:\n  - 研究\n  - AI')
+
+    await expect(
+      vault.update({ id: note.id, properties: { title: '越权标题' } })
+    ).rejects.toThrow(/保留/)
+    await expect(
+      vault.update({ id: note.id, properties: { bad: { nested: true } as never } })
+    ).rejects.toThrow(/属性/)
+  })
+
+  it('打开已有笔记库时不额外创建未分类目录，新建默认笔记时才创建', async () => {
+    const externalRoot = join(dir, 'obsidian-vault')
+    await mkdir(join(externalRoot, '项目'), { recursive: true })
+    await writeFile(join(externalRoot, '项目', '已有笔记.md'), '# 已有笔记\n\n正文', 'utf8')
+
+    await vault.setRoot(externalRoot)
+    await expect(access(join(externalRoot, '未分类'))).rejects.toThrow()
+    expect(vault.listMeta().some((item) => item.title === '已有笔记')).toBe(true)
+
+    const created = await vault.create({ title: '新笔记', content: 'x' })
+    expect(created.file).toBe('未分类/新笔记.md')
+    await expect(access(join(externalRoot, '未分类', '新笔记.md'))).resolves.toBeUndefined()
+  })
+
+  it('连接索引返回出链、反向链接上下文与未链接提及，并解析别名', async () => {
+    const linked = await vault.create({
+      title: '目标B',
+      content: '被链接的目标'
+    })
+    const target = await vault.create({
+      title: '分布式笔记系统设计',
+      content: '# 设计\n\n本文提到 [[目标B]]。'
+    })
+    await vault.update({ id: target.id, properties: { aliases: ['DNotes'] } })
+    const mentioner = await vault.create({
+      title: '下一轮研究问题',
+      content: [
+        '这份草稿提到了分布式笔记系统设计，但还没有决定。',
+        '',
+        '[[分布式笔记系统设计#设计|看看]] 已链接。',
+        '',
+        '`分布式笔记系统设计` 代码不算。'
+      ].join('\n')
+    })
+    const source = await vault.create({
+      title: '同步与冲突处理',
+      content: [
+        'see [[分布式笔记系统设计]] and [[分布式笔记系统设计|别名显示]]',
+        '',
+        '![[分布式笔记系统设计]]',
+        '',
+        '别名入口 [[DNotes]]'
+      ].join('\n')
+    })
+
+    const connections = vault.getConnections(target.id)
+    expect(connections).not.toBeNull()
+    expect(connections?.outgoing).toHaveLength(1)
+    expect(connections?.outgoing[0]).toMatchObject({
+      target: '目标B',
+      resolvedId: linked.id,
+      resolvedTitle: '目标B'
+    })
+    expect(connections?.backlinks).toHaveLength(5)
+    const fromMentioner = connections!.backlinks.filter((item) => item.sourceId === mentioner.id)
+    expect(fromMentioner).toHaveLength(1)
+    expect(fromMentioner[0]).toMatchObject({
+      link: {
+        heading: '设计',
+        alias: '看看',
+        resolvedId: target.id
+      }
+    })
+    expect(fromMentioner[0]?.context).toContain('[[分布式笔记系统设计#设计|看看]]')
+    const fromSource = connections!.backlinks.filter((item) => item.sourceId === source.id)
+    expect(fromSource).toHaveLength(4)
+    expect(fromSource.filter((item) => item.link.embed)).toHaveLength(1)
+    expect(fromSource.some((item) => item.link.target === 'DNotes')).toBe(true)
+
+    expect(connections?.unlinkedMentions).toHaveLength(1)
+    expect(connections?.unlinkedMentions[0]).toMatchObject({
+      sourceId: mentioner.id,
+      sourceTitle: '下一轮研究问题'
+    })
+    expect(connections?.unlinkedMentions[0]?.context).toContain('这份草稿提到了分布式笔记系统设计')
+    expect(vault.getConnections('missing-id')).toBeNull()
+  })
+
+  it('图谱统计解析度数、未解析目标与标签计数', async () => {
+    const target = await vault.create({ title: '图中心', content: '连到 [[尚未创建]]' })
+    await vault.update({ id: target.id, properties: { tags: ['研究', '架构'] } })
+    const a = await vault.create({ title: '引用甲', content: '[[图中心]]' })
+    await vault.update({ id: a.id, properties: { tags: ['手记'] } })
+    const b = await vault.create({ title: '引用乙', content: '[[图中心]] 和 [[图中心|再次]]' })
+    await vault.create({ title: '孤立页', content: '没有链接' })
+
+    const graph = vault.getGraph()
+    expect(graph.nodes).toHaveLength(4)
+    expect(graph.nodes.find((node) => node.id === target.id)).toMatchObject({
+      inDegree: 3,
+      outDegree: 0,
+      degree: 3,
+      tags: ['研究', '架构']
+    })
+    expect(graph.nodes.find((node) => node.id === a.id)).toMatchObject({ inDegree: 0, outDegree: 1 })
+    expect(graph.nodes.find((node) => node.id === b.id)).toMatchObject({ inDegree: 0, outDegree: 2 })
+    expect(graph.edges).toEqual(
+      expect.arrayContaining([
+        { source: a.id, target: target.id, count: 1 },
+        { source: b.id, target: target.id, count: 2 }
+      ])
+    )
+    expect(graph.unresolved).toEqual([{ target: '尚未创建', sources: [target.id], count: 1 }])
+    expect(graph.revision).toBe(vault.currentRevision())
+    expect(vault.getTagCounts()).toEqual(
+      expect.arrayContaining([
+        { tag: '研究', count: 1 },
+        { tag: '架构', count: 1 },
+        { tag: '手记', count: 1 }
+      ])
+    )
+  })
+
+  it('重命名标题后自动回写入链并保留锚点、别名、嵌入与代码原文', async () => {
+    const target = await vault.create({ title: '旧标题', content: 'old body' })
+    const ref1 = await vault.create({
+      title: '引用者一',
+      content: '# 引用\n\n见 [[旧标题#小节|显示名]] 与 ![[旧标题]]。\n\n代码 `[[旧标题]]` 不变。'
+    })
+    const ref2 = await vault.create({
+      title: '路径引用',
+      content: '[[未分类/旧标题]] 和 [[旧标题|别名]]'
+    })
+    const caseTarget = await vault.create({ title: 'Foo', content: 'x' })
+    const caseRef = await vault.create({ title: '大小写引用', content: '看 [[Foo]]' })
+
+    const renamed = await vault.update({ id: target.id, title: '新标题' })
+    expect(renamed.file).toBe('未分类/新标题.md')
+    expect(vault.get(ref1.id)?.content).toBe(
+      '# 引用\n\n见 [[新标题#小节|显示名]] 与 ![[新标题]]。\n\n代码 `[[旧标题]]` 不变。'
+    )
+    expect(vault.get(ref2.id)?.content).toBe('[[未分类/新标题]] 和 [[新标题|别名]]')
+    const rawRef = await readFile(join(vault.vaultPath(), ref1.file), 'utf8')
+    expect(rawRef).toContain('[[新标题#小节|显示名]]')
+
+    await vault.update({ id: caseTarget.id, title: 'foo' })
+    expect(vault.get(caseRef.id)?.content).toBe('看 [[foo]]')
+  })
+
+  it('移动笔记时只把显式路径入链改到新目录，纯标题入链保持不动', async () => {
+    const target = await vault.create({ title: '移动标题', content: '正文', folder: 'A' })
+    const ref = await vault.create({
+      title: '路径引用者',
+      content: '[[A/移动标题]] 和 [[移动标题]]'
+    })
+    const moved = await vault.move(target.id, 'B')
+    expect(moved.file).toBe('B/移动标题.md')
+    expect(vault.get(ref.id)?.content).toBe('[[B/移动标题]] 和 [[移动标题]]')
+    const connections = vault.getConnections(target.id)
+    expect(connections?.backlinks).toHaveLength(2)
+  })
+
+  it('全文检索支持 tag/path/folder/title、引号短语、排除、别名与属性，并按相关度排序', async () => {
+    const a = await vault.create({
+      title: '分布式笔记系统设计',
+      folder: '项目',
+      content: '# 设计\n\n本地优先与分布式 笔记 系统。\n\nactive 状态。'
+    })
+    await vault.update({
+      id: a.id,
+      properties: { tags: ['研究', '研究/方法'], aliases: ['DNotes'], status: 'active' }
+    })
+    const b = await vault.create({
+      title: '周会记录',
+      folder: '项目/周会',
+      content: '讨论分布式笔记系统的草稿。'
+    })
+    const c = await vault.create({
+      title: '卡片盒笔记法',
+      folder: '阅读',
+      content: 'zettelkasten 原子笔记'
+    })
+    await vault.update({ id: c.id, properties: { tags: ['阅读/方法'] } })
+    const d = await vault.create({ title: '另一篇', folder: '项目', content: '普通内容' })
+    await vault.update({ id: d.id, properties: { tags: ['研究2'] } })
+
+    expect(vault.search('tag:研究').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('tag:#研究/方法').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('tag:研究2').map((hit) => hit.note.id)).toEqual([d.id])
+    expect(vault.search('title:周会').map((hit) => hit.note.id)).toEqual([b.id])
+    expect(vault.search('folder:阅读').map((hit) => hit.note.id)).toEqual([c.id])
+    expect(vault.search('path:项目/周会').map((hit) => hit.note.id)).toEqual([b.id])
+    expect(vault.search('"分布式 笔记"').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('DNotes').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('active').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('分布式 -草稿').map((hit) => hit.note.id)).toEqual([a.id])
+    expect(vault.search('tag:研究 分布式 -草稿').map((hit) => hit.note.id)).toEqual([a.id])
+
+    const ranked = vault.search('分布式')
+    expect(ranked[0]?.note.id).toBe(a.id)
+    expect(ranked[0]!.score).toBeGreaterThan(ranked[1]!.score)
+    expect(vault.search('分布式', 1)).toHaveLength(1)
+    expect(vault.search('tag:研究')[0]?.snippet).toBeTruthy()
+    expect(vault.search('').length).toBe(0)
+  })
+
+  it('历史快照可列出并恢复旧版正文、标题与属性，且当前版本会先入历史可再回退', async () => {
+    const note = await vault.create({ title: '历史原文', content: '版本一 #标签一' })
+    await vault.update({
+      id: note.id,
+      properties: { tags: ['旧标签'], aliases: ['旧别名'], status: 'draft' }
+    })
+    await vault.update({ id: note.id, title: '历史新标题', content: '版本二' })
+    const current = await vault.update({ id: note.id, content: '版本三' })
+    expect(current.content).toBe('版本三')
+
+    const history = await vault.listHistory(note.id)
+    expect(history).toHaveLength(3)
+    expect(history.every((item) => /^\d+\.md$/.test(item.file))).toBe(true)
+    expect(history.every((item) => item.savedAt > 0 && item.size > 0)).toBe(true)
+    expect(history[0]).toMatchObject({ title: '历史新标题' })
+    expect(history[0]?.excerpt).toContain('版本二')
+    expect(history[0]!.savedAt).toBeGreaterThanOrEqual(history[1]!.savedAt)
+    const oldest = history[history.length - 1]!
+    expect(oldest.title).toBe('历史原文')
+    expect(oldest.excerpt).toContain('版本一')
+
+    const restored = await vault.restoreHistory(note.id, oldest.file)
+    expect(restored.title).toBe('历史原文')
+    expect(restored.content).toBe('版本一 #标签一')
+    expect(restored.properties).toEqual({})
+    expect(restored.tags).toEqual(['标签一'])
+    expect(restored.file).toBe('未分类/历史原文.md')
+
+    const afterRestore = await vault.listHistory(note.id)
+    expect(afterRestore).toHaveLength(4)
+    const beforeRestore = afterRestore[0]!
+    expect(beforeRestore.title).toBe('历史新标题')
+    expect(beforeRestore.excerpt).toContain('版本三')
+    const rolledBack = await vault.restoreHistory(note.id, beforeRestore.file)
+    expect(rolledBack.title).toBe('历史新标题')
+    expect(rolledBack.content).toBe('版本三')
+    expect(rolledBack.properties).toMatchObject({
+      tags: ['旧标签'],
+      aliases: ['旧别名'],
+      status: 'draft'
+    })
+
+    await expect(vault.restoreHistory(note.id, '../x.md')).rejects.toThrow(/不合法/)
+    await expect(vault.restoreHistory(note.id, 'abc.md')).rejects.toThrow(/不合法/)
+    await expect(vault.restoreHistory(note.id, '9999999999999.md')).rejects.toThrow(/不存在/)
+    await expect(vault.restoreHistory('missing-id', oldest.file)).rejects.toThrow(/笔记不存在/)
+  })
+
+  it('历史快照最多保留最近 20 份', async () => {
+    const note = await vault.create({ title: '保留策略', content: 'v0' })
+    for (let i = 1; i <= 23; i += 1) {
+      await vault.update({ id: note.id, content: `v${i}` })
+    }
+    const history = await vault.listHistory(note.id)
+    expect(history).toHaveLength(20)
+    expect(history[0]?.excerpt).toContain('v22')
+    expect(history[19]?.excerpt).toContain('v3')
+  })
 })
 
 function flatten(nodes: NoteFolderNode[]): string[] {

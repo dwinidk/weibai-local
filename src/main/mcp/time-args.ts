@@ -44,6 +44,11 @@ export function formatLocalIso(value: number): string {
   return dayjs(value).format('YYYY-MM-DDTHH:mm:ssZ')
 }
 
+/** 带毫秒的本地 ISO，用于需要严格并发版本比较的笔记时间戳。 */
+export function formatLocalIsoMs(value: number): string {
+  return dayjs(value).format('YYYY-MM-DDTHH:mm:ss.SSSZ')
+}
+
 export function parseDayArg(input: string, field: string): string {
   const value = input.trim()
   if (DAY_ONLY.test(value)) {

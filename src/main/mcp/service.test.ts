@@ -228,11 +228,11 @@ describe('McpService', () => {
       expect(init).toContain('get_todo_overview')
 
       const info = readJson(await client.callTool({ name: 'platform_info', arguments: {} }))
-      expect(info).toMatchObject({ ok: true, embedded_llm: false, lazy_mode: true, total_tools: 23 })
+      expect(info).toMatchObject({ ok: true, embedded_llm: false, lazy_mode: true, total_tools: 26 })
       expect(info.always_visible).toContain('platform_info')
       expect(info.always_visible).toContain('search_tools')
       expect(info.domains['todo 待办']).toHaveLength(11)
-      expect(info.domains['notes 笔记']).toHaveLength(11)
+      expect(info.domains['notes 笔记']).toHaveLength(14)
       expect(info.resources).toHaveLength(3)
 
       const resources = await client.listResources()
@@ -318,6 +318,143 @@ describe('McpService', () => {
   )
 
   it(
+    '笔记知识工具：标签、属性、连接、图谱、结构化搜索与冲突保护',
+    async () => {
+      const port = await freePort()
+      const { service } = await setup(port, 5, undefined, { vault: true })
+      await service.start()
+      const client = new Client({ name: 'knowledge-test', version: '0.1.0' })
+      cleanups.push(async () => {
+        await client.close().catch(() => undefined)
+      })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp?key=${KEY}`))
+      )
+
+      const a = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '图谱甲', content: '正文链接 [[图谱乙]] #核心' }
+        })
+      ).note
+      const b = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '图谱乙', content: '乙的正文；没有反向链接。' }
+        })
+      ).note
+      const c = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '提及者', content: '正文提到图谱甲但还没链接。' }
+        })
+      ).note
+      expect(a.tags).toContain('核心')
+      expect(a.updatedAtMs).toBeTypeOf('number')
+
+      const a2 = readJson(
+        await client.callTool({
+          name: 'update_note',
+          arguments: {
+            id: a.id,
+            properties: { tags: ['核心', '项目'], aliases: ['G1'], status: 'active' },
+            baseUpdatedAt: a.updatedAtMs
+          }
+        })
+      ).note
+      expect(a2.properties).toMatchObject({
+        tags: ['核心', '项目'],
+        aliases: ['G1'],
+        status: 'active'
+      })
+
+      const stale = await client.callTool({
+        name: 'update_note',
+        arguments: { id: a.id, content: '不应覆盖', baseUpdatedAt: a.updatedAtMs }
+      })
+      expect(stale.isError).toBe(true)
+      const conflict = readJson(stale)
+      expect(conflict).toMatchObject({ ok: false, code: 'CONFLICT', message: expect.any(String) })
+      expect(conflict.latest.content).toContain('图谱乙')
+
+      const fresh = readJson(
+        await client.callTool({
+          name: 'update_note',
+          arguments: {
+            id: a.id,
+            content: '最新正文 [[图谱乙]] #核心',
+            baseUpdatedAt: a2.updatedAt
+          }
+        })
+      )
+      expect(fresh.ok).toBe(true)
+      expect(fresh.note.content).toContain('最新正文')
+
+      const read = readJson(await client.callTool({ name: 'read_note', arguments: { id: a.id } }))
+      expect(read.properties).toMatchObject({ status: 'active', aliases: ['G1'] })
+      expect(read.note.tags).toEqual(expect.arrayContaining(['核心', '项目']))
+
+      const listByTag = readJson(
+        await client.callTool({ name: 'list_notes', arguments: { tag: '项目' } })
+      )
+      expect(listByTag.notes.map((note: { id: string }) => note.id)).toEqual([a.id])
+
+      const search = readJson(
+        await client.callTool({
+          name: 'search_notes',
+          arguments: { query: 'tag:核心 最新正文 -不存在' }
+        })
+      )
+      expect(search.hits[0].note.id).toBe(a.id)
+
+      const tags = readJson(
+        await client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'list_note_tags', arguments: {} }
+        })
+      )
+      expect(tags.tags).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tag: '核心' }),
+          expect.objectContaining({ tag: '项目' })
+        ])
+      )
+
+      const connections = readJson(
+        await client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'get_note_connections', arguments: { id: a.id } }
+        })
+      )
+      expect(connections.outgoing).toHaveLength(1)
+      expect(connections.outgoing[0]).toMatchObject({ resolvedId: b.id, resolvedTitle: '图谱乙' })
+      expect(connections.unlinkedMentions).toEqual(
+        expect.arrayContaining([expect.objectContaining({ sourceId: c.id })])
+      )
+
+      const graph = readJson(
+        await client.callTool({
+          name: 'call_tool',
+          arguments: {
+            name: 'get_note_graph',
+            arguments: { noteId: a.id, depth: 1, includeUnresolved: false }
+          }
+        })
+      )
+      expect(graph).toMatchObject({ mode: 'local', focusId: a.id, depth: 1 })
+      expect(graph.nodes.map((node: { id: string }) => node.id)).toEqual(
+        expect.arrayContaining([a.id, b.id])
+      )
+      expect(graph.nodes.some((node: { id: string }) => node.id === c.id)).toBe(false)
+      expect(graph.edges).toEqual(
+        expect.arrayContaining([expect.objectContaining({ source: a.id, target: b.id })])
+      )
+      expect(graph.unresolved).toEqual([])
+    },
+    30_000
+  )
+
+  it(
     'MCP_LAZY_TOOLS=off 时退回完整扁平面与 resources',
     async () => {
       const port = await freePort()
@@ -331,14 +468,14 @@ describe('McpService', () => {
         new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + port + '/mcp?key=' + KEY))
       )
       const names = (await client.listTools()).tools.map((tool) => tool.name).sort()
-      expect(names).toHaveLength(23)
+      expect(names).toHaveLength(26)
       expect(names).not.toContain('search_tools')
       expect(names).not.toContain('call_tool')
       expect(names).toContain('batch_create_todos')
       expect(names).toContain('platform_info')
       expect(client.getInstructions()).toContain('完整常驻模式')
       const info = readJson(await client.callTool({ name: 'platform_info', arguments: {} }))
-      expect(info).toMatchObject({ lazy_mode: false, total_tools: 23, embedded_llm: false })
+      expect(info).toMatchObject({ lazy_mode: false, total_tools: 26, embedded_llm: false })
       expect(info).not.toHaveProperty('always_visible')
       expect((await client.listResources()).resources).toHaveLength(3)
     },

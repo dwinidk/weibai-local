@@ -4,19 +4,54 @@ import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, rm, stat } from 
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type {
+  NoteBacklink,
   NoteBook,
   NoteChunk,
+  NoteConnections,
   NoteCreateInput,
   NoteFolderNode,
+  NoteGraphEdge,
+  NoteGraphNode,
+  NoteGraphPayload,
+  NoteGraphUnresolved,
+  NoteHistoryEntry,
   NoteImageResult,
+  NoteLinkRef,
   NoteListPayload,
+  NoteMention,
   NoteMeta,
+  NoteProperties,
+  NotePropertyValue,
   NoteReadPayload,
   NoteRecord,
   NoteSearchHit,
+  NoteTagCount,
   NoteTrashItem,
   NoteUpdateInput
 } from '../shared/notes'
+import {
+  extractBodyTags,
+  mergeTags,
+  normalizeAliases,
+  parseNoteFrontmatter,
+  RESERVED_NOTE_KEYS,
+  serializeFrontmatter,
+  uniqueTags
+} from '../shared/note-format'
+import {
+  contextAround,
+  findUnlinkedMentions,
+  parseWikilinks,
+  resolveWikilink,
+  rewriteWikilinks,
+  type WikiResolvableNote
+} from '../shared/note-links'
+import {
+  matchesNoteQuery,
+  parseNoteQuery,
+  querySnippetNeedle,
+  scoreNoteQuery
+} from '../shared/note-search'
 import { atomicWriteFile, atomicWriteJson, atomicWriteText } from './atomic'
 import { withFileLock } from './file-lock'
 
@@ -39,6 +74,8 @@ interface VaultConfig {
 interface NoteEntry {
   meta: NoteMeta
   content: string
+  properties: NoteProperties
+  frontmatterRaw: string | null
 }
 
 interface ParsedFile {
@@ -47,6 +84,8 @@ interface ParsedFile {
   createdAt: number
   updatedAt: number
   content: string
+  properties: NoteProperties
+  frontmatterRaw: string | null
 }
 
 /** 单次扫描缓存：只有文件元数据变化时才重新读取、解析正文。 */
@@ -57,6 +96,8 @@ interface ScanCacheEntry {
   birthtimeMs: number
   meta: NoteMeta
   content: string
+  properties: NoteProperties
+  frontmatterRaw: string | null
 }
 
 interface ScannedNote {
@@ -175,7 +216,182 @@ export class NoteVault {
   get(id: string): NoteRecord | null {
     const entry = this.entries.get(id)
     if (!entry) return null
-    return { ...entry.meta, content: entry.content }
+    return { ...entry.meta, content: entry.content, properties: { ...entry.properties } }
+  }
+
+  getConnections(id: string): NoteConnections | null {
+    const target = this.entries.get(id)
+    if (!target) return null
+    const resolvable = this.resolvableNotes()
+    const outgoing = parseWikilinks(target.content).map((link) =>
+      this.resolveLinkForEntry(link, target, resolvable)
+    )
+    const backlinks: NoteBacklink[] = []
+    for (const entry of this.entries.values()) {
+      if (entry.meta.id === id) continue
+      for (const occurrence of parseWikilinks(entry.content)) {
+        const link = this.resolveLinkForEntry(occurrence, entry, resolvable)
+        if (link.resolvedId !== id) continue
+        backlinks.push({
+          sourceId: entry.meta.id,
+          sourceTitle: entry.meta.title,
+          sourceFolder: entry.meta.folder,
+          sourceFile: entry.meta.file,
+          context: contextAround(entry.content, occurrence.start, occurrence.end),
+          link
+        })
+      }
+    }
+    const terms = [target.meta.title, ...target.meta.aliases]
+    const unlinkedMentions: NoteMention[] = []
+    for (const entry of this.entries.values()) {
+      if (entry.meta.id === id) continue
+      for (const mention of findUnlinkedMentions(entry.content, terms)) {
+        unlinkedMentions.push({
+          sourceId: entry.meta.id,
+          sourceTitle: entry.meta.title,
+          sourceFolder: entry.meta.folder,
+          sourceFile: entry.meta.file,
+          context: mention.context
+        })
+      }
+    }
+    return { noteId: id, outgoing, backlinks, unlinkedMentions }
+  }
+
+  getTagCounts(): NoteTagCount[] {
+    const counts = new Map<string, NoteTagCount>()
+    for (const entry of this.entries.values()) {
+      for (const tag of entry.meta.tags) {
+        const key = tag.toLowerCase()
+        const existing = counts.get(key)
+        if (existing) existing.count += 1
+        else counts.set(key, { tag, count: 1 })
+      }
+    }
+    return [...counts.values()].sort(
+      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN')
+    )
+  }
+
+  getGraph(): NoteGraphPayload {
+    const entries = [...this.entries.values()]
+    const resolvable = this.resolvableNotes(entries)
+    const nodes = new Map<string, NoteGraphNode>()
+    for (const entry of entries) {
+      nodes.set(entry.meta.id, {
+        id: entry.meta.id,
+        title: entry.meta.title,
+        folder: entry.meta.folder,
+        tags: [...entry.meta.tags],
+        inDegree: 0,
+        outDegree: 0,
+        degree: 0
+      })
+    }
+    const edges = new Map<string, NoteGraphEdge>()
+    const unresolved = new Map<string, { target: string; sources: Set<string>; count: number }>()
+    for (const entry of entries) {
+      for (const occurrence of parseWikilinks(entry.content)) {
+        const link = this.resolveLinkForEntry(occurrence, entry, resolvable)
+        if (link.resolvedId) {
+          if (link.resolvedId === entry.meta.id) continue
+          const sourceNode = nodes.get(entry.meta.id)
+          const targetNode = nodes.get(link.resolvedId)
+          if (!sourceNode || !targetNode) continue
+          sourceNode.outDegree += 1
+          targetNode.inDegree += 1
+          const key = `${entry.meta.id}\u0000${link.resolvedId}`
+          const existing = edges.get(key)
+          if (existing) existing.count += 1
+          else edges.set(key, { source: entry.meta.id, target: link.resolvedId, count: 1 })
+          continue
+        }
+        const targetName = occurrence.target.trim()
+        if (!targetName) continue
+        const key = targetName.toLowerCase()
+        let item = unresolved.get(key)
+        if (!item) {
+          item = { target: targetName, sources: new Set<string>(), count: 0 }
+          unresolved.set(key, item)
+        }
+        item.sources.add(entry.meta.id)
+        item.count += 1
+      }
+    }
+    for (const node of nodes.values()) node.degree = node.inDegree + node.outDegree
+    const unresolvedList: NoteGraphUnresolved[] = [...unresolved.values()]
+      .map((item) => ({
+        target: item.target,
+        sources: [...item.sources].sort(),
+        count: item.count
+      }))
+      .sort((a, b) => a.target.localeCompare(b.target, 'zh-CN'))
+    return {
+      nodes: [...nodes.values()],
+      edges: [...edges.values()].sort(
+        (a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target)
+      ),
+      unresolved: unresolvedList,
+      tags: this.getTagCounts(),
+      revision: this.revision
+    }
+  }
+
+
+
+  async listHistory(id: string): Promise<NoteHistoryEntry[]> {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id) || !this.entries.has(id)) return []
+    const dir = join(this.root, META_DIR, 'history', id)
+    let names: string[]
+    try {
+      names = (await readdir(dir)).filter((name) => /^\d+\.md$/.test(name))
+    } catch {
+      return []
+    }
+    const items: NoteHistoryEntry[] = []
+    for (const file of names) {
+      try {
+        const absolute = join(dir, file)
+        const [raw, info] = await Promise.all([readFile(absolute, 'utf8'), stat(absolute)])
+        const parsed = parseNote(raw, file, info.mtimeMs, info.birthtimeMs)
+        items.push({
+          file,
+          savedAt: Number(file.slice(0, -3)) || info.mtimeMs,
+          size: info.size,
+          title: parsed.title,
+          excerpt: excerptOf(parsed.content, parsed.title)
+        })
+      } catch {
+        // 忽略读取失败的损坏快照，其余历史仍可用。
+      }
+    }
+    return items.sort((a, b) => b.savedAt - a.savedAt || b.file.localeCompare(a.file))
+  }
+
+  async restoreHistory(id: string, fileName: string): Promise<NoteRecord> {
+    if (!/^\d+\.md$/.test(fileName)) throw new NoteVaultError('历史版本文件名不合法')
+    const current = this.get(id)
+    if (!current) throw new NoteVaultError('笔记不存在')
+    const absolute = join(this.root, META_DIR, 'history', id, fileName)
+    let raw: string
+    let info: Awaited<ReturnType<typeof stat>>
+    try {
+      ;[raw, info] = await Promise.all([readFile(absolute, 'utf8'), stat(absolute)])
+    } catch {
+      throw new NoteVaultError('历史版本不存在')
+    }
+    const parsed = parseNote(raw, fileName, info.mtimeMs, info.birthtimeMs)
+    const front = parseNoteFrontmatter(raw)
+    const title = front.managed.title ? parsed.title : current.title
+    const patch: Record<string, NotePropertyValue> = {}
+    for (const key of Object.keys(current.properties)) {
+      if (!(key in parsed.properties)) patch[key] = null
+    }
+    for (const [key, value] of Object.entries(parsed.properties)) {
+      patch[key] = Array.isArray(value) ? [...value] : value
+    }
+    return this.update({ id, title, content: parsed.content, properties: patch })
   }
 
   /** 返回笔记 Markdown 文件的绝对路径，供「在文件夹中显示」等桌面操作使用。 */
@@ -232,13 +448,27 @@ export class NoteVault {
             })
           }
         }
-        const parsed: ParsedFile = { id, title, createdAt: now, updatedAt: now, content }
-        await atomicWriteText(absolute, renderNote(parsed))
+        const parsed: ParsedFile = {
+          id,
+          title,
+          createdAt: now,
+          updatedAt: now,
+          content,
+          properties: {},
+          frontmatterRaw: null
+        }
+        const rendered = renderNote(parsed)
+        await atomicWriteText(absolute, rendered.text)
         const info = await stat(absolute)
         parsed.updatedAt = Math.max(now, info.mtimeMs)
         const relFile = toPosix(relative(this.root, absolute))
         meta = this.metaFor(parsed, relFile)
-        this.entries.set(id, { meta, content })
+        this.entries.set(id, {
+          meta,
+          content,
+          properties: parsed.properties,
+          frontmatterRaw: rendered.frontmatterRaw
+        })
       } catch (err) {
         await rm(absolute, { force: true }).catch(() => undefined)
         if (assetsTouched) {
@@ -248,7 +478,7 @@ export class NoteVault {
       }
       this.touchFolders(folder)
       this.bumpRevision()
-      return { ...meta, content }
+      return { ...meta, content, properties: {} }
     })
   }
 
@@ -256,9 +486,18 @@ export class NoteVault {
     return this.enqueueWrite(async () => {
       const entry = this.entries.get(input.id)
       if (!entry) throw new NoteVaultError('笔记不存在')
-      if (input.baseUpdatedAt !== undefined && input.baseUpdatedAt !== entry.meta.updatedAt) {
+      if (
+        input.baseUpdatedAt !== undefined &&
+        Math.abs(input.baseUpdatedAt - entry.meta.updatedAt) >= 1
+      ) {
         throw new NoteConflictError()
       }
+      const previousMeta: NoteMeta = { ...entry.meta }
+      const propertyUpdates = input.properties
+      if (propertyUpdates !== undefined) validatePropertyUpdates(propertyUpdates)
+      const nextProperties = propertyUpdates
+        ? applyPropertyUpdates(entry.properties, propertyUpdates)
+        : { ...entry.properties }
       await this.saveHistory(entry)
       const now = Date.now()
       const title = input.title === undefined ? entry.meta.title : sanitizeTitle(input.title)
@@ -274,6 +513,8 @@ export class NoteVault {
           relFile = relDir === '.' ? `${stem}.md` : `${relDir}/${stem}.md`
         }
       }
+      const resolvableBefore =
+        title !== previousMeta.title || relFile !== previousMeta.file ? this.resolvableNotes() : null
       let storage: { assetsMoved: boolean } | null = null
       if (relFile !== entry.meta.file) {
         const nextBase = basename(relFile, extname(relFile))
@@ -285,10 +526,13 @@ export class NoteVault {
         title,
         createdAt: entry.meta.createdAt,
         updatedAt: now,
-        content
+        content,
+        properties: nextProperties,
+        frontmatterRaw: entry.frontmatterRaw
       }
+      const rendered = renderNote(parsed, propertyUpdates)
       try {
-        await atomicWriteText(this.absNotePath(relFile), renderNote(parsed))
+        await atomicWriteText(this.absNotePath(relFile), rendered.text)
       } catch (err) {
         if (storage) await this.rollbackEntryStorage(entry.meta.file, relFile, storage.assetsMoved)
         throw err
@@ -298,9 +542,14 @@ export class NoteVault {
       const meta = this.metaFor(parsed, relFile)
       entry.meta = meta
       entry.content = content
+      entry.properties = nextProperties
+      entry.frontmatterRaw = rendered.frontmatterRaw
       this.scanCache.delete(relFile)
+      if (resolvableBefore) {
+        await this.rewriteInboundLinks(previousMeta.id, previousMeta, meta, resolvableBefore, 'rename')
+      }
       this.bumpRevision()
-      return { ...meta, content }
+      return { ...meta, content, properties: { ...nextProperties } }
     })
   }
 
@@ -369,7 +618,11 @@ export class NoteVault {
       const entry = this.entries.get(id)
       if (!entry) throw new NoteVaultError('笔记不存在')
       const folder = sanitizeFolder(folderInput)
-      if (folder === entry.meta.folder) return { ...entry.meta, content: entry.content }
+      if (folder === entry.meta.folder) {
+        return { ...entry.meta, content: entry.content, properties: { ...entry.properties } }
+      }
+      const previousMeta: NoteMeta = { ...entry.meta }
+      const resolvableBefore = this.resolvableNotes()
       const targetDir = this.resolveFolder(folder)
       await mkdir(targetDir, { recursive: true })
       const fileName = basename(entry.meta.file)
@@ -399,10 +652,18 @@ export class NoteVault {
       const relFile = toPosix(relative(this.root, target))
       this.scanCache.delete(toPosix(relative(this.root, source)))
       this.scanCache.delete(relFile)
-      entry.meta = { ...entry.meta, folder, file: relFile }
+      const nextMeta: NoteMeta = { ...entry.meta, folder, file: relFile }
+      entry.meta = nextMeta
+      await this.rewriteInboundLinks(
+        previousMeta.id,
+        previousMeta,
+        nextMeta,
+        resolvableBefore,
+        'move'
+      )
       this.touchFolders(folder)
       this.bumpRevision()
-      return { ...entry.meta, content: entry.content }
+      return { ...entry.meta, content: entry.content, properties: { ...entry.properties } }
     })
   }
 
@@ -418,31 +679,25 @@ export class NoteVault {
   }
 
   search(query: string, limit = 30): NoteSearchHit[] {
-    const tokens = query
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean)
-    if (tokens.length === 0) return []
+    const parsed = parseNoteQuery(query)
+    if (parsed.clauses.length === 0) return []
+    const needle = querySnippetNeedle(parsed)
     const hits: NoteSearchHit[] = []
     for (const entry of this.entries.values()) {
-      const title = entry.meta.title.toLowerCase()
-      const folder = entry.meta.folder.toLowerCase()
-      const file = entry.meta.file.toLowerCase()
-      const content = entry.content.toLowerCase()
-      const haystack = `${title}\n${folder}\n${file}\n${content}`
-      if (!tokens.every((token) => haystack.includes(token))) continue
-      let score = 0
-      for (const token of tokens) {
-        if (title.includes(token)) score += 8
-        if (file.includes(token)) score += 4
-        if (folder.includes(token)) score += 3
-        if (content.includes(token)) score += 1
+      const doc = {
+        title: entry.meta.title,
+        folder: entry.meta.folder,
+        file: entry.meta.file,
+        content: entry.content,
+        tags: entry.meta.tags,
+        aliases: entry.meta.aliases,
+        properties: entry.properties
       }
+      if (!matchesNoteQuery(doc, parsed)) continue
       hits.push({
         note: entry.meta,
-        snippet: snippetAround(entry.content, tokens[0] ?? ''),
-        score
+        snippet: needle ? snippetAround(entry.content, needle) : entry.meta.excerpt,
+        score: scoreNoteQuery(doc, parsed)
       })
     }
     return hits
@@ -808,7 +1063,6 @@ export class NoteVault {
     await mkdir(target, { recursive: true })
     await mkdir(join(target, META_DIR, 'history'), { recursive: true })
     await mkdir(join(target, META_DIR, 'trash'), { recursive: true })
-    await mkdir(join(target, DEFAULT_FOLDER), { recursive: true })
     this.initialized = false
     this.entries.clear()
     this.folders.clear()
@@ -858,6 +1112,8 @@ export class NoteVault {
         const cached = this.scanCache.get(relPosix)
         let baseMeta: NoteMeta
         let content: string
+        let properties: NoteProperties
+        let frontmatterRaw: string | null
         if (
           cached &&
           cached.size === info.size &&
@@ -868,11 +1124,15 @@ export class NoteVault {
           // 未变化的笔记直接复用上次扫描结果，避免每次保存都把整个笔记库重新读一遍。
           baseMeta = cached.meta
           content = cached.content
+          properties = cached.properties
+          frontmatterRaw = cached.frontmatterRaw
         } else {
           const raw = await readFile(absolute, 'utf8')
           const parsed = parseNote(raw, relPosix, info.mtimeMs, info.birthtimeMs)
           baseMeta = this.metaFor(parsed, relPosix)
           content = parsed.content
+          properties = parsed.properties
+          frontmatterRaw = parsed.frontmatterRaw
         }
         scanned[index] = {
           rel: relPosix,
@@ -882,7 +1142,9 @@ export class NoteVault {
             ctimeMs: info.ctimeMs,
             birthtimeMs: info.birthtimeMs,
             meta: baseMeta,
-            content
+            content,
+            properties,
+            frontmatterRaw
           }
         }
       } catch (err) {
@@ -900,7 +1162,12 @@ export class NoteVault {
         const image = firstImage(file.cache.content)
         meta = { ...meta, id, thumbnailUrl: image ? noteAssetUrl(id, image, 128) : null }
       }
-      entries.set(meta.id, { meta, content: file.cache.content })
+      entries.set(meta.id, {
+        meta,
+        content: file.cache.content,
+        properties: file.cache.properties,
+        frontmatterRaw: file.cache.frontmatterRaw
+      })
     }
     const changed = this.entriesChanged(entries)
     this.entries = entries
@@ -939,9 +1206,124 @@ export class NoteVault {
     }
   }
 
+  private resolvableNotes(
+    entries: Iterable<NoteEntry> = this.entries.values()
+  ): WikiResolvableNote[] {
+    const notes: WikiResolvableNote[] = []
+    for (const entry of entries) {
+      notes.push({
+        id: entry.meta.id,
+        title: entry.meta.title,
+        file: entry.meta.file,
+        folder: entry.meta.folder,
+        aliases: [...entry.meta.aliases]
+      })
+    }
+    return notes
+  }
+
+  private resolveLinkForEntry(
+    link: NoteLinkRef,
+    source: NoteEntry,
+    resolvable: readonly WikiResolvableNote[]
+  ): NoteLinkRef {
+    const hit = link.target.trim()
+      ? resolveWikilink(link.target, resolvable, {
+          id: source.meta.id,
+          folder: source.meta.folder
+        })
+      : {
+          id: source.meta.id,
+          title: source.meta.title,
+          file: source.meta.file,
+          folder: source.meta.folder,
+          aliases: source.meta.aliases
+        }
+    return {
+      raw: link.raw,
+      target: link.target,
+      heading: link.heading,
+      blockId: link.blockId,
+      alias: link.alias,
+      embed: link.embed,
+      resolvedId: hit?.id ?? null,
+      resolvedTitle: hit?.title ?? null
+    }
+  }
+
+  /** 标题重命名或移动后回写库内其他笔记的 wikilink；单篇失败只告警，不破坏已保存目标。 */
+  private async rewriteInboundLinks(
+    sourceId: string,
+    previousMeta: NoteMeta,
+    nextMeta: NoteMeta,
+    resolvableBefore: readonly WikiResolvableNote[],
+    mode: 'rename' | 'move'
+  ): Promise<number> {
+    let changedCount = 0
+    const previousStem = basename(previousMeta.file, extname(previousMeta.file))
+    const nextStem = basename(nextMeta.file, extname(nextMeta.file))
+    const nextPath = toPosix(nextMeta.file).replace(/\.md$/i, '')
+    const oldStemDiffers = previousStem.toLowerCase() !== previousMeta.title.toLowerCase()
+    for (const other of [...this.entries.values()]) {
+      if (other.meta.id === sourceId) continue
+      const nextContent = rewriteWikilinks(other.content, (link) => {
+        if (!link.target.trim()) return null
+        const hit = resolveWikilink(link.target, resolvableBefore, {
+          id: other.meta.id,
+          folder: other.meta.folder
+        })
+        if (hit?.id !== sourceId) return null
+        const rawTarget = link.target.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+        const explicitPath = rawTarget.includes('/')
+        const withExt = (value: string): string => {
+          const base = value.replace(/\.md$/i, '')
+          return /\.md$/i.test(link.target.trim()) ? `${base}.md` : base
+        }
+        if (mode === 'move') {
+          if (!explicitPath) return null
+          return withExt(nextPath)
+        }
+        if (explicitPath) return withExt(nextPath)
+        const targetNoExt = rawTarget.replace(/\.md$/i, '').toLowerCase()
+        if (oldStemDiffers && targetNoExt === previousStem.toLowerCase()) return withExt(nextStem)
+        return withExt(nextMeta.title)
+      })
+      if (nextContent === other.content) continue
+      try {
+        await this.saveHistory(other)
+        const now = Date.now()
+        const parsed: ParsedFile = {
+          id: other.meta.id,
+          title: other.meta.title,
+          createdAt: other.meta.createdAt,
+          updatedAt: now,
+          content: nextContent,
+          properties: other.properties,
+          frontmatterRaw: other.frontmatterRaw
+        }
+        const rendered = renderNote(parsed)
+        const absolute = this.absNotePath(other.meta.file)
+        await atomicWriteText(absolute, rendered.text)
+        const info = await stat(absolute)
+        parsed.updatedAt = Math.max(now, info.mtimeMs)
+        other.meta = this.metaFor(parsed, other.meta.file)
+        other.content = nextContent
+        other.frontmatterRaw = rendered.frontmatterRaw
+        this.scanCache.delete(other.meta.file)
+        changedCount += 1
+      } catch (err) {
+        console.warn(`[notes] 更新入链失败: ${other.meta.file}`, err)
+      }
+    }
+    return changedCount
+  }
+
   private metaFor(parsed: ParsedFile, relFile: string): NoteMeta {
     const image = firstImage(parsed.content)
     const folder = toPosix(dirname(relFile)) === '.' ? '' : toPosix(dirname(relFile))
+    const yamlTags = Array.isArray(parsed.properties.tags)
+      ? parsed.properties.tags.filter((item): item is string => typeof item === 'string')
+      : []
     return {
       id: parsed.id,
       title: parsed.title,
@@ -951,7 +1333,9 @@ export class NoteVault {
       createdAt: parsed.createdAt,
       updatedAt: parsed.updatedAt,
       hasImage: image !== null,
-      thumbnailUrl: image ? noteAssetUrl(parsed.id, image, 128) : null
+      thumbnailUrl: image ? noteAssetUrl(parsed.id, image, 128) : null,
+      tags: mergeTags(yamlTags, extractBodyTags(parsed.content)),
+      aliases: normalizeAliases(parsed.properties.aliases)
     }
   }
 
@@ -963,6 +1347,7 @@ export class NoteVault {
       if (prev.meta.file !== entry.meta.file) return true
       if (prev.meta.updatedAt !== entry.meta.updatedAt) return true
       if (prev.content !== entry.content) return true
+      if (prev.frontmatterRaw !== entry.frontmatterRaw) return true
     }
     return false
   }
@@ -1052,7 +1437,12 @@ export class NoteVault {
     try {
       const dir = join(this.root, META_DIR, 'history', entry.meta.id)
       await mkdir(dir, { recursive: true })
-      const target = join(dir, `${Date.now()}.md`)
+      let stamp = Date.now()
+      let target = join(dir, `${stamp}.md`)
+      while (await pathExists(target)) {
+        stamp += 1
+        target = join(dir, `${stamp}.md`)
+      }
       await copyFile(join(this.root, entry.meta.file), target)
       const files = (await readdir(dir)).filter((name) => name.endsWith('.md')).sort()
       while (files.length > 20) {
@@ -1076,65 +1466,113 @@ export class NoteVault {
   }
 }
 
-const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
-
 function parseNote(
   raw: string,
   relFile: string,
   mtimeMs: number,
   birthtimeMs: number
 ): ParsedFile {
-  let body = raw
-  const meta: Record<string, string> = {}
-  const block = FRONTMATTER.exec(raw)
-  if (block) {
-    const pairs: Record<string, string> = {}
-    let valid = true
-    for (const line of (block[1] ?? '').split(/\r?\n/)) {
-      if (!line.trim()) continue
-      // 缩进行属于上一个键的列表/多行值，不参与 key: value 判定。
-      if (/^\s/.test(line)) continue
-      const index = line.indexOf(':')
-      if (index <= 0) {
-        valid = false
-        break
-      }
-      const key = line.slice(0, index).trim()
-      if (!/^[A-Za-z_][\w-]*$/.test(key)) {
-        valid = false
-        break
-      }
-      pairs[key] = line.slice(index + 1).trim()
-    }
-    const recognized = ['id', 'title', 'created', 'updated', 'tags', 'aliases', 'date'].some(
-      (key) => key in pairs
-    )
-    // 只有真正带已知 frontmatter 字段的块才剥离，避免正文里的 --- 分隔线吞掉内容。
-    if (valid && recognized) {
-      Object.assign(meta, pairs)
-      body = raw.slice(block[0].length)
-    }
-  }
+  const front = parseNoteFrontmatter(raw)
+  const body = front.body
+  const meta = front.managed
   const fallbackId = `note_${createHash('sha1').update(relFile).digest('hex').slice(0, 10)}`
   const id = /^[A-Za-z0-9_-]{4,80}$/.test(meta.id ?? '') ? meta.id! : fallbackId
   const title = parseYamlString(meta.title) || titleFromBody(body) || basename(relFile, extname(relFile))
   const createdAt = parseTimestamp(meta.created) ?? birthtimeMs
   // 外部编辑器只改正文时 frontmatter 不会更新，用文件时间兜底保证列表排序仍然正确。
   const updatedAt = Math.max(parseTimestamp(meta.updated) ?? 0, mtimeMs)
-  return { id, title: sanitizeTitle(title), createdAt, updatedAt, content: body }
+  return {
+    id,
+    title: sanitizeTitle(title),
+    createdAt,
+    updatedAt,
+    content: body,
+    properties: front.properties,
+    frontmatterRaw: front.raw
+  }
 }
 
-function renderNote(note: ParsedFile): string {
-  const front = [
-    '---',
-    `id: ${note.id}`,
-    `title: ${JSON.stringify(note.title)}`,
-    `created: ${new Date(note.createdAt).toISOString()}`,
-    `updated: ${new Date(note.updatedAt).toISOString()}`,
-    '---',
-    ''
-  ].join('\n')
-  return `${front}${note.content}`
+function renderNote(
+  note: ParsedFile,
+  propertyUpdates?: Record<string, NotePropertyValue>
+): { text: string; frontmatterRaw: string } {
+  const frontmatterRaw = serializeFrontmatter({
+    raw: note.frontmatterRaw,
+    managed: {
+      id: note.id,
+      title: note.title,
+      created: new Date(note.createdAt).toISOString(),
+      updated: new Date(note.updatedAt).toISOString()
+    },
+    propertyUpdates
+  })
+  return {
+    frontmatterRaw,
+    text: `---\n${frontmatterRaw}\n---\n${note.content}`
+  }
+}
+
+function validatePropertyUpdates(updates: Record<string, NotePropertyValue>): void {
+  if (typeof updates !== 'object' || updates === null || Array.isArray(updates)) {
+    throw new NoteVaultError('属性补丁格式不正确')
+  }
+  const keys = Object.keys(updates)
+  if (keys.length > 100) throw new NoteVaultError('单次最多更新 100 个属性')
+  for (const key of keys) {
+    if (!key || key.length > 80 || /[\r\n:]/.test(key) || /^[\-?]/.test(key)) {
+      throw new NoteVaultError(`属性名「${key.slice(0, 40)}」不合法`)
+    }
+    if ((RESERVED_NOTE_KEYS as readonly string[]).includes(key)) {
+      throw new NoteVaultError('保留字段不可通过 properties 修改')
+    }
+    const value = updates[key]
+    if (value === null) continue
+    if (typeof value === 'string') {
+      if (Buffer.byteLength(value, 'utf8') > 100_000) {
+        throw new NoteVaultError(`属性「${key}」的文本过长`)
+      }
+      continue
+    }
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new NoteVaultError(`属性「${key}」的值不合法`)
+      continue
+    }
+    if (typeof value === 'boolean') continue
+    if (Array.isArray(value)) {
+      if (value.length > 200 || value.some((item) => typeof item !== 'string')) {
+        throw new NoteVaultError(`属性「${key}」的值不合法：列表只能包含字符串`)
+      }
+      continue
+    }
+    throw new NoteVaultError(
+      `属性「${key}」的值不合法：只支持字符串、数字、布尔、字符串数组或 null`
+    )
+  }
+}
+
+function applyPropertyUpdates(
+  current: NoteProperties,
+  updates: Record<string, NotePropertyValue>
+): NoteProperties {
+  const next: NoteProperties = { ...current }
+  for (const [key, raw] of Object.entries(updates)) {
+    if (raw === null) {
+      delete next[key]
+      continue
+    }
+    const lower = key.toLowerCase()
+    if (lower === 'tags') {
+      const values = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
+      next[key] = uniqueTags(values)
+    } else if (lower === 'aliases') {
+      next[key] = normalizeAliases(raw)
+    } else if (Array.isArray(raw)) {
+      next[key] = [...raw]
+    } else {
+      next[key] = raw
+    }
+  }
+  return next
 }
 
 function parseYamlString(value: string | undefined): string {

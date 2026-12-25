@@ -29,9 +29,9 @@ afterEach(async () => {
 })
 
 describe('weibai-dsh-plugin', () => {
-  it('注册 22 个工具且参数 schema 可直接被 DSH 校验', async () => {
+  it('注册 25 个工具且参数 schema 可直接被 DSH 校验', async () => {
     const { tools } = await setup()
-    expect(tools.size).toBe(22)
+    expect(tools.size).toBe(25)
     for (const tool of tools.values()) {
       expect(tool.description.length).toBeGreaterThan(5)
       expect(tool.parameters.type).toBe('object')
@@ -159,6 +159,28 @@ describe('weibai-dsh-plugin', () => {
     })
     expect(String((updated.note as Record<string, unknown>).content)).toContain('DSH 更新')
 
+    const linkTarget = await call(tools.get('weibai_create_note')!, {
+      title: '插件链接目标',
+      content: '目标正文'
+    })
+    await call(tools.get('weibai_update_note')!, {
+      id: note.id,
+      content: '# 更新后\n\n这里引用 [[插件链接目标]] 与 #插件标签，并再次提到插件测试笔记。'
+    })
+    const tags = await call(tools.get('weibai_list_note_tags')!, {})
+    expect(JSON.stringify(tags.tags)).toContain('插件标签')
+    const connections = await call(tools.get('weibai_get_note_connections')!, { id: note.id })
+    const outgoing = connections.outgoing as Array<Record<string, unknown>>
+    expect(outgoing.some((item) => item.resolvedTitle === '插件链接目标')).toBe(true)
+    const graph = await call(tools.get('weibai_get_note_graph')!, { noteId: note.id, depth: 1 })
+    expect(graph.mode).toBe('local')
+    const graphNodes = graph.nodes as Array<{ id: string }>
+    expect(graphNodes.map((item) => item.id)).toEqual(
+      expect.arrayContaining([note.id, (linkTarget.note as Record<string, unknown>).id])
+    )
+    const graphEdges = graph.edges as Array<Record<string, unknown>>
+    expect(graphEdges.some((edge) => edge.source === note.id)).toBe(true)
+
     const moved = await call(tools.get('weibai_move_note')!, { id: note.id, folder: '归档' })
     expect((moved.note as Record<string, unknown>).folder).toBe('归档')
     const folderTree = await call(tools.get('weibai_list_note_folders')!, {})
@@ -206,8 +228,8 @@ describe('weibai-dsh-plugin', () => {
       }
     }
     apply(ctx, { dataDir: root })
-    expect(names).toHaveLength(22)
-    expect(new Set(names).size).toBe(22)
+    expect(names).toHaveLength(25)
+    expect(new Set(names).size).toBe(25)
     expect(route?.kind).toBe('prefix')
     expect(route?.path).toBe('/weibai-api')
     expect(route?.auth).toBe('required')

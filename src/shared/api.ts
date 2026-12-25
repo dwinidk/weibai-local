@@ -13,8 +13,11 @@ import type {
 } from './todo'
 import type {
   NoteChangesEvent,
+  NoteConnections,
   NoteCreateInput,
   NoteFolderNode,
+  NoteGraphPayload,
+  NoteHistoryEntry,
   NoteImageResult,
   NoteListPayload,
   NoteRecord,
@@ -82,6 +85,10 @@ export interface AppApi {
   moveNote(id: string, folder: string): Promise<NoteRecord>
   createNoteFolder(folder: string): Promise<NoteFolderNode[]>
   searchNotes(query: string): Promise<NoteSearchPayload>
+  getNoteConnections(id: string): Promise<NoteConnections | null>
+  getNoteGraph(): Promise<NoteGraphPayload>
+  listNoteHistory(id: string): Promise<NoteHistoryEntry[]>
+  restoreNoteHistory(id: string, file: string): Promise<NoteRecord>
   listNoteTrash(): Promise<NoteTrashItem[]>
   restoreNote(id: string): Promise<boolean>
   purgeNote(id: string): Promise<boolean>

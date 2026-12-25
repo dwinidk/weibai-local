@@ -1,19 +1,25 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { extname } from 'node:path'
 import type {
-  NoteCreateInput,
+  NoteConnections,
   NoteFolderNode,
+  NoteGraphPayload,
+  NoteHistoryEntry,
   NoteImageResult,
   NoteListPayload,
   NoteRecord,
   NoteSearchPayload,
   NoteTrashItem,
-  NoteUpdateInput,
   NoteVaultState,
   NotesManagerRequest
 } from '../shared/notes'
 import type { NoteVault } from '../core/note-vault'
 import type { ExternalDocStore } from '../core/external-docs'
+import {
+  parseHistoryRestoreInput,
+  parseNoteCreateInput,
+  parseNoteUpdateInput
+} from './note-ipc-input'
 import { openFolderInExplorer, revealFileInFolder } from './reveal'
 import { isSenderAllowed, liveWindows } from './sender'
 
@@ -64,12 +70,12 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
 
   ipcMain.handle('notes:create', (event, input: unknown): Promise<NoteRecord> => {
     assertAllowed(event.sender)
-    return vault.create(parseCreateInput(input))
+    return vault.create(parseNoteCreateInput(input))
   })
 
   ipcMain.handle('notes:update', (event, input: unknown): Promise<NoteRecord> => {
     assertAllowed(event.sender)
-    return vault.update(parseUpdateInput(input))
+    return vault.update(parseNoteUpdateInput(input))
   })
 
   ipcMain.handle('notes:delete', (event, id: unknown): Promise<boolean> => {
@@ -98,6 +104,27 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       query: keyword,
       hits: keyword ? vault.search(keyword) : []
     }
+  })
+
+  ipcMain.handle('notes:connections', (event, id: unknown): NoteConnections | null => {
+    assertAllowed(event.sender)
+    return vault.getConnections(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:graph', (event): NoteGraphPayload => {
+    assertAllowed(event.sender)
+    return vault.getGraph()
+  })
+
+  ipcMain.handle('notes:history-list', (event, id: unknown): Promise<NoteHistoryEntry[]> => {
+    assertAllowed(event.sender)
+    return vault.listHistory(requireString(id, '笔记编号不正确'))
+  })
+
+  ipcMain.handle('notes:history-restore', (event, args: unknown): Promise<NoteRecord> => {
+    assertAllowed(event.sender)
+    const parsed = parseHistoryRestoreInput(args)
+    return vault.restoreHistory(parsed.id, parsed.file)
   })
 
   ipcMain.handle('notes:trash-list', (event): Promise<NoteTrashItem[]> => {
@@ -210,6 +237,10 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       ipcMain.removeHandler('notes:move')
       ipcMain.removeHandler('notes:folder-create')
       ipcMain.removeHandler('notes:search')
+      ipcMain.removeHandler('notes:connections')
+      ipcMain.removeHandler('notes:graph')
+      ipcMain.removeHandler('notes:history-list')
+      ipcMain.removeHandler('notes:history-restore')
       ipcMain.removeHandler('notes:trash-list')
       ipcMain.removeHandler('notes:trash-restore')
       ipcMain.removeHandler('notes:trash-purge')
@@ -222,33 +253,6 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       ipcMain.removeAllListeners('notes:open-manager')
       ipcMain.removeAllListeners('notes:close-manager')
     }
-  }
-}
-
-function parseCreateInput(value: unknown): NoteCreateInput {
-  if (typeof value !== 'object' || value === null) return {}
-  const record = value as Record<string, unknown>
-  return {
-    title: typeof record.title === 'string' ? record.title : undefined,
-    content: typeof record.content === 'string' ? record.content : undefined,
-    folder: typeof record.folder === 'string' ? record.folder : undefined,
-    copyAssetsFrom:
-      typeof record.copyAssetsFrom === 'string' && record.copyAssetsFrom.length > 0
-        ? record.copyAssetsFrom.slice(0, 80)
-        : undefined
-  }
-}
-
-function parseUpdateInput(value: unknown): NoteUpdateInput {
-  const record = requireRecord(value, '笔记更新参数不正确')
-  return {
-    id: requireString(record.id, '笔记编号不正确'),
-    title: typeof record.title === 'string' ? record.title : undefined,
-    content: typeof record.content === 'string' ? record.content : undefined,
-    baseUpdatedAt:
-      typeof record.baseUpdatedAt === 'number' && Number.isFinite(record.baseUpdatedAt)
-        ? record.baseUpdatedAt
-        : undefined
   }
 }
 
