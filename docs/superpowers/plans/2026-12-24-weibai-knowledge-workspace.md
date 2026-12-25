@@ -210,8 +210,8 @@
 - [x] **Step 2: 写 `docs/releases/v0.7.0.md` 与 README 更新（主要能力、MCP 工具数/操作符、已知限制）。**
 - [x] **Step 3: 最终门禁：`npm run typecheck`、`npx vitest run --pool=threads`、`npm run build`、`git diff --check -- weibai-local`。记录实际输出。**
 - [x] **Step 4: 关闭正在运行的未白窗口 → `npm run dist:local` 生成 `未白-portable.exe` 并部署到 `%LOCALAPPDATA%\Programs\weibai\未白-portable.exe`；校验文件哈希、版本信息、桌面快捷方式指向稳定安装路径；如能启动则检查进程/窗口。**
-- [ ] **Step 5: 提交父仓库 `weibai-local` 改动（只 add 本批路径）；同步 GitHub 镜像 `E:\deepseek-harness\weibai-local-github`（扁平快照，排除 `.git/node_modules/out/release/shots/.cache/.tmp`），提交 main，打 v0.7.0 标签并推送；核验 GitHub Releases / latest.json（若网络/认证/CI 失败，记录确凿错误并保留本地可发布提交）。**
-- [ ] **Step 6: 最终自检清单：对照 spec 目标/Review Focus 逐项勾选；报告尚未验证的外部限制。**
+- [x] **Step 5: 提交父仓库 `weibai-local` 改动（只 add 本批路径）；同步 GitHub 镜像 `E:\deepseek-harness\weibai-local-github`（扁平快照，排除 `.git/node_modules/out/release/shots/.cache/.tmp`），提交 main，打 v0.7.0 标签并推送；核验 GitHub Releases / latest.json（若网络/认证/CI 失败，记录确凿错误并保留本地可发布提交）。**
+- [x] **Step 6: 最终自检清单：对照 spec 目标/Review Focus 逐项勾选；报告尚未验证的外部限制。**
 
 ## Self-Review
 
