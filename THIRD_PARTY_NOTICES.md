@@ -94,3 +94,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 - [gtensha/OpenTaiko](https://github.com/gtensha/OpenTaiko) — GPL-3.0；仅作玩法研究，未复制代码。
 
 **默认美术资源未使用**：`ppy/osu-resources` 与 `Quaver/Quaver.Resources` 的默认贴图许可为 CC-BY-NC 4.0，与本项目 MIT 许可不兼容；本项目未复制或打包其中任何贴图。TJAPlayer3 仓库中混有第三方角色 / 字体 / 原作风格素材，本项目仅研究其皮肤状态机；Etterna 的社区皮肤不假定可无条件转授权；Apex、OpenTaiko 与《太鼓の達人》官方素材均未复制。所有音块（实心 / 空心圆、长条、阶梯形长条、判定鼓面、节拍线）均由本项目用原创 CSS / 内联 SVG 绘制。
+
+## 笔记阅读与源码模式实际使用的字体（2026-12-25，v0.7.4）
+
+### IBM Plex Mono
+
+- 项目：<https://github.com/IBM/plex>（Google Fonts 分发：<https://fonts.google.com/specimen/IBM+Plex+Mono>）
+- 版权：Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+- 许可证：SIL Open Font License 1.1；完整许可证文本见 `src/renderer/src/assets/fonts/IBM-PLEX-MONO-OFL.txt`。
+- 使用方式：`src/renderer/src/assets/fonts/ibm-plex-mono-{400,500,600}-{latin,latin-ext}.woff2` 为随应用本地打包的字体子集，用于笔记行内代码与显式 Markdown 源码模式。字体未经修改，仅按 Google Fonts 的 unicode-range 拆分为子集文件。

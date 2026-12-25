@@ -233,6 +233,14 @@ export function GraphIcon() {
   )
 }
 
+export function SourceModeIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m9 8-4 4 4 4M15 8l4 4-4 4M13.2 5.8l-2.4 12.4" />
+    </svg>
+  )
+}
+
 export function HistoryIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">

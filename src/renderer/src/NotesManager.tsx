@@ -42,15 +42,16 @@ import {
   PlusIcon,
   RestoreIcon,
   SearchIcon,
+  SourceModeIcon,
   TrashIcon
 } from './icons'
 import { useNotes } from './useNotes'
-import { readDeviceProfile } from '../../shared/device-profile'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
 import NoteGraph from './NoteGraph'
 import { NoteOutline, type OutlineItemView } from './NoteOutline'
 import { normalizeOutlineEntries } from './note-reading'
 import { NoteLayoutToggle } from './NoteLayoutToggle'
+import { resolveEditorMode, toggleSourceNoteId } from './editor-mode'
 import {
   LAYOUT_MOTION,
   NOTE_LAYOUTS,
@@ -72,11 +73,6 @@ import './notes-reading.css'
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
 const OUTLINE_LINE = 84
-// Milkdown 需要把整篇 Markdown 解析成 ProseMirror 文档并创建同样多的 DOM 节点，
-// 几万字的大笔记首次打开会明显变慢；超过阈值时先进入轻量 Markdown 编辑，可一键切换富文本。
-const LARGE_NOTE_LITE_CHARS = 20_000
-const BALANCED_NOTE_LITE_CHARS = 12_000
-const LOW_POWER_NOTE_LITE_CHARS = 8_000
 
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error'
 type ListMode = 'notes' | 'trash'
@@ -210,8 +206,9 @@ export default function NotesManager({
   const [folderDraft, setFolderDraft] = useState('')
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [editorReadyEpoch, setEditorReadyEpoch] = useState(0)
-  const [deviceProfile] = useState(readDeviceProfile)
-  const [richEditorNoteId, setRichEditorNoteId] = useState<string | null>(null)
+  const [sourceModeNoteId, setSourceModeNoteId] = useState<string | null>(null)
+  const editorMode = resolveEditorMode(selected?.id ?? null, sourceModeNoteId)
+  const sourceModeActive = editorMode === 'source'
   const [vaultError, setVaultError] = useState('')
   const [toast, setToast] = useState('')
   const [windowMaximized, setWindowMaximized] = useState(false)
@@ -1167,7 +1164,7 @@ export default function NotesManager({
   }
 
   useEffect(() => {
-    if (!outlineVisible || graphOpen) {
+    if (!outlineVisible || graphOpen || sourceModeActive) {
       setOutline([])
       setActiveHeading('')
       return
@@ -1177,16 +1174,16 @@ export default function NotesManager({
     return () => {
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current)
     }
-  }, [outlineVisible, layout, inspectorTab, graphOpen, draftTitle, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [outlineVisible, sourceModeActive, layout, inspectorTab, graphOpen, draftTitle, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (!outlineVisible || graphOpen || !selected) return
+    if (!outlineVisible || graphOpen || sourceModeActive || !selected) return
     const timers = [setTimeout(collectOutline, 120), setTimeout(collectOutline, 500)]
     return () => timers.forEach((timer) => clearTimeout(timer))
-  }, [outlineVisible, graphOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [outlineVisible, sourceModeActive, graphOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (!outlineVisible || graphOpen || outline.length === 0) return
+    if (!outlineVisible || graphOpen || sourceModeActive || outline.length === 0) return
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
     if (!surface) return
     let frame = 0
@@ -1218,7 +1215,7 @@ export default function NotesManager({
       surface.removeEventListener('scroll', onScroll)
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [outlineVisible, graphOpen, outline, selected?.id])
+  }, [outlineVisible, sourceModeActive, graphOpen, outline, selected?.id])
 
   useEffect(() => {
     return () => {
@@ -1343,17 +1340,11 @@ export default function NotesManager({
     }
   }
 
-  const liteThreshold = deviceProfile.lowPower
-    ? LOW_POWER_NOTE_LITE_CHARS
-    : deviceProfile.balanced
-      ? BALANCED_NOTE_LITE_CHARS
-      : LARGE_NOTE_LITE_CHARS
-  const largeLibraryNote = Boolean(
-    selected && !externalDoc && selected.content.length >= liteThreshold
-  )
-  const liteEditorActive = Boolean(
-    largeLibraryNote && selected && selected.id !== richEditorNoteId
-  )
+  function toggleSelectedSourceMode(): void {
+    const current = selectedRef.current
+    if (!current) return
+    setSourceModeNoteId((value) => toggleSourceNoteId(current.id, value))
+  }
 
   selectNoteRef.current = (id) => {
     void selectNote(id)
@@ -1434,6 +1425,25 @@ export default function NotesManager({
           >
             <HistoryIcon />
           </button>
+          {selected && !graphOpen && (
+            <button
+              type="button"
+              className={`nm-icon-btn${sourceModeActive ? ' is-active' : ''}`}
+              aria-pressed={sourceModeActive}
+              aria-label={sourceModeActive ? '退出 Markdown 源码模式' : '进入 Markdown 源码模式'}
+              title={
+                externalDoc
+                  ? '外部文件保持纸面排版编辑'
+                  : sourceModeActive
+                    ? '退出源码模式，返回纸面排版'
+                    : 'Markdown 源码模式（整篇等宽）'
+              }
+              disabled={Boolean(externalDoc)}
+              onClick={toggleSelectedSourceMode}
+            >
+              <SourceModeIcon />
+            </button>
+          )}
           {selected && !graphOpen && (
             <NoteLayoutToggle layout={layout} onCycle={cycleNoteLayout} glyphRef={layoutIconRef} />
           )}
@@ -1856,23 +1866,23 @@ export default function NotesManager({
                 </div>
               )}
 
-              {liteEditorActive ? (
+              {sourceModeActive ? (
                 <div className="note-editor note-editor--lite">
                   <div className="note-editor__lite-bar">
                     <span>
-                      <b>轻量模式</b> · 大文档直接编辑 Markdown，打开和输入更快
+                      <b>Markdown 源码模式</b> · 整篇使用等宽字体；退出后回到纸面排版
                     </span>
                     <button
                       type="button"
                       className="note-editor__lite-switch"
-                      onClick={() => setRichEditorNoteId(selected.id)}
+                      onClick={toggleSelectedSourceMode}
                     >
-                      切换富文本排版
+                      返回纸面排版
                     </button>
                   </div>
                   <textarea
                     className="note-editor__lite-input note-scrollbar note-scrollbar--body"
-                    aria-label="Markdown 正文"
+                    aria-label="Markdown 源码"
                     spellCheck
                     value={draftContent}
                     onChange={(event) => markDirty(titleRef.current, event.target.value)}
@@ -1887,7 +1897,7 @@ export default function NotesManager({
                     initialMarkdown={
                       externalDoc
                         ? toExternalEditorMarkdown(selected.content, selected.id)
-                        : toEditorMarkdown(largeLibraryNote ? draftContent : selected.content, selected)
+                        : toEditorMarkdown(draftContent, selected)
                     }
                     onChange={(markdown) => {
                       const current = selectedRef.current

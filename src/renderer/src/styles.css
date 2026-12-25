@@ -7804,10 +7804,10 @@ button:disabled {
   outline: 0;
   resize: none;
   background: transparent;
-  color: var(--notes-ink);
-  font-family: var(--font-mono);
-  font-size: 13.5px;
-  line-height: 1.85;
+  color: var(--reading-body, var(--notes-ink));
+  font-family: var(--reading-code-font, var(--font-mono));
+  font-size: 14px;
+  line-height: 1.75;
   tab-size: 2;
   white-space: pre-wrap;
   overflow-y: auto;

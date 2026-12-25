@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'notes-reading.css'), 'utf8')
+const here = dirname(fileURLToPath(import.meta.url))
+const css = readFileSync(join(here, 'notes-reading.css'), 'utf8')
 const colorLines = css.split('\n').filter((line) => /#[0-9a-fA-F]{3,8}\b|\brgba?\(/.test(line))
 const nonTokenColorLines = colorLines.filter((line) => !/^\s*--reading-[a-z0-9-]+:/.test(line))
 
@@ -21,6 +22,18 @@ describe('notes reading design stylesheet', () => {
     expect(css).toContain("[data-theme='night'][data-skin='mist'] .notes-manager")
     expect(css).toContain("[data-skin='fluorite'] .notes-manager")
     expect(css).toContain("[data-theme='night'][data-skin='fluorite'] .notes-manager")
+  })
+
+  it('本地内嵌 IBM Plex Mono 400/500/600，行内代码不依赖系统是否安装', () => {
+    expect(css).toContain("font-family: 'IBM Plex Mono';")
+    expect(css).toContain("src: url('./assets/fonts/ibm-plex-mono-400-latin.woff2') format('woff2');")
+    expect(css).toContain("src: url('./assets/fonts/ibm-plex-mono-500-latin.woff2') format('woff2');")
+    expect(css).toContain("src: url('./assets/fonts/ibm-plex-mono-600-latin.woff2') format('woff2');")
+    for (const weight of [400, 500, 600]) {
+      expect(existsSync(join(here, `assets/fonts/ibm-plex-mono-${weight}-latin.woff2`))).toBe(true)
+      expect(existsSync(join(here, `assets/fonts/ibm-plex-mono-${weight}-latin-ext.woff2`))).toBe(true)
+    }
+    expect(existsSync(join(here, 'assets/fonts/IBM-PLEX-MONO-OFL.txt'))).toBe(true)
   })
 
   it('正文 17px / 无单位行高 29px、段后 14px、正文净宽 700px、标题 32px', () => {
