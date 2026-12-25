@@ -20,15 +20,23 @@ const note: NoteRecord = {
   properties: { status: '进行中' }
 }
 
-describe('NoteInspector 知识面板不再包含纯大纲页签', () => {
-  it('只保留 链接 / 属性 / 历史 三个页签，大纲只在两栏专注阅读出现', () => {
+const outline = [
+  { id: 'outline-0', level: 1 as const, text: '核心修复' },
+  { id: 'outline-1', level: 2 as const, text: '关键证据' }
+]
+
+describe('NoteInspector 知识面板视图', () => {
+  it('保留链接 / 属性 / 大纲 / 历史四个页签，大纲视图复用共用组件与当前章节高亮', () => {
     const html = renderToStaticMarkup(
       React.createElement(NoteInspector, {
         note,
         connections: null,
         connectionsLoading: false,
-        tab: 'links',
+        tab: 'outline',
         onTabChange: () => undefined,
+        outline,
+        activeHeading: 'outline-1',
+        onOutlineSelect: () => undefined,
         history: [],
         historyLoading: false,
         onOpenNote: () => undefined,
@@ -36,12 +44,17 @@ describe('NoteInspector 知识面板不再包含纯大纲页签', () => {
         onRestoreHistory: () => undefined
       })
     )
-    expect(html.match(/role="tab"/g)).toHaveLength(3)
+    expect(html.match(/role="tab"/g)).toHaveLength(4)
     expect(html).toContain('>链接</button>')
     expect(html).toContain('>属性</button>')
+    expect(html).toContain('>大纲</button>')
     expect(html).toContain('>历史</button>')
-    expect(html).not.toContain('>大纲</button>')
-    expect(html).not.toContain('nm-insp__outline')
-    expect(html).not.toContain('还没有大纲')
+    expect(html).toContain('nm-outline__content')
+    expect(html).toContain('本文大纲')
+    expect(html).toContain('核心修复')
+    expect(html).toContain('关键证据')
+    expect(html).toContain('is-h1')
+    expect(html).toContain('is-h2 is-active')
+    expect(html).toContain('aria-current="location"')
   })
 })

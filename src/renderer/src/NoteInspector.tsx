@@ -1,8 +1,9 @@
 import dayjs from 'dayjs'
 import type { NoteConnections, NoteHistoryEntry, NoteRecord } from '../../shared/notes'
+import { NoteOutline, type OutlineItemView } from './NoteOutline'
 import { formatPropertyValue } from './note-workspace'
 
-export type InspectorTab = 'links' | 'properties' | 'history'
+export type InspectorTab = 'links' | 'properties' | 'outline' | 'history'
 
 export interface NoteInspectorProps {
   note: NoteRecord
@@ -10,6 +11,9 @@ export interface NoteInspectorProps {
   connectionsLoading: boolean
   tab: InspectorTab
   onTabChange(tab: InspectorTab): void
+  outline: readonly OutlineItemView[]
+  activeHeading: string
+  onOutlineSelect(item: OutlineItemView): void
   history: readonly NoteHistoryEntry[]
   historyLoading: boolean
   onOpenNote(id: string): void
@@ -21,6 +25,7 @@ export interface NoteInspectorProps {
 const TABS: ReadonlyArray<{ id: InspectorTab; label: string }> = [
   { id: 'links', label: '链接' },
   { id: 'properties', label: '属性' },
+  { id: 'outline', label: '大纲' },
   { id: 'history', label: '历史' }
 ]
 
@@ -30,6 +35,9 @@ export default function NoteInspector({
   connectionsLoading,
   tab,
   onTabChange,
+  outline,
+  activeHeading,
+  onOutlineSelect,
   history,
   historyLoading,
   onOpenNote,
@@ -132,6 +140,11 @@ export default function NoteInspector({
                 <p className="nm-insp__empty">还没有自定义 YAML 属性；已有属性在保存时会原样保留。</p>
               )}
             </section>
+          </div>
+        )}
+        {tab === 'outline' && (
+          <div className="nm-inspector__outline">
+            <NoteOutline items={outline} activeId={activeHeading} onSelect={onOutlineSelect} />
           </div>
         )}
         {tab === 'history' && (

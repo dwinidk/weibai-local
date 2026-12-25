@@ -7140,7 +7140,7 @@ button:disabled {
 }
 
 .nm-main {
-  --notes-gutter: clamp(30px, 5vw, 72px);
+  --notes-gutter: clamp(24px, 3vw, 56px);
 
   display: flex;
   flex-direction: column;
@@ -7156,12 +7156,8 @@ button:disabled {
 
 .nm-doc-head__inner {
   width: 100%;
-  max-width: 800px;
+  max-width: 700px;
   margin: 0 auto;
-}
-
-.notes-manager.is-focus .nm-doc-head__inner {
-  max-width: 820px;
 }
 
 .nm-title {
@@ -7344,12 +7340,8 @@ button:disabled {
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  max-width: 800px;
+  max-width: 700px;
   margin: 0 auto;
-}
-
-.notes-manager.is-focus .nm-doc-foot__inner {
-  max-width: 820px;
 }
 
 .nm-doc-foot span:last-child {
@@ -7774,7 +7766,7 @@ button:disabled {
 .note-editor__lite-bar {
   flex: none;
   width: 100%;
-  max-width: 800px;
+  max-width: 700px;
   margin: 0 auto;
   padding: 8px 12px;
   display: flex;
@@ -7813,7 +7805,7 @@ button:disabled {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 800px;
+  max-width: 700px;
   margin: 0 auto;
   padding: 4px 0 80px;
   border: 0;
@@ -7852,7 +7844,7 @@ button:disabled {
 .note-editor__content {
   flex: 1;
   width: 100%;
-  max-width: 800px;
+  max-width: 700px;
   margin: 0 auto;
   outline: 0;
   color: var(--notes-ink);
@@ -7862,10 +7854,6 @@ button:disabled {
   line-height: 2.05;
   user-select: text;
   word-break: break-word;
-}
-
-.notes-manager.is-focus .note-editor__content {
-  max-width: 820px;
 }
 
 .note-editor__content:focus-visible {

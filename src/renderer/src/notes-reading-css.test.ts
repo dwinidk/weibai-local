@@ -1,0 +1,68 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'notes-reading.css'), 'utf8')
+const colorLines = css.split('\n').filter((line) => /#[0-9a-fA-F]{3,8}\b|\brgba?\(/.test(line))
+const nonTokenColorLines = colorLines.filter((line) => !/^\s*--reading-[a-z0-9-]+:/.test(line))
+
+describe('notes reading design stylesheet', () => {
+  it('颜色只出现在 --reading-* Token 定义中，六套主题均有覆盖', () => {
+    expect(nonTokenColorLines).toEqual([])
+    expect(css).toContain('--reading-page: #F7F7EF;')
+    expect(css).toContain('--reading-outline: #EEF0E7;')
+    expect(css).toContain('--reading-body: #2D372F;')
+    expect(css).toContain("--reading-link: #315F44;")
+    expect(css).toContain('--reading-code-bg: #E9EDE3;')
+    expect(css).toContain('--reading-code-fg: #334C3A;')
+    expect(css).toContain("[data-theme='night'] .notes-manager")
+    expect(css).toContain("[data-skin='mist'] .notes-manager")
+    expect(css).toContain("[data-theme='night'][data-skin='mist'] .notes-manager")
+    expect(css).toContain("[data-skin='fluorite'] .notes-manager")
+    expect(css).toContain("[data-theme='night'][data-skin='fluorite'] .notes-manager")
+  })
+
+  it('正文 17px / 无单位行高 29px、段后 14px、正文净宽 700px、标题 32px', () => {
+    expect(css).toContain('font-size: 17px;')
+    expect(css).toContain('line-height: 1.7059;')
+    expect(css).toContain('margin: 0 0 14px;')
+    expect(css).toContain('max-width: 700px;')
+    expect(css).toContain('font-size: 32px;')
+    expect(css).toContain('letter-spacing: normal;')
+    expect(css).toContain('overflow-wrap: anywhere;')
+  })
+
+  it('H2 22px/32px 无横线、H3 17px/27px、元信息 14px/22px、行内代码 15px', () => {
+    expect(css).toContain('font-size: 22px;')
+    expect(css).toContain('line-height: 1.4545;')
+    expect(css).toContain('font-size: 17px;')
+    expect(css).toContain('line-height: 1.5882;')
+    expect(css).toContain('font-size: 14px;')
+    expect(css).toContain('line-height: 1.5714;')
+    expect(css).toContain('font-size: 15px;')
+    expect(css).toContain('--reading-code-font: "IBM Plex Mono"')
+  })
+
+  it('列表条目间距 8px、续行与文字对齐；隐藏重复 H1；行内双链轻量化', () => {
+    expect(css).toContain('.nm-duplicate-title')
+    expect(css).toContain('display: none;')
+    expect(css).toContain('li + li')
+    expect(css).toContain('margin-top: 8px;')
+    expect(css).toContain('ul > li::before')
+    expect(css).toContain('font-size: inherit;')
+    expect(css).toContain('.nm-wikilink')
+    expect(css).toContain('text-decoration: underline;')
+  })
+
+  it('大纲 44px 点击区、两行标题、当前章节浅绿底与 2px 定位线，并保护四栏空间', () => {
+    expect(css).toContain('min-height: 44px;')
+    expect(css).toContain('-webkit-line-clamp: 2;')
+    expect(css).toContain('white-space: normal;')
+    expect(css).toContain('var(--reading-outline-active-bg)')
+    expect(css).toContain('width: 2px;')
+    expect(css).toContain('@media (max-width: 1599px)')
+    expect(css).toContain(".notes-manager[data-note-layout='inspect'] .nm-sidebar,")
+    expect(css).toContain('display: none !important;')
+  })
+})

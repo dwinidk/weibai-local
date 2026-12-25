@@ -55,9 +55,8 @@ describe('notes knowledge workspace stylesheet', () => {
     expect(baseStyles).not.toContain('nm-focus-btn')
   })
 
-  it('知识面板只保留三个页签，移除纯大纲视图样式', () => {
-    expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr));')
-    expect(css).not.toContain('repeat(4, minmax(0, 1fr))')
+  it('知识面板恢复四个页签等宽布局，大纲复用共用组件而非旧纯大纲样式', () => {
+    expect(css).toContain('grid-template-columns: repeat(4, minmax(0, 1fr));')
     expect(css).not.toContain('.nm-insp__outline')
   })
 

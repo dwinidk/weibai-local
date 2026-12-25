@@ -3,6 +3,7 @@ import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import {
   defaultValueCtx,
   Editor,
+  editorViewCtx,
   editorViewOptionsCtx,
   remarkStringifyOptionsCtx,
   rootCtx
@@ -25,10 +26,12 @@ import {
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
 import { wikilinkTargetAtOffset } from '../../shared/note-links'
+import { isDuplicateLeadingTitle } from './note-reading'
 import { createMilkdownClipboardHandlers } from './milkdown-clipboard'
 
 interface NoteEditorProps {
   noteId: string
+  noteTitle: string
   initialMarkdown: string
   syncToken: string
   onChange(markdown: string): void
@@ -47,6 +50,7 @@ export default function NoteEditor(props: NoteEditorProps) {
 
 function EditorSurface({
   noteId,
+  noteTitle,
   initialMarkdown,
   syncToken,
   onChange,
@@ -60,6 +64,8 @@ function EditorSurface({
   onErrorRef.current = onError
   const noteIdRef = useRef(noteId)
   noteIdRef.current = noteId
+  const noteTitleRef = useRef(noteTitle)
+  noteTitleRef.current = noteTitle
   const initialMarkdownRef = useRef(initialMarkdown)
   initialMarkdownRef.current = initialMarkdown
   const onReadyRef = useRef(onReady)
@@ -104,6 +110,7 @@ function EditorSurface({
       .use(clipboard)
       .use(cursor)
       .use(placeholderPlugin)
+      .use(createDuplicateTitlePlugin(() => noteTitleRef.current))
       .use(createWikilinkPlugin(() => onOpenWikilinkRef.current))
       .use(listener)
       .config((ctx) => {
@@ -122,6 +129,17 @@ function EditorSurface({
     if (loading) return
     onReadyRef.current?.()
   }, [loading])
+
+  // 标题在独立输入框中修改时，通知 ProseMirror 重新计算首个 H1 的重复标题装饰。
+  useEffect(() => {
+    if (loading) return
+    const editor = get()
+    if (!editor) return
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      view?.dispatch(view.state.tr)
+    })
+  }, [noteTitle, loading, get])
 
   useEffect(() => {
     if (loading || lastTokenRef.current === syncToken) return
@@ -353,6 +371,34 @@ function createWikilinkPlugin(getHandler: () => ((target: string) => void) | und
             event.preventDefault()
             getHandler()?.(target)
             return true
+          }
+        }
+      })
+  )
+}
+
+function createDuplicateTitlePlugin(getTitle: () => string) {
+  return $prose(
+    () =>
+      new Plugin({
+        props: {
+          decorations(state) {
+            const title = getTitle()
+            if (!title.trim()) return null
+            let offset = 0
+            for (let index = 0; index < state.doc.childCount; index += 1) {
+              const node = state.doc.child(index)
+              if (node.type.name === 'heading' && Number(node.attrs.level) === 1) {
+                if (!isDuplicateLeadingTitle(title, node.textContent)) return null
+                return DecorationSet.create(state.doc, [
+                  Decoration.node(offset, offset + node.nodeSize, {
+                    class: 'nm-duplicate-title'
+                  })
+                ])
+              }
+              offset += node.nodeSize
+            }
+            return null
           }
         }
       })

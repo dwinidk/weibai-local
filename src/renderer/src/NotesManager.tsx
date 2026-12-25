@@ -48,6 +48,8 @@ import { useNotes } from './useNotes'
 import { readDeviceProfile } from '../../shared/device-profile'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
 import NoteGraph from './NoteGraph'
+import { NoteOutline, type OutlineItemView } from './NoteOutline'
+import { normalizeOutlineEntries } from './note-reading'
 import { NoteLayoutToggle } from './NoteLayoutToggle'
 import {
   LAYOUT_MOTION,
@@ -65,6 +67,7 @@ import {
   buildTagCounts
 } from './note-workspace'
 import './notes-knowledge.css'
+import './notes-reading.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
@@ -224,7 +227,7 @@ export default function NotesManager({
   const handledInitialRef = useRef(false)
   const focusTitleRef = useRef(false)
   const requestHandlerRef = useRef<(request: NotesManagerRequest) => void>(() => undefined)
-  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
   const topbarMaximizedRef = useRef(false)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
@@ -252,6 +255,7 @@ export default function NotesManager({
   const layoutIconRef = useRef<HTMLSpanElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const focusMode = layout === 'focus'
+  const outlineVisible = layout === 'focus' || (layout === 'inspect' && inspectorTab === 'outline')
 
   const notes = data?.notes ?? []
   const folders = data?.folders ?? []
@@ -977,6 +981,24 @@ export default function NotesManager({
     setEditorReadyEpoch((value) => value + 1)
   }, [])
 
+  /** 标题改为自动增高的 textarea：长中英混排标题自然换行，不横向滚动、不省略。 */
+  const resizeTitleInput = useCallback(() => {
+    const element = titleInputRef.current
+    if (!element) return
+    element.style.height = 'auto'
+    element.style.height = `${element.scrollHeight}px`
+  }, [])
+
+  useLayoutEffect(() => {
+    resizeTitleInput()
+  }, [draftTitle, selected?.id, editorEpoch, layout, resizeTitleInput])
+
+  useEffect(() => {
+    const onResize = (): void => resizeTitleInput()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [resizeTitleInput])
+
   const collectOutline = useCallback(() => {
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
     if (!surface) {
@@ -986,13 +1008,20 @@ export default function NotesManager({
     const nodes = surface.querySelectorAll<HTMLElement>(
       '.note-editor__content h1, .note-editor__content h2, .note-editor__content h3'
     )
-    const items: OutlineItem[] = []
+    const headings: Array<{ text: string; rawLevel: 1 | 2 | 3; el: HTMLElement }> = []
     nodes.forEach((el) => {
       const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
       if (!text) return
-      const level = Math.min(3, Number(el.tagName.charAt(1))) as 1 | 2 | 3
-      items.push({ id: `outline-${items.length}`, level, text, el })
+      const rawLevel = Math.min(3, Number(el.tagName.charAt(1))) as 1 | 2 | 3
+      headings.push({ text, rawLevel, el })
     })
+    const normalized = normalizeOutlineEntries(headings, titleRef.current)
+    const items: OutlineItem[] = normalized.map((heading, index) => ({
+      id: `outline-${index}`,
+      level: heading.level,
+      text: heading.text,
+      el: heading.el
+    }))
     setOutline(items)
   }, [])
 
@@ -1118,9 +1147,10 @@ export default function NotesManager({
     scrollAnimRef.current = requestAnimationFrame(step)
   }
 
-  function handleOutlineSelect(item: OutlineItem): void {
+  function handleOutlineSelect(view: OutlineItemView): void {
+    const item = outline.find((entry) => entry.id === view.id)
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
-    if (!surface || !item.el.isConnected) return
+    if (!surface || !item || !item.el.isConnected) return
     const offset =
       item.el.getBoundingClientRect().top -
       surface.getBoundingClientRect().top +
@@ -1137,7 +1167,7 @@ export default function NotesManager({
   }
 
   useEffect(() => {
-    if (layout !== 'focus' || graphOpen) {
+    if (!outlineVisible || graphOpen) {
       setOutline([])
       setActiveHeading('')
       return
@@ -1147,16 +1177,16 @@ export default function NotesManager({
     return () => {
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current)
     }
-  }, [layout, graphOpen, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [outlineVisible, layout, inspectorTab, graphOpen, draftTitle, draftContent, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (layout !== 'focus' || graphOpen || !selected) return
+    if (!outlineVisible || graphOpen || !selected) return
     const timers = [setTimeout(collectOutline, 120), setTimeout(collectOutline, 500)]
     return () => timers.forEach((timer) => clearTimeout(timer))
-  }, [layout, graphOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
+  }, [outlineVisible, graphOpen, selected?.id, editorEpoch, editorReadyEpoch, collectOutline])
 
   useEffect(() => {
-    if (layout !== 'focus' || graphOpen || outline.length === 0) return
+    if (!outlineVisible || graphOpen || outline.length === 0) return
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
     if (!surface) return
     let frame = 0
@@ -1188,7 +1218,7 @@ export default function NotesManager({
       surface.removeEventListener('scroll', onScroll)
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [layout, graphOpen, outline, selected?.id])
+  }, [outlineVisible, graphOpen, outline, selected?.id])
 
   useEffect(() => {
     return () => {
@@ -1704,9 +1734,10 @@ export default function NotesManager({
             <>
               <div className="nm-doc-head">
                 <div className="nm-doc-head__inner">
-                  <input
+                  <textarea
                     ref={titleInputRef}
                     className="nm-title"
+                    rows={1}
                     value={draftTitle}
                     readOnly={Boolean(externalDoc)}
                     title={
@@ -1717,6 +1748,12 @@ export default function NotesManager({
                     aria-label="笔记标题"
                     onChange={(event) => markDirty(event.target.value, contentRef.current)}
                     onBlur={() => void saveNow()}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        event.currentTarget.blur()
+                      }
+                    }}
                   />
                   <div className="nm-doc-meta">
                     <span>{saveText}</span>
@@ -1845,6 +1882,7 @@ export default function NotesManager({
                 <Suspense fallback={<div className="note-editor note-editor--loading" aria-hidden="true" />}>
                   <NoteEditor
                     noteId={selected.id}
+                    noteTitle={draftTitle}
                     syncToken={`${selected.id}:${editorEpoch}`}
                     initialMarkdown={
                       externalDoc
@@ -1910,39 +1948,11 @@ export default function NotesManager({
         >
           {focusMode ? (
             <div className="nm-outline__inner">
-              <div className="nm-outline__head">
-                <span>本文大纲</span>
-                {outline.length > 0 && (
-                  <span className="nm-outline__count">{outline.length}</span>
-                )}
-              </div>
-              {outline.length === 0 ? (
-                <div className="nm-outline__empty">
-                  <p className="nm-outline__empty-title">还没有大纲</p>
-                  <p className="nm-outline__empty-hint">
-                    添加标题后，
-                    <br />
-                    大纲会自动出现在这里。
-                  </p>
-                </div>
-              ) : (
-                <nav className="nm-outline__list" aria-label="本文大纲">
-                  {outline.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`nm-outline__item is-h${item.level}${
-                        activeHeading === item.id ? ' is-active' : ''
-                      }`}
-                      aria-current={activeHeading === item.id ? 'location' : undefined}
-                      title={item.text}
-                      onClick={() => handleOutlineSelect(item)}
-                    >
-                      {item.text}
-                    </button>
-                  ))}
-                </nav>
-              )}
+              <NoteOutline
+                items={outline}
+                activeId={activeHeading}
+                onSelect={handleOutlineSelect}
+              />
             </div>
           ) : selected ? (
             <NoteInspector
@@ -1951,6 +1961,9 @@ export default function NotesManager({
               connectionsLoading={connectionsLoading}
               tab={inspectorTab}
               onTabChange={setInspectorTab}
+              outline={outline}
+              activeHeading={activeHeading}
+              onOutlineSelect={handleOutlineSelect}
               history={history}
               historyLoading={historyLoading}
               onOpenNote={(id) => void selectNote(id)}
