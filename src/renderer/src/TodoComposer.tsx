@@ -211,6 +211,10 @@ export default function TodoComposer({
   const [recurrenceInterval, setRecurrenceInterval] = useState(
     () => editingTask?.recurrence?.interval ?? 1
   )
+  // 这个快速编辑面板不提供星期选择器；保存时保留既有 weekdays，避免改标题 / 间隔时把规则悄悄降级为「每周同一天」。
+  const preservedRecurrenceWeekdays = useRef(
+    editingTask?.recurrence?.frequency === 'weekly' ? [...(editingTask.recurrence.weekdays ?? [])] : []
+  ).current
   const [eventStart, setEventStart] = useState<Clock>(() =>
     editingEvent
       ? clockFromTimestamp(editingEvent.startAt)
@@ -273,7 +277,13 @@ export default function TodoComposer({
   const reminderInvalid = remindEnabled && remindInput !== '' && reminderAt === undefined
   const recurrence: TodoRecurrence | undefined =
     kind === 'task' && recurrenceFrequency !== ''
-      ? { frequency: recurrenceFrequency, interval: recurrenceInterval }
+      ? {
+          frequency: recurrenceFrequency,
+          interval: recurrenceInterval,
+          ...(recurrenceFrequency === 'weekly' && preservedRecurrenceWeekdays.length > 0
+            ? { weekdays: [...preservedRecurrenceWeekdays] }
+            : {})
+        }
       : undefined
   const eventInvalid = kind === 'event' && endAt <= startAt
   const titleInvalid = attempted && title.trim() === ''

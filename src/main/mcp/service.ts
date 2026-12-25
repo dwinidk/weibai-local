@@ -102,6 +102,7 @@ export class McpService {
   private readonly lazyTools: boolean
   private persistChain: Promise<void> = Promise.resolve()
   private disposed = false
+  private starting: Promise<McpState> | null = null
 
   private constructor(private readonly options: McpServiceOptions) {
     this.statePath = join(options.dataDir, 'mcp-state.json')
@@ -133,7 +134,18 @@ export class McpService {
   }
 
   async start(): Promise<McpState> {
+    if (this.starting) return this.starting
     if (this.httpServer !== null || this.disposed) return this.state()
+    const starting = this.startInternal()
+    this.starting = starting
+    try {
+      return await starting
+    } finally {
+      if (this.starting === starting) this.starting = null
+    }
+  }
+
+  private async startInternal(): Promise<McpState> {
     // 启动前清掉上一次进程可能遗留的连接描述，避免启动失败时仍留下过期端口。
     await removeFile(this.connectionPath)
     try {
@@ -158,6 +170,7 @@ export class McpService {
   }
 
   async retry(): Promise<McpState> {
+    if (this.starting) return this.starting
     if (this.status !== 'error' || this.disposed) return this.state()
     await this.stopHttp()
     return this.start()
@@ -537,21 +550,32 @@ function listenOnFreePort(server: http.Server, startPort: number, attempts: numb
   return new Promise((resolve, reject) => {
     let port = startPort
     let remaining = attempts
+    let settled = false
 
     const tryListen = (): void => {
-      const onError = (err: NodeJS.ErrnoException): void => {
+      const cleanup = (): void => {
+        server.off('error', onError)
         server.off('listening', onListening)
+      }
+      const onError = (err: NodeJS.ErrnoException): void => {
+        cleanup()
+        if (settled) return
         if (err.code === 'EADDRINUSE' && remaining > 0) {
           remaining -= 1
-          port += 1
+          // 0 表示让系统分配任意可用端口；重试时不能改成从 1 开始监听。
+          port = startPort === 0 ? 0 : port + 1
           tryListen()
           return
         }
+        settled = true
         reject(err)
       }
       const onListening = (): void => {
-        server.off('error', onError)
-        resolve(port)
+        cleanup()
+        if (settled) return
+        settled = true
+        const address = server.address()
+        resolve(typeof address === 'object' && address !== null ? address.port : port)
       }
       server.once('error', onError)
       server.once('listening', onListening)

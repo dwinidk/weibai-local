@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { realpath } from 'node:fs/promises'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExternalDocStore } from './external-docs'
 
 let dir: string
@@ -73,6 +73,43 @@ describe('ExternalDocStore', () => {
       store.save({ id: doc.id, content: '未白里的草稿', baseUpdatedAt: doc.updatedAt })
     ).rejects.toThrow('外部修改')
     expect(await readFile(file, 'utf8')).toBe('外部改写的内容')
+  })
+
+  it('同一文档的并发保存按顺序校验版本，只允许一个基于旧版本的保存成功', async () => {
+    const file = join(docsDir, 'concurrent.md')
+    await writeFile(file, '# 初始版本', 'utf8')
+    const doc = await store.open(file)
+    await delay(20)
+    const results = await Promise.allSettled([
+      store.save({ id: doc.id, content: '# 保存 A', baseUpdatedAt: doc.updatedAt }),
+      store.save({ id: doc.id, content: '# 保存 B', baseUpdatedAt: doc.updatedAt })
+    ])
+    const fulfilled = results.filter((item) => item.status === 'fulfilled')
+    const rejected = results.filter((item) => item.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason.message).toContain('外部修改')
+    const winner = (fulfilled[0] as PromiseFulfilledResult<{ content: string }>).value
+    expect(await readFile(file, 'utf8')).toBe(winner.content)
+  })
+
+  it('同一毫秒内连续保存不会覆盖上一份历史快照', async () => {
+    const file = join(docsDir, 'history-same-ms.md')
+    await writeFile(file, '初始内容', 'utf8')
+    const doc = await store.open(file)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    try {
+      const first = await store.save({ id: doc.id, content: '第一版内容', baseUpdatedAt: doc.updatedAt })
+      const second = await store.save({ id: doc.id, content: '第二版内容', baseUpdatedAt: first.updatedAt })
+      expect(second.content).toBe('第二版内容')
+    } finally {
+      clock.mockRestore()
+    }
+    const historyDir = join(dir, 'data', 'external-history', doc.id)
+    const files = (await readdir(historyDir)).filter((name) => name.endsWith('.md')).sort()
+    expect(files).toHaveLength(2)
+    const snapshots = await Promise.all(files.map((name) => readFile(join(historyDir, name), 'utf8')))
+    expect(snapshots.sort()).toEqual(['初始内容', '第一版内容'])
   })
 
   it('保存时保留 frontmatter、BOM 与 CRLF 换行风格', async () => {

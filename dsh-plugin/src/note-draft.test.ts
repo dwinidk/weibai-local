@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
+import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, reconcileSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
 
 function installSessionStorage() {
   const values = new Map<string, string>()
@@ -14,6 +14,33 @@ function installSessionStorage() {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+describe('reconcileSavedNoteDraft', () => {
+  it('草稿未变时采用服务端规范化后的标题与正文', () => {
+    const sent = { title: '标题', content: '正文' }
+    const saved = { title: '标题', content: '正文\n' }
+    expect(reconcileSavedNoteDraft({ title: '  标题  ', content: '正文' }, sent, saved)).toEqual({
+      applySaved: true,
+      title: '标题',
+      content: '正文\n'
+    })
+  })
+
+  it('保存期间又改了标题或正文时保留新草稿', () => {
+    const sent = { title: '标题', content: '正文' }
+    const saved = { title: '标题', content: '正文' }
+    expect(reconcileSavedNoteDraft({ title: '新标题', content: '正文' }, sent, saved)).toEqual({
+      applySaved: false,
+      title: '新标题',
+      content: '正文'
+    })
+    expect(reconcileSavedNoteDraft({ title: '标题', content: '新正文' }, sent, saved)).toEqual({
+      applySaved: false,
+      title: '标题',
+      content: '新正文'
+    })
+  })
 })
 
 describe('unsaved note draft', () => {

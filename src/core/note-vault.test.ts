@@ -400,6 +400,41 @@ describe('NoteVault', () => {
     expect(raw).toContain(`id: ${meta!.id}`)
   })
 
+  it('识别带 UTF-8 BOM 的既有笔记，保存后不把旧 frontmatter 留在正文', async () => {
+    const original = [
+      '\uFEFF---',
+      'id: nt_bomnote1',
+      'title: "BOM 笔记"',
+      'created: 2026-12-20T00:00:00.000Z',
+      'updated: 2026-12-20T00:00:00.000Z',
+      'tags: [兼容]',
+      'status: active',
+      '---',
+      '# BOM 笔记',
+      '',
+      '正文 #原标签'
+    ].join('\n')
+    await writeFile(join(vault.vaultPath(), 'bom.md'), original, 'utf8')
+    await vault.dispose()
+    vault = new NoteVault(dir)
+    await vault.init()
+
+    const meta = vault.listMeta().find((item) => item.file === 'bom.md')
+    expect(meta?.id).toBe('nt_bomnote1')
+    expect(meta?.title).toBe('BOM 笔记')
+    expect(meta?.tags).toEqual(['兼容', '原标签'])
+    expect(vault.get('nt_bomnote1')?.properties).toMatchObject({ status: 'active' })
+
+    const updated = await vault.update({ id: 'nt_bomnote1', content: '# BOM 笔记\n\n新正文' })
+    const raw = await readFile(join(vault.vaultPath(), updated.file), 'utf8')
+    const closing = raw.indexOf('\n---\n')
+    expect(closing).toBeGreaterThan(0)
+    const body = raw.slice(closing + 5)
+    expect(body).toBe('# BOM 笔记\n\n新正文')
+    expect(body).not.toContain('id: nt_bomnote1')
+    expect(body).not.toContain('status: active')
+  })
+
   it('属性补丁可更新和删除用户属性，拒绝写入保留键或非法值', async () => {
     const note = await vault.create({ title: '属性测试', content: '正文' })
     const first = await vault.update({
@@ -696,6 +731,21 @@ describe('NoteVault', () => {
     await expect(vault.restoreHistory(note.id, 'abc.md')).rejects.toThrow(/不合法/)
     await expect(vault.restoreHistory(note.id, '9999999999999.md')).rejects.toThrow(/不存在/)
     await expect(vault.restoreHistory('missing-id', oldest.file)).rejects.toThrow(/笔记不存在/)
+  })
+
+  it('恢复历史前若笔记已在外部修改，拒绝覆盖并保留外部版本', async () => {
+    const note = await vault.create({ title: '历史冲突', content: '版本零' })
+    await vault.update({ id: note.id, content: '版本一' })
+    const history = await vault.listHistory(note.id)
+    const oldest = history[history.length - 1]!
+    const file = join(vault.vaultPath(), note.file)
+    const raw = await readFile(file, 'utf8')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await writeFile(file, raw.replace('版本一', '外部编辑器写入'), 'utf8')
+
+    await expect(vault.restoreHistory(note.id, oldest.file)).rejects.toBeInstanceOf(NoteConflictError)
+    expect(await readFile(file, 'utf8')).toContain('外部编辑器写入')
+    expect(vault.get(note.id)?.content).toBe('外部编辑器写入')
   })
 
   it('历史快照最多保留最近 20 份', async () => {

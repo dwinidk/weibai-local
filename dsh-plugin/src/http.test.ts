@@ -253,4 +253,22 @@ describe('weibai api for DSH sidebar', () => {
     expect(after.data.todos).toHaveLength(1)
   })
 
+  it('未知内部错误返回通用消息，不向客户端泄露绝对路径', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'weibai-api-error-'))
+    roots.push(root)
+    const runtime = new WeibaiRuntime({ dataDir: root })
+    runtimes.push(runtime)
+    runtime.getVault = async () => {
+      throw new Error('EACCES: open C:\\Users\\private\\vault\\secret.md')
+    }
+    const handler = createWeibaiApiHandler(runtime)
+    const server = createServer((req, res) => { void handler(req, res) })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    const result = await requestJson(`http://127.0.0.1:${address.port}/weibai-api/notes/nt_missing`)
+    expect(result.status).toBe(500)
+    expect(result.data.error).toBe('内部错误')
+  })
 })

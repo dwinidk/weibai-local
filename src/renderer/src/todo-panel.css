@@ -23,7 +23,6 @@
   --tp-sub: #66716c;
   --tp-muted: #6c7772;
   --tp-border: #d9d4c6;
-  --tp-border-strong: #cbc6ba;
   --tp-dashed: #cbc6ba;
   --tp-separator: #d9d4c6;
   --tp-nav-bg: #eeeadf;
@@ -125,7 +124,6 @@
   --tp-sub: #a7b0aa;
   --tp-muted: #a7b0aa;
   --tp-border: #3a4540;
-  --tp-border-strong: #46514c;
   --tp-dashed: #46514c;
   --tp-separator: #3a4540;
   --tp-nav-bg: #2b3430;
@@ -202,7 +200,6 @@
   --tp-sub: #667b84;
   --tp-muted: #667b84;
   --tp-border: rgb(88 116 130 / 18%);
-  --tp-border-strong: rgb(84 116 129 / 22%);
   --tp-dashed: rgb(76 109 123 / 28%);
   --tp-separator: rgb(76 109 123 / 16%);
   --tp-nav-bg: rgb(184 207 218 / 46%);
@@ -290,7 +287,6 @@
   --tp-sub: #9fb0b6;
   --tp-muted: #91a4ac;
   --tp-border: rgb(170 205 214 / 14%);
-  --tp-border-strong: rgb(179 211 217 / 18%);
   --tp-dashed: rgb(164 197 205 / 24%);
   --tp-separator: rgb(170 205 214 / 12%);
   --tp-nav-bg: rgb(106 143 154 / 24%);
@@ -367,7 +363,6 @@
   --tp-sub: #4f624d;
   --tp-muted: #50614e;
   --tp-border: #c9d4c3;
-  --tp-border-strong: #c3cfbb;
   --tp-dashed: #adbca6;
   --tp-separator: #d6dfcf;
   --tp-nav-bg: #dce4d5;
@@ -455,7 +450,6 @@
   --tp-sub: #b3b9af;
   --tp-muted: #a1a69c;
   --tp-border: rgb(219 226 212 / 14%);
-  --tp-border-strong: rgb(223 230 216 / 18%);
   --tp-dashed: rgb(222 229 215 / 22%);
   --tp-separator: rgb(222 229 215 / 13%);
   --tp-nav-bg: #383c36;
@@ -1221,26 +1215,6 @@ textarea.tp-field {
   color: var(--tp-ink);
 }
 
-.tp-form {
-  display: grid;
-  gap: 12px;
-}
-
-.tp-label {
-  display: grid;
-  gap: 4px;
-  color: var(--tp-ink);
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.tp-label-note {
-  color: var(--tp-sub);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.5;
-}
-
 .tp-dialog-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1251,23 +1225,6 @@ textarea.tp-field {
 
 .tp-dialog-actions--confirm {
   margin-top: 16px;
-}
-
-.tp-danger-link {
-  margin-right: auto;
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--tp-radius-sm);
-  background: transparent;
-  color: var(--tp-danger);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.tp-danger-link:hover {
-  background: var(--tp-danger-soft);
 }
 
 .tp-save-btn {
@@ -1438,26 +1395,6 @@ textarea.tp-field {
 
 .tp-remove-date:disabled {
   display: none;
-}
-
-.tp-editor-trash-btn {
-  margin-top: 12px;
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--tp-radius-sm);
-  background: transparent;
-  color: var(--tp-danger);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.tp-editor-trash-btn:hover {
-  background: var(--tp-danger-soft);
 }
 
 .tp-editor-footer {

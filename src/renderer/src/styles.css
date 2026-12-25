@@ -41,8 +41,6 @@
   --status-waiting-soft: #f3eddf;
   --status-success: #6f9184;
   --status-success-soft: rgb(111 145 132 / 12%);
-  --status-completed: #86928d;
-  --status-cancelled: #9a9f9a;
 
   --red: var(--status-danger);
   --red-soft: var(--status-danger-soft);
@@ -50,7 +48,6 @@
   --amber: var(--status-waiting);
   --amber-soft: var(--status-waiting-soft);
 
-  --strip-bg: #f2eee3;
 
   --workspace-accent: #536c63;
   --brand-separator: #a3a49e;
@@ -59,8 +56,6 @@
   --tile-docked-bg: #f2eee3;
   --tile-docked-text: #40534c;
   --tile-docked-border: rgb(38 49 46 / 18%);
-  --tile-progress-track: #d8d4ca;
-  --tile-progress-fill: #5d776e;
   --tile-floating-bg: #405a51;
   --tile-floating-text: #f7f4eb;
   --tile-floating-border: rgb(255 255 255 / 40%);
@@ -150,7 +145,6 @@
   --primary-hover: #48696d;
   --on-primary: #ffffff;
 
-  --strip-bg: rgb(240 248 251 / 86%);
 
   --workspace-accent: #547c80;
   --brand-separator: #9aa9b0;
@@ -159,8 +153,6 @@
   --tile-docked-bg: rgb(246 251 253 / 90%);
   --tile-docked-text: #3f6268;
   --tile-docked-border: rgb(255 255 255 / 70%);
-  --tile-progress-track: rgb(76 109 123 / 16%);
-  --tile-progress-fill: #6f9898;
   --tile-floating-bg: #719a9a;
   --tile-floating-text: #f5fbfb;
   --tile-floating-border: rgb(255 255 255 / 55%);
@@ -175,13 +167,11 @@
   --mist-ink: #263640;
   --mist-muted: #6e8089;
   --mist-accent: #5c8183;
-  --mist-accent-secondary: #66869b;
   --mist-panel-a: rgb(250 253 254 / 92%);
   --mist-panel-b: rgb(225 238 243 / 87%);
   --mist-panel-c: rgb(222 224 240 / 82%);
   --mist-line: rgb(88 116 130 / 18%);
   --mist-highlight: rgb(255 255 255 / 72%);
-  --mist-shadow: rgb(43 71 83 / 20%);
 
   /* 笔记域 tokens — design/notes-ui-spec-1.1.0.md §16 */
   --notes-surface: rgb(235 244 247 / 72%);
@@ -263,8 +253,6 @@
   --status-waiting-soft: #3b3325;
   --status-success: #8aa398;
   --status-success-soft: rgb(138 163 152 / 14%);
-  --status-completed: #79857f;
-  --status-cancelled: #69746f;
 
   --red: var(--status-danger);
   --red-soft: var(--status-danger-soft);
@@ -272,7 +260,6 @@
   --amber: var(--status-waiting);
   --amber-soft: var(--status-waiting-soft);
 
-  --strip-bg: #27312d;
 
   --workspace-accent: #9aafa6;
   --brand-separator: #65716b;
@@ -281,8 +268,6 @@
   --tile-docked-bg: #27312d;
   --tile-docked-text: #d9ded9;
   --tile-docked-border: #425049;
-  --tile-progress-track: #46514c;
-  --tile-progress-fill: #8aa398;
   --tile-floating-bg: #789187;
   --tile-floating-text: #18211d;
   --tile-floating-border: rgb(220 232 227 / 25%);
@@ -352,7 +337,6 @@
   --primary-hover: #97bfbd;
   --on-primary: #152429;
 
-  --strip-bg: rgb(26 41 49 / 90%);
 
   --workspace-accent: #9bc0bd;
   --brand-separator: #5f737a;
@@ -361,8 +345,6 @@
   --tile-docked-bg: rgb(34 52 61 / 94%);
   --tile-docked-text: #d4e4e6;
   --tile-docked-border: rgb(202 226 231 / 13%);
-  --tile-progress-track: rgb(170 205 214 / 16%);
-  --tile-progress-fill: #8fb7b5;
   --tile-floating-bg: #8fb6b2;
   --tile-floating-text: #152429;
   --tile-floating-border: rgb(220 236 238 / 25%);
@@ -377,13 +359,11 @@
   --mist-ink: #dce8eb;
   --mist-muted: #91a4ac;
   --mist-accent: #8fb7b5;
-  --mist-accent-secondary: #7c91aa;
   --mist-panel-a: rgb(35 53 61 / 92%);
   --mist-panel-b: rgb(23 41 49 / 88%);
   --mist-panel-c: rgb(34 35 57 / 85%);
   --mist-line: rgb(170 205 214 / 14%);
   --mist-highlight: rgb(255 255 255 / 8%);
-  --mist-shadow: rgb(0 0 0 / 38%);
 
   /* 笔记域 tokens — design/notes-ui-spec-1.1.0.md §16.3 */
   --notes-surface: rgb(20 32 38 / 82%);
@@ -447,7 +427,6 @@
   --primary-hover: #262923;
   --on-primary: #f3f4eb;
 
-  --strip-bg: #30332f;
 
   --workspace-accent: #697164;
   --brand-separator: #858a82;
@@ -456,8 +435,6 @@
   --tile-docked-bg: #30332f;
   --tile-docked-text: #f0f2e8;
   --tile-docked-border: rgb(255 255 255 / 14%);
-  --tile-progress-track: #555a53;
-  --tile-progress-fill: #e4f34a;
   --tile-floating-bg: #e4f34a;
   --tile-floating-text: #242721;
   --tile-floating-border: rgb(44 48 41 / 20%);
@@ -545,7 +522,6 @@
   --primary-hover: #e7f55c;
   --on-primary: #20231e;
 
-  --strip-bg: #30332f;
 
   --workspace-accent: #afb7a5;
   --brand-separator: #5c625a;
@@ -554,8 +530,6 @@
   --tile-docked-bg: #30332f;
   --tile-docked-text: #f0f2e8;
   --tile-docked-border: rgb(255 255 255 / 12%);
-  --tile-progress-track: #555a53;
-  --tile-progress-fill: #dceb45;
   --tile-floating-bg: #dceb45;
   --tile-floating-text: #20231e;
   --tile-floating-border: rgb(240 243 233 / 22%);

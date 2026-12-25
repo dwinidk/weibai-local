@@ -30,10 +30,19 @@ export function nextRecurrenceTime(anchor: number, recurrence: TodoRecurrence): 
     return addMonthsClamped(anchor, interval)
   }
   if (recurrence.weekdays && recurrence.weekdays.length > 0) {
-    const allowed = new Set(recurrence.weekdays)
-    for (let offset = 1; offset <= 7; offset += 1) {
-      const candidate = addDays(anchor, offset)
-      if (allowed.has(isoWeekday(new Date(candidate)))) return candidate
+    const allowed = [...new Set(recurrence.weekdays)]
+      .filter((day) => Number.isInteger(day) && day >= 1 && day <= 7)
+      .sort((a, b) => a - b)
+    if (allowed.length > 0) {
+      const anchorWeekday = isoWeekday(new Date(anchor))
+      // 同一活跃周内先取后续允许星期；跨到下一个周期时按 interval 整周跳跃。
+      const laterThisWeek = allowed.find((day) => day > anchorWeekday)
+      if (laterThisWeek !== undefined) {
+        return addDays(anchor, laterThisWeek - anchorWeekday)
+      }
+      const daysToNextMonday = 8 - anchorWeekday
+      const daysToFirstAllowed = allowed[0]! - 1
+      return addDays(anchor, daysToNextMonday + (interval - 1) * 7 + daysToFirstAllowed)
     }
   }
   return addDays(anchor, interval * 7)

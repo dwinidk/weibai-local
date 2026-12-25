@@ -40,6 +40,12 @@ async function freePort(): Promise<number> {
   })
 }
 
+function listeningPort(server: Server): number {
+  const address = server.address()
+  if (typeof address === 'object' && address !== null) return address.port
+  throw new Error('测试监听端口未就绪')
+}
+
 async function occupy(port: number): Promise<Server> {
   return new Promise((resolve, reject) => {
     const server = createServer()
@@ -122,11 +128,11 @@ describe('McpService', () => {
   it(
     '启动后要求密钥，首次调用切换到已连接并可增删改查',
     async () => {
-      const port = await freePort()
-      const { service, events, dataDir } = await setup(port)
+      const { service, events, dataDir } = await setup(0)
       const state = await service.start()
       expect(state.status).toBe('ready')
-      expect(state.port).toBe(port)
+      expect(state.port).toBeGreaterThan(0)
+      const port = state.port!
 
       const base = `http://127.0.0.1:${port}/mcp`
       expect((await fetch(base, { method: 'GET' })).status).toBe(401)
@@ -192,9 +198,9 @@ describe('McpService', () => {
   it(
     '工具面分层：常驻热集、search_tools / call_tool 与 platform_info',
     async () => {
-      const port = await freePort()
-      const { service } = await setup(port, 5, undefined, { vault: true })
-      await service.start()
+      const { service } = await setup(0, 5, undefined, { vault: true })
+      const started = await service.start()
+      const port = started.port!
       const client = new Client({ name: 'toolface-test', version: '0.1.0' })
       cleanups.push(async () => {
         await client.close().catch(() => undefined)
@@ -320,9 +326,9 @@ describe('McpService', () => {
   it(
     '笔记知识工具：标签、属性、连接、图谱、结构化搜索与冲突保护',
     async () => {
-      const port = await freePort()
-      const { service } = await setup(port, 5, undefined, { vault: true })
-      await service.start()
+      const { service } = await setup(0, 5, undefined, { vault: true })
+      const started = await service.start()
+      const port = started.port!
       const client = new Client({ name: 'knowledge-test', version: '0.1.0' })
       cleanups.push(async () => {
         await client.close().catch(() => undefined)
@@ -457,9 +463,9 @@ describe('McpService', () => {
   it(
     'MCP_LAZY_TOOLS=off 时退回完整扁平面与 resources',
     async () => {
-      const port = await freePort()
-      const { service } = await setup(port, 5, undefined, { vault: true, lazyTools: false })
-      await service.start()
+      const { service } = await setup(0, 5, undefined, { vault: true, lazyTools: false })
+      const started = await service.start()
+      const port = started.port!
       const client = new Client({ name: 'flat-test', version: '0.1.0' })
       cleanups.push(async () => {
         await client.close().catch(() => undefined)
@@ -485,8 +491,8 @@ describe('McpService', () => {
   it(
     '端口被占用时顺延启动',
     async () => {
-      const port = await freePort()
-      const blocker = await occupy(port)
+      const blocker = await occupy(0)
+      const port = listeningPort(blocker)
       cleanups.push(
         () =>
           new Promise<void>((resolve) => {
@@ -522,8 +528,8 @@ describe('McpService', () => {
   it(
     '端口全部不可用时进入错误状态',
     async () => {
-      const port = await freePort()
-      const blocker = await occupy(port)
+      const blocker = await occupy(0)
+      const port = listeningPort(blocker)
       cleanups.push(
         () =>
           new Promise<void>((resolve) => {
@@ -539,11 +545,42 @@ describe('McpService', () => {
   )
 
   it(
+    'preferredPort 为 0 时返回系统实际分配的端口并可用于连接',
+    async () => {
+      const { service, dataDir } = await setup(0)
+      const state = await service.start()
+      expect(state.status).toBe('ready')
+      expect(state.port).toBeGreaterThan(0)
+      const base = `http://127.0.0.1:${state.port}/mcp`
+      expect((await fetch(base, { method: 'GET' })).status).toBe(401)
+      const connection = JSON.parse(await readFile(join(dataDir, 'mcp-connection.json'), 'utf8')) as { url: string; port: number }
+      expect(connection.port).toBe(state.port)
+      expect(connection.url).toBe(base)
+    },
+    20_000
+  )
+
+  it(
+    '并发调用 start 只创建一个监听服务并只发出一次就绪事件',
+    async () => {
+      const { service, events } = await setup(0)
+      const [first, second] = await Promise.all([service.start(), service.start()])
+      expect(first.status).toBe('ready')
+      expect(second.status).toBe('ready')
+      expect(first.port).toBeGreaterThan(0)
+      expect(second.port).toBe(first.port)
+      expect(events.filter((event) => event.type === 'service-ready')).toHaveLength(1)
+      expect((await fetch(`http://127.0.0.1:${first.port}/mcp`, { method: 'GET' })).status).toBe(401)
+    },
+    20_000
+  )
+
+  it(
     '重置密钥后旧密钥立即失效并回到就绪',
     async () => {
-      const port = await freePort()
-      const { service, events } = await setup(port)
-      await service.start()
+      const { service, events } = await setup(0)
+      const started = await service.start()
+      const port = started.port!
 
       const client = new Client({ name: 'reset-test', version: '0.1.0' })
       cleanups.push(async () => {

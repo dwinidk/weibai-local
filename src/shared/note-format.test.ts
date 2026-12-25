@@ -101,6 +101,15 @@ describe('parseNoteFrontmatter', () => {
     expect(parsed.properties.aliases).toEqual(['one', 'two, three'])
   })
 
+  it('剥离 UTF-8 BOM 后再识别 frontmatter 与属性', () => {
+    const parsed = parseNoteFrontmatter('\uFEFF---\nid: nt_bom\ncustom: keep\n---\n正文')
+    expect(parsed.raw).toBe('id: nt_bom\ncustom: keep')
+    expect(parsed.managed).toEqual({ id: 'nt_bom' })
+    expect(parsed.properties).toEqual({ custom: 'keep' })
+    expect(parsed.body).toBe('正文')
+    expect(parseNoteFrontmatter('\uFEFF普通正文').body).toBe('普通正文')
+  })
+
   it('开头分隔线之间的非法内容不吞正文', () => {
     const raw = '---\n\n# 标题\n\n第一段\n\n---\n\n结尾\n'
     const parsed = parseNoteFrontmatter(raw)

@@ -231,6 +231,8 @@ export default function NotesManager({
   const outlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollAnimRef = useRef<number | null>(null)
   const selectNoteRef = useRef<(id: string) => void>(() => undefined)
+  // 递增后只有最后一次选择 / 打开请求可以改写编辑器，防止快速切换时较慢的旧响应反超。
+  const navigationSeqRef = useRef(0)
 
   const [layout, setLayout] = useState<NoteLayout>(() =>
     typeof window === 'undefined'
@@ -535,6 +537,11 @@ export default function NotesManager({
       selectedRef.current = updated
       setSelected((prev) => (prev && prev.id === updated.id ? updated : prev))
       if (titleRef.current === title && contentRef.current === content) {
+        // 服务端会裁剪标题并把正文换行规范为 LF；没有并发编辑时把界面同步到落盘值。
+        titleRef.current = updated.title
+        contentRef.current = updated.content
+        setDraftTitle(updated.title)
+        setDraftContent(updated.content)
         dirtyRef.current = false
         setDirty(false)
         setSaveState('saved')
@@ -575,10 +582,12 @@ export default function NotesManager({
   }
 
   async function selectNote(id: string): Promise<void> {
+    const seq = ++navigationSeqRef.current
     if (selectedRef.current?.id === id && mode === 'notes') return
-    if (!(await settleBeforeLeave())) return
+    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
     try {
       const note = await window.api.getNote(id)
+      if (seq !== navigationSeqRef.current) return
       if (!note) {
         showToast('笔记不存在或已被删除')
         void refresh()
@@ -587,14 +596,16 @@ export default function NotesManager({
       setMode('notes')
       applySelected(note, true)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '读取笔记失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '读取笔记失败')
     }
   }
 
   async function openExternalDoc(docId: string): Promise<void> {
-    if (!(await settleBeforeLeave())) return
+    const seq = ++navigationSeqRef.current
+    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
     try {
       const doc = await window.api.getExternalDoc(docId)
+      if (seq !== navigationSeqRef.current) return
       if (!doc) {
         showToast('外部文档不可用或已被移动')
         return
@@ -602,12 +613,13 @@ export default function NotesManager({
       setMode('notes')
       applySelected(externalToNoteRecord(doc), true, doc)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '读取外部文档失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '读取外部文档失败')
     }
   }
 
   async function createNote(): Promise<void> {
-    if (!(await settleBeforeLeave())) return
+    const seq = ++navigationSeqRef.current
+    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
     const target =
       folderFilter === ROOT_FOLDER
         ? ''
@@ -620,6 +632,8 @@ export default function NotesManager({
         content: '',
         folder: target
       })
+      void refresh()
+      if (seq !== navigationSeqRef.current) return
       setMode('notes')
       if (
         folderFilter !== ALL_FOLDERS &&
@@ -630,45 +644,53 @@ export default function NotesManager({
       }
       applySelected(note, true)
       focusTitleRef.current = true
-      void refresh()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '新建笔记失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '新建笔记失败')
     }
   }
 
   async function deleteSelected(): Promise<void> {
     if (externalRef.current) return
-    await saveNow()
+    const seq = ++navigationSeqRef.current
+    // 先保存并确认成功再删除；保存失败 / 冲突时绝不能把未落盘的草稿一起移进回收站。
+    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
     const current = selectedRef.current
     if (!current) return
     if (!window.confirm(`把《${current.title}》移到回收站？`)) return
     try {
       const deleted = await window.api.deleteNote(current.id)
-      if (!deleted) {
-        showToast('笔记已不存在')
-        void refresh()
-        return
+      if (seq === navigationSeqRef.current) {
+        if (!deleted) {
+          showToast('笔记已不存在')
+          void refresh()
+          return
+        }
+        applySelected(null, false)
       }
-      applySelected(null, false)
       void refresh()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '删除笔记失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '删除笔记失败')
     }
   }
 
   async function moveSelected(folder: string): Promise<void> {
     if (externalRef.current) return
+    const requestedId = selectedRef.current?.id
+    if (!requestedId) return
     if (!(await settleBeforeLeave())) return
     const current = selectedRef.current
-    if (!current || folder === current.folder) return
+    if (!current || current.id !== requestedId || externalRef.current || folder === current.folder) return
     try {
       const updated = await window.api.moveNote(current.id, folder)
-      baseUpdatedAtRef.current = updated.updatedAt
-      selectedRef.current = updated
-      setSelected(updated)
       void refresh()
+      // 请求期间用户若已切到别的笔记或新位置，只移动原笔记录盘元数据，不把界面选择改回旧笔记。
+      if (selectedRef.current?.id === updated.id && !externalRef.current) {
+        baseUpdatedAtRef.current = updated.updatedAt
+        selectedRef.current = updated
+        setSelected(updated)
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '移动笔记失败')
+      if (selectedRef.current?.id === requestedId) showToast(err instanceof Error ? err.message : '移动笔记失败')
     }
   }
 
@@ -698,14 +720,20 @@ export default function NotesManager({
   async function restoreHistoryFile(fileName: string): Promise<void> {
     const current = selectedRef.current
     if (!current || externalRef.current) return
+    const targetId = current.id
     if (!window.confirm('恢复这个历史版本？当前内容会先保存到历史，可再次回退。')) return
+    // 确认文案承诺先保存当前内容：必须先落盘未保存草稿，否则恢复会用旧历史覆盖它。
+    if (!(await settleBeforeLeave())) return
+    if (selectedRef.current?.id !== targetId || externalRef.current) return
     try {
-      const updated = await window.api.restoreNoteHistory(current.id, fileName)
-      applySelected(updated, true)
+      const updated = await window.api.restoreNoteHistory(targetId, fileName)
       void refresh()
+      if (selectedRef.current?.id === targetId && !externalRef.current) {
+        applySelected(updated, true)
+      }
       showToast('已恢复历史版本，当前版本已保留到历史')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '恢复历史版本失败')
+      if (selectedRef.current?.id === targetId) showToast(err instanceof Error ? err.message : '恢复历史版本失败')
     }
   }
 
@@ -747,6 +775,7 @@ export default function NotesManager({
       showToast('这是指向本文标题的锚点')
       return
     }
+    const seq = ++navigationSeqRef.current
     const current = selectedRef.current
     const hit = resolveWikilink(
       cleanTarget,
@@ -761,7 +790,7 @@ export default function NotesManager({
       await selectNote(hit.id)
       return
     }
-    if (!(await settleBeforeLeave())) return
+    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
     const withoutExt = cleanTarget.replace(/\.md$/i, '')
     const parts = withoutExt.split('/').filter(Boolean)
     const title = parts.pop() ?? ''
@@ -772,11 +801,12 @@ export default function NotesManager({
     const folder = parts.length > 0 ? parts.join('/') : current?.folder || '未分类'
     try {
       const created = await window.api.createNote({ title, content: '', folder })
-      applySelected(created, true)
       void refresh()
+      if (seq !== navigationSeqRef.current) return
+      applySelected(created, true)
       showToast(`已创建并打开《${created.title}》`)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '创建链接目标失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '创建链接目标失败')
     }
   }
 
@@ -837,23 +867,28 @@ export default function NotesManager({
 
   async function reloadSelected(): Promise<void> {
     const external = externalRef.current
+    const targetId = external?.id ?? selectedRef.current?.id
+    if (!targetId) return
+    const seq = ++navigationSeqRef.current
     if (external) {
       try {
         const doc = await window.api.getExternalDoc(external.id)
+        if (seq !== navigationSeqRef.current) return
         if (!doc) {
           showToast('外部文件已不存在')
           return
         }
         applySelected(externalToNoteRecord(doc), true, doc)
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '重新加载外部文档失败')
+        if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '重新加载外部文档失败')
       }
       return
     }
     const current = selectedRef.current
-    if (!current) return
+    if (!current || current.id !== targetId) return
     try {
-      const note = await window.api.getNote(current.id)
+      const note = await window.api.getNote(targetId)
+      if (seq !== navigationSeqRef.current) return
       if (!note) {
         applySelected(null, false)
         showToast('笔记已不存在')
@@ -861,25 +896,32 @@ export default function NotesManager({
       }
       applySelected(note, true)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '重新加载笔记失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '重新加载笔记失败')
     }
   }
 
   async function importExternalToVault(): Promise<void> {
     const external = externalRef.current
     if (!external) return
+    const seq = ++navigationSeqRef.current
     const title = (titleRef.current || external.title || '未命名文档').replace(/\s+/g, ' ').trim()
+    const content = contentRef.current
     try {
       const note = await window.api.createNote({
         title: `${title}（来自外部文件）`,
-        content: contentRef.current,
+        content,
         folder: '未分类'
       })
-      applySelected(note, true)
       void refresh()
+      // 导入请求期间若用户继续改了外部草稿，副本已保存但不要强行切走而丢掉后续修改。
+      if (seq !== navigationSeqRef.current || contentRef.current !== content) {
+        showToast('已导入到笔记库，原文件仍保留')
+        return
+      }
+      applySelected(note, true)
       showToast('已导入到笔记库，原文件仍保留')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '导入笔记库失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '导入笔记库失败')
     }
   }
 
@@ -890,19 +932,30 @@ export default function NotesManager({
     }
     const current = selectedRef.current
     if (!current) return
+    const seq = ++navigationSeqRef.current
     const title = titleRef.current.trim() || '未命名笔记'
+    const sentTitle = titleRef.current
+    const sentContent = contentRef.current
     try {
       const copy = await window.api.createNote({
         title: `${title}（副本）`,
-        content: contentRef.current,
+        content: sentContent,
         folder: current.folder,
         copyAssetsFrom: current.id
       })
-      applySelected(copy, true)
       void refresh()
+      if (
+        seq !== navigationSeqRef.current ||
+        titleRef.current !== sentTitle ||
+        contentRef.current !== sentContent
+      ) {
+        showToast('已另存为副本')
+        return
+      }
+      applySelected(copy, true)
       showToast('已另存为副本')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '另存副本失败')
+      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '另存副本失败')
     }
   }
 

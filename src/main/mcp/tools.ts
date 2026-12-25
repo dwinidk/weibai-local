@@ -878,12 +878,14 @@ function describeError(err: unknown): string {
   if (
     err instanceof AttachmentError ||
     err instanceof TodoValidationError ||
-    err instanceof TodoNotFoundError
+    err instanceof TodoNotFoundError ||
+    err instanceof TodoConflictError
   ) {
     return err.message
   }
-  if (err instanceof Error) return err.message
-  return String(err)
+  // 未预期异常可能带绝对路径或底层系统细节，只记录到主进程日志，不通过 MCP 返回。
+  console.error('[mcp] 待办工具内部错误', err)
+  return '待办操作失败'
 }
 
 function toBriefTodo(todo: Todo, now: number): Record<string, unknown> {

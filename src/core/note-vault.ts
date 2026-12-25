@@ -391,7 +391,7 @@ export class NoteVault {
     for (const [key, value] of Object.entries(parsed.properties)) {
       patch[key] = Array.isArray(value) ? [...value] : value
     }
-    return this.update({ id, title, content: parsed.content, properties: patch })
+    return this.update({ id, title, content: parsed.content, properties: patch, baseUpdatedAt: current.updatedAt })
   }
 
   /** 返回笔记 Markdown 文件的绝对路径，供「在文件夹中显示」等桌面操作使用。 */

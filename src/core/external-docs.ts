@@ -80,6 +80,7 @@ export class ExternalDocStore {
   private readonly dataDir: string
   private readonly sessions = new Map<string, ExternalSession>()
   private readonly listeners = new Set<(event: ExternalDocChangedEvent) => void>()
+  private readonly sessionQueues = new Map<string, Promise<void>>()
 
   constructor(dataDir: string) {
     this.dataDir = resolve(dataDir)
@@ -148,12 +149,14 @@ export class ExternalDocStore {
   async get(id: string): Promise<ExternalDocRecord | null> {
     const session = this.sessions.get(id)
     if (!session) return null
-    try {
-      return await this.readSession(session)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw err
-    }
+    return this.enqueueSession(session.id, async () => {
+      try {
+        return await this.readSession(session)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw err
+      }
+    })
   }
 
   async save(input: ExternalDocSaveInput): Promise<ExternalDocRecord> {
@@ -165,41 +168,56 @@ export class ExternalDocStore {
     const session = this.requireSession(input.id)
     if (session.readOnly) throw new ExternalDocError('文件为只读，无法保存')
 
-    let info: Stats
-    try {
-      info = await stat(session.path)
-    } catch {
-      throw new ExternalDocError('原文件已被移动或删除，无法保存')
-    }
-    if (!info.isFile()) throw new ExternalDocError('原文件已被移动或删除，无法保存')
-    if (Number.isFinite(input.baseUpdatedAt) && Math.abs(input.baseUpdatedAt - info.mtimeMs) > 0.5) {
-      throw new ExternalDocConflictError()
-    }
-
-    await this.saveHistory(session)
-    const normalizedBody = input.content.replace(/\r\n/g, '\n')
-    const bodyOut = session.lineEnding === '\r\n' ? normalizedBody.replace(/\n/g, '\r\n') : normalizedBody
-    const nextRaw = `${session.bom ? UTF8_BOM : ''}${session.prefix}${bodyOut}`
-    try {
-      await atomicWriteText(session.path, nextRaw)
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') throw new ExternalDocError('原文件已被移动或删除，无法保存')
-      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-        throw new ExternalDocError('文件不可写（只读或被其他程序占用）')
+    // 同一文档的读 / 写按调用顺序串行执行，避免两个基于同一 baseUpdatedAt 的保存都先通过 stat 再互相覆盖。
+    return this.enqueueSession(session.id, async () => {
+      let info: Stats
+      try {
+        info = await stat(session.path)
+      } catch {
+        throw new ExternalDocError('原文件已被移动或删除，无法保存')
       }
-      throw err
-    }
+      if (!info.isFile()) throw new ExternalDocError('原文件已被移动或删除，无法保存')
+      if (Number.isFinite(input.baseUpdatedAt) && Math.abs(input.baseUpdatedAt! - info.mtimeMs) > 0.5) {
+        throw new ExternalDocConflictError()
+      }
 
-    const nextInfo = await stat(session.path)
-    const parsed = parseExternalDocument(nextRaw)
-    session.lastKnownMtime = nextInfo.mtimeMs
-    session.size = nextInfo.size
-    session.title = parsed.title || titleFromFileName(session.fileName)
-    session.prefix = parsed.prefix
-    session.bom = parsed.bom
-    session.lineEnding = parsed.lineEnding
-    return buildRecord(session, parsed, nextInfo)
+      await this.saveHistory(session)
+      // 复制历史期间外部编辑器仍可能写入；落盘前再核验一次，缩短冲突检测的 TOCTOU 窗口。
+      let latest: Stats
+      try {
+        latest = await stat(session.path)
+      } catch {
+        throw new ExternalDocError('原文件已被移动或删除，无法保存')
+      }
+      if (!latest.isFile()) throw new ExternalDocError('原文件已被移动或删除，无法保存')
+      if (Number.isFinite(input.baseUpdatedAt) && Math.abs(input.baseUpdatedAt! - latest.mtimeMs) > 0.5) {
+        throw new ExternalDocConflictError()
+      }
+
+      const normalizedBody = input.content.replace(/\r\n/g, '\n')
+      const bodyOut = session.lineEnding === '\r\n' ? normalizedBody.replace(/\n/g, '\r\n') : normalizedBody
+      const nextRaw = `${session.bom ? UTF8_BOM : ''}${session.prefix}${bodyOut}`
+      try {
+        await atomicWriteText(session.path, nextRaw)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code === 'ENOENT') throw new ExternalDocError('原文件已被移动或删除，无法保存')
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+          throw new ExternalDocError('文件不可写（只读或被其他程序占用）')
+        }
+        throw err
+      }
+
+      const nextInfo = await stat(session.path)
+      const parsed = parseExternalDocument(nextRaw)
+      session.lastKnownMtime = nextInfo.mtimeMs
+      session.size = nextInfo.size
+      session.title = parsed.title || titleFromFileName(session.fileName)
+      session.prefix = parsed.prefix
+      session.bom = parsed.bom
+      session.lineEnding = parsed.lineEnding
+      return buildRecord(session, parsed, nextInfo)
+    })
   }
 
   async saveImage(id: string, data: Buffer, extInput: string): Promise<NoteImageResult> {
@@ -331,11 +349,30 @@ export class ExternalDocStore {
     }
   }
 
+  private enqueueSession<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.sessionQueues.get(id) ?? Promise.resolve()
+    const run = previous.then(task, task)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.sessionQueues.set(id, tail)
+    void tail.then(() => {
+      if (this.sessionQueues.get(id) === tail) this.sessionQueues.delete(id)
+    })
+    return run
+  }
+
   private async saveHistory(session: ExternalSession): Promise<void> {
     try {
       const dir = join(this.dataDir, 'external-history', session.id)
       await mkdir(dir, { recursive: true })
-      const target = join(dir, `${Date.now()}.md`)
+      let stamp = Date.now()
+      let target = join(dir, `${stamp}.md`)
+      while (await pathExists(target)) {
+        stamp += 1
+        target = join(dir, `${stamp}.md`)
+      }
       await copyFile(session.path, target)
       const files = (await readdir(dir)).filter((name) => name.endsWith('.md')).sort()
       while (files.length > MAX_HISTORY) {
@@ -460,6 +497,16 @@ function normalizeImageExt(value: string): string | null {
   if (ext === '.png' || ext === 'png') return '.png'
   if (ext === '.jpg' || ext === '.jpeg' || ext === 'jpg' || ext === 'jpeg') return '.jpg'
   return null
+}
+
+async function pathExists(file: string): Promise<boolean> {
+  try {
+    await lstat(file)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw err
+  }
 }
 
 async function isReadOnly(file: string): Promise<boolean> {

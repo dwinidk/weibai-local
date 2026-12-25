@@ -19,7 +19,7 @@ import {
 } from './icons'
 import { FocusWorkbench } from './focus-workbench'
 import WeibaiMilkdownEditor from './milkdown-editor'
-import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
+import { clearSavedNoteDraft, noteSavePayload, readSavedNoteDraft, reconcileSavedNoteDraft, writeSavedNoteDraft } from './note-draft'
 import { WEIBAI_CSS } from './styles'
 import { TodoTimebar } from './todo-timebar'
 import {
@@ -930,22 +930,40 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
 
   const saveNote = useCallback(async (): Promise<void> => {
     if (!selectedId || busy) return
+    const noteId = selectedId
     const title = draftTitle.trim()
     if (!title) { setError('标题不能为空'); return }
+    const sentContent = draftContent
     setBusy(true)
     setError('')
     try {
-      const payload = noteSavePayload(title, draftContent, baseUpdatedAtRef.current)
-      const result = await api<{ note: WeibaiNote }>('/notes/' + encodeURIComponent(selectedId), payload)
-      clearSavedNoteDraft()
-      liveDraftRef.current = { dirty: false, noteId: result.note.id, title: result.note.title, content: result.note.content }
-      baseUpdatedAtRef.current = result.note.updatedAt
-      setDraftTitle(result.note.title)
-      setDraftContent(result.note.content)
-      setSelectedFile(result.note.file ?? selectedFile)
-      setDirty(false)
-      await refresh()
-      showNotice('已保存')
+      const payload = noteSavePayload(title, sentContent, baseUpdatedAtRef.current)
+      const result = await api<{ note: WeibaiNote }>('/notes/' + encodeURIComponent(noteId), payload)
+      const current = liveDraftRef.current
+      // 保存期间可能切到了别的笔记：旧请求的响应不能覆盖当前编辑器或版本号。
+      if (current.noteId === noteId) {
+        baseUpdatedAtRef.current = result.note.updatedAt
+        const reconciled = reconcileSavedNoteDraft(
+          { title: current.title, content: current.content },
+          { title, content: sentContent },
+          { title: result.note.title, content: result.note.content }
+        )
+        if (reconciled.applySaved) {
+          clearSavedNoteDraft()
+          liveDraftRef.current = { dirty: false, noteId: result.note.id, title: reconciled.title, content: reconciled.content }
+          setDraftTitle(reconciled.title)
+          setDraftContent(reconciled.content)
+          setSelectedFile(result.note.file ?? selectedFile)
+          setDirty(false)
+        } else {
+          // 用户在保存请求在途时继续输入：保留新草稿与未保存状态，仅把基线推进到已落盘的版本。
+          setDirty(true)
+        }
+        await refresh()
+        showNotice(reconciled.applySaved ? '已保存' : '旧版本已保存，仍有未保存的修改')
+      } else {
+        await refresh()
+      }
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -1080,11 +1098,13 @@ export function WeibaiPanel(props: WeibaiPanelProps): ReactElement {
   }, [])
 
   const onTitleChange = useCallback((value: string): void => {
+    liveDraftRef.current = { ...liveDraftRef.current, dirty: true, title: value }
     setDraftTitle(value)
     setDirty(true)
   }, [])
 
   const onEditorChange = useCallback((markdown: string): void => {
+    liveDraftRef.current = { ...liveDraftRef.current, dirty: true, content: markdown }
     setDraftContent(markdown)
     setDirty(true)
   }, [])

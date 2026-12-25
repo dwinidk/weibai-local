@@ -327,7 +327,14 @@ export function createWeibaiApiHandler(
 
       throw new HttpError(404, '未找到接口')
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const publicError =
+        err instanceof HttpError ||
+        err instanceof NoteConflictError ||
+        err instanceof NoteVaultError ||
+        err instanceof TodoNotFoundError ||
+        err instanceof TodoConflictError ||
+        err instanceof TodoValidationError
+      const message = publicError && err instanceof Error ? err.message : '内部错误'
       let status = err instanceof HttpError ? err.status : 500
       if (!(err instanceof HttpError)) {
         if (err instanceof NoteConflictError) status = 409
@@ -336,6 +343,8 @@ export function createWeibaiApiHandler(
         else if (err instanceof TodoConflictError) status = 409
         else if (err instanceof TodoValidationError) status = 400
       }
+      // 未预期异常可能包含本机绝对路径或文件系统细节，只写入宿主日志，不回传 HTTP 客户端。
+      if (!publicError) console.error('[dsh-api] 请求处理内部错误', err)
       if (!res.headersSent) sendJson(res, status, { error: message })
       else res.end()
     }

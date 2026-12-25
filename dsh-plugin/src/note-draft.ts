@@ -27,6 +27,29 @@ export function noteSavePayload(
   return payload
 }
 
+export interface DraftSnapshot {
+  title: string
+  content: string
+}
+
+export interface ReconciledSavedDraft {
+  /** false 表示保存请求在途时用户又改了标题或正文，不能用旧响应覆盖新草稿。 */
+  applySaved: boolean
+  title: string
+  content: string
+}
+
+export function reconcileSavedNoteDraft(
+  current: DraftSnapshot,
+  sent: DraftSnapshot,
+  saved: DraftSnapshot
+): ReconciledSavedDraft {
+  const unchanged = current.title.trim() === sent.title && current.content === sent.content
+  return unchanged
+    ? { applySaved: true, title: saved.title, content: saved.content }
+    : { applySaved: false, title: current.title, content: current.content }
+}
+
 export function readSavedNoteDraft(): WeibaiNoteDraft | null {
   if (typeof window === 'undefined') return null
   try {

@@ -36,12 +36,15 @@ interface ParsedYamlBlock {
 }
 
 export function parseNoteFrontmatter(input: string): ParsedNoteFrontmatter {
-  const match = FRONTMATTER.exec(input)
-  if (!match) return { raw: null, body: input, properties: {}, managed: {} }
+  // UTF-8 BOM 是文件编码标记，不是正文：Windows / Obsidian 既有文件常带它，
+  // 若不剥离，开头的 --- 无法识别，保存时会把整段旧 frontmatter 当正文再包一层。
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input
+  const match = FRONTMATTER.exec(text)
+  if (!match) return { raw: null, body: text, properties: {}, managed: {} }
   const raw = match[1] ?? ''
   const doc = parseYamlBlock(raw)
   if (!doc.valid || doc.entries.length === 0) {
-    return { raw: null, body: input, properties: {}, managed: {} }
+    return { raw: null, body: text, properties: {}, managed: {} }
   }
   const properties: NoteProperties = {}
   const managed: Record<string, string> = {}
@@ -52,7 +55,7 @@ export function parseNoteFrontmatter(input: string): ParsedNoteFrontmatter {
     }
     properties[entry.key] = parseEntryValue(entry.key, entry)
   }
-  return { raw, body: input.slice(match[0].length), properties, managed }
+  return { raw, body: text.slice(match[0].length), properties, managed }
 }
 
 export function serializeFrontmatter(options: SerializeFrontmatterOptions): string {

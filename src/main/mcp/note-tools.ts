@@ -538,6 +538,7 @@ function failJson(payload: Record<string, unknown>): CallToolResult {
 
 function describeError(err: unknown): string {
   if (err instanceof NoteVaultError) return err.message
-  if (err instanceof Error) return err.message
-  return String(err)
+  // 未预期异常可能带绝对路径或底层系统细节，只记录到主进程日志，不通过 MCP 返回。
+  console.error('[mcp] 笔记工具内部错误', err)
+  return '笔记操作失败'
 }
