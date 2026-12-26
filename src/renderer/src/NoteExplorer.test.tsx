@@ -1,4 +1,7 @@
 /** @vitest-environment happy-dom */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -114,6 +117,79 @@ describe('NoteExplorer', () => {
     expect(text).toContain('阅读')
     expect(text.indexOf('阅读')).toBeLessThan(text.indexOf('未分类'))
     expect(container.querySelector('.nm-note')?.textContent).toContain('没有归属的一句话')
+  })
+
+  it('折叠按钮在收起与展开两态间切换，并可一次展开全部目录', async () => {
+    const container = await mount()
+    const toggleButton = (): HTMLButtonElement => container.querySelector<HTMLButtonElement>('.nm-x-tool--collapse')!
+    const branch = (name: string): HTMLElement => Array.from(container.querySelectorAll<HTMLElement>('.nm-x-branch'))
+      .find((item) => item.querySelector('.nm-x-folder-row__name')?.textContent === name)!
+    expect(toggleButton().getAttribute('aria-label')).toBe('折叠全部')
+    expect(toggleButton().title).toBe('折叠全部')
+    expect(toggleButton().disabled).toBe(false)
+    const glyph = (): Element => toggleButton().querySelector('.nm-x-collapse-glyph')!
+    expect(glyph().classList.contains('is-expand')).toBe(false)
+    expect(toggleButton().querySelectorAll('.nm-x-collapse-glyph__chevron')).toHaveLength(2)
+    expect(toggleButton().querySelector('.nm-x-collapse-glyph__line')).not.toBeNull()
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('[role="tree"]')?.textContent).not.toContain('分布式笔记系统设计')
+    await act(async () => { toggleButton().click(); await tick() })
+    expect(toggleButton().getAttribute('aria-label')).toBe('展开全部')
+    expect(toggleButton().title).toBe('展开全部')
+    expect(toggleButton().classList.contains('is-expand')).toBe(true)
+    expect(glyph().classList.contains('is-expand')).toBe(true)
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('false')
+    expect(branch('阅读').getAttribute('aria-expanded')).toBe('false')
+    expect(branch('未分类').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelectorAll('.nm-x-folder-row')).toHaveLength(3)
+    await act(async () => { toggleButton().click(); await tick() })
+    expect(toggleButton().getAttribute('aria-label')).toBe('折叠全部')
+    expect(glyph().classList.contains('is-expand')).toBe(false)
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('true')
+    expect(branch('未白').getAttribute('aria-expanded')).toBe('true')
+    expect(branch('产品设计').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('[role="tree"]')?.textContent).toContain('分布式笔记系统设计')
+    expect(container.querySelector('[role="tree"]')?.textContent).toContain('检索增强阅读索引')
+  })
+
+  it('筛选态下折叠按钮同样可收起并再次展开全部命中目录', async () => {
+    const container = await mount()
+    const filterToggle = container.querySelector<HTMLButtonElement>('button[aria-controls="nm-explorer-filters"]')!
+    await act(async () => { filterToggle.click() })
+    const chip = Array.from(container.querySelectorAll<HTMLButtonElement>('.nm-x-topic')).find((button) => button.textContent?.includes('#设计'))!
+    await act(async () => { chip.click(); await tick() })
+    const toggleButton = (): HTMLButtonElement => container.querySelector<HTMLButtonElement>('.nm-x-tool--collapse')!
+    const branch = (name: string): HTMLElement => Array.from(container.querySelectorAll<HTMLElement>('.nm-x-branch'))
+      .find((item) => item.querySelector('.nm-x-folder-row__name')?.textContent === name)!
+    expect(toggleButton().getAttribute('aria-label')).toBe('折叠全部')
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('true')
+    await act(async () => { toggleButton().click(); await tick() })
+    expect(toggleButton().getAttribute('aria-label')).toBe('展开全部')
+    expect(container.querySelector('.nm-x-collapse-glyph')?.classList.contains('is-expand')).toBe(true)
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelectorAll('.nm-x-folder-row')).toHaveLength(1)
+    await act(async () => { toggleButton().click(); await tick() })
+    expect(toggleButton().getAttribute('aria-label')).toBe('折叠全部')
+    expect(branch('docs').getAttribute('aria-expanded')).toBe('true')
+    expect(branch('未白').getAttribute('aria-expanded')).toBe('true')
+    expect(branch('产品设计').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('[role="tree"]')?.textContent).toContain('分布式笔记系统设计')
+  })
+
+  it('回收站中没有目录时折叠按钮禁用', async () => {
+    const trash: NoteTrashItem[] = [{ id: 't1', title: '已删笔记', file: 'x.md', folder: '', deletedAt: now }]
+    const container = await mount({ mode: 'trash', trash })
+    const button = container.querySelector<HTMLButtonElement>('.nm-x-tool--collapse')!
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-label')).toBe('折叠全部')
+  })
+
+  it('折叠图标以旋转与线条收拢微动画在两态间过渡，并尊重减少动效偏好', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'notes-explorer.css'), 'utf8')
+    expect(css).toContain('.nm-x-collapse-glyph.is-expand .nm-x-collapse-glyph__chevron { transform: rotate(180deg); }')
+    expect(css).toContain('transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);')
+    expect(css).toContain('.nm-x-collapse-glyph.is-expand .nm-x-collapse-glyph__line { transform: scaleX(0); opacity: 0; }')
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*\.nm-x-collapse-glyph__chevron,[\s\S]*transition: none !important;/)
   })
 
   it('话题筛选立即修剪目录，结果条显示命中数', async () => {

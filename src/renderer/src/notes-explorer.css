@@ -204,6 +204,21 @@
 .nm-x-tool--primary:hover { background: var(--ne-gold-hover); color: var(--ne-gold-ink); }
 .nm-x-tool--filter.is-active { background: var(--ne-active); color: var(--ne-ink); box-shadow: var(--ne-active-inset); }
 .nm-x-tool--collapse, .nm-x-tool--more { width: 34px; }
+.nm-x-collapse-glyph { transition: transform 140ms ease; }
+.nm-x-tool--collapse:active:not(:disabled) .nm-x-collapse-glyph { transform: scale(0.9); }
+.nm-x-collapse-glyph__chevron,
+.nm-x-collapse-glyph__line {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.nm-x-collapse-glyph__chevron {
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.nm-x-collapse-glyph__line {
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+.nm-x-collapse-glyph.is-expand .nm-x-collapse-glyph__chevron { transform: rotate(180deg); }
+.nm-x-collapse-glyph.is-expand .nm-x-collapse-glyph__line { transform: scaleX(0); opacity: 0; }
 .nm-x-tool { position: relative; }
 .nm-x-tool__badge {
   position: absolute;
@@ -795,4 +810,8 @@
   .nm-x-note-menu,
   .nm-x-move-panel,
   .nm-x-root-drop { animation: none !important; }
+  .nm-x-collapse-glyph,
+  .nm-x-collapse-glyph__chevron,
+  .nm-x-collapse-glyph__line { transition: none !important; }
+  .nm-x-tool--collapse:active:not(:disabled) .nm-x-collapse-glyph { transform: none; }
 }

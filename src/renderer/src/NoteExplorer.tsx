@@ -76,6 +76,27 @@ export function ExplorerIcon({ name }: { name: ExplorerGlyph }): ReactNode {
   )
 }
 
+function CollapseToggleIcon({ expand }: { expand: boolean }): ReactNode {
+  return (
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`nm-x-collapse-glyph${expand ? ' is-expand' : ''}`}
+    >
+      <g className="nm-x-collapse-glyph__chevron nm-x-collapse-glyph__chevron--top"><path d="m6 4 4 3 4-3" /></g>
+      <g className="nm-x-collapse-glyph__chevron nm-x-collapse-glyph__chevron--bottom"><path d="m6 16 4-3 4 3" /></g>
+      <path className="nm-x-collapse-glyph__line" d="M4 10h12" />
+    </svg>
+  )
+}
+
 function Action({ className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement>): ReactNode {
   return <button type="button" {...props} className={`nm-x-control ${className}`} />
 }
@@ -359,6 +380,8 @@ export default function NoteExplorer({
   )
 
   const isOpen = (path: string): boolean => (active ? !filteredClosed.has(path) : expanded.has(path))
+  const canToggleFolders = !trashMode && branches.length > 0
+  const allCollapsed = canToggleFolders && branches.every((folder) => !isOpen(folder.path))
 
   const orderedTopics = useMemo(() => {
     const pinned = topics.map((name) => ({ name, count: countByTopic.get(name.toLowerCase()) ?? 0 }))
@@ -591,12 +614,14 @@ export default function NoteExplorer({
     return folders.flatMap((folder) => [folder.path, ...collectFolderPathsFromTree(folder.folders)])
   }
 
-  function collapseAll(): void {
+  function toggleCollapseAll(): void {
+    if (!canToggleFolders) return
+    const visiblePaths = collectFolderPathsFromTree(branches)
     if (!active) {
-      setExpanded(new Set())
+      setExpanded(allCollapsed ? new Set(visiblePaths) : new Set())
       return
     }
-    setFilteredClosed(new Set(collectFolderPathsFromTree(branches)))
+    setFilteredClosed(allCollapsed ? new Set() : new Set(visiblePaths))
   }
 
   function createNote(): void {
@@ -1184,7 +1209,15 @@ export default function NoteExplorer({
               <ExplorerIcon name="filter" />
               {filterCount > 0 && <span aria-hidden="true" className="nm-x-tool__badge">{filterCount}</span>}
             </Action>
-            <ExplorerTool icon="collapse" label="折叠全部" onClick={collapseAll} className="nm-x-tool--collapse" />
+            <Action
+              aria-label={allCollapsed ? '展开全部' : '折叠全部'}
+              title={allCollapsed ? '展开全部' : '折叠全部'}
+              disabled={!canToggleFolders}
+              onClick={toggleCollapseAll}
+              className={`nm-x-tool nm-x-tool--collapse${allCollapsed ? ' is-expand' : ''}`}
+            >
+              <CollapseToggleIcon expand={allCollapsed} />
+            </Action>
             <ExplorerTool
               icon="more"
               label="更多操作"
