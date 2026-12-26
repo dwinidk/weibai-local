@@ -1,7 +1,10 @@
-﻿# 将 release 产物同步到稳定安装位置，并重建 / 校验桌面快捷方式。
+﻿# 将 release 产物同步到本机工作区内的稳定安装空间，并重建 / 校验桌面快捷方式。
+# 默认安装空间：<test1>/未白本地版/（不再写入 C 盘的 LOCALAPPDATA）。
 # 每次本地打包后由 scripts/package-local.mjs 自动调用；也可单独运行 npm run deploy:local。
+# 可用 -InstallDir 或环境变量 WEIBAI_INSTALL_DIR 覆盖安装空间。
 param(
   [string]$Source = '',
+  [string]$InstallDir = '',
   [switch]$ShortcutOnly,
   [switch]$Launch
 )
@@ -9,7 +12,14 @@ $ErrorActionPreference = 'Stop'
 $name = ([string][char]0x672A) + ([char]0x767D)
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Source) { $Source = Join-Path $root ('release\' + $name + '-portable.exe') }
-$installedDir = Join-Path $env:LOCALAPPDATA 'Programs\weibai'
+if (-not $InstallDir) {
+  if ($env:WEIBAI_INSTALL_DIR) { $InstallDir = $env:WEIBAI_INSTALL_DIR }
+  else {
+    $workspace = Split-Path -Parent $root
+    $InstallDir = Join-Path $workspace (([string][char]0x672A) + ([char]0x767D) + ([string][char]0x672C) + ([string][char]0x5730) + ([string][char]0x7248))
+  }
+}
+$installedDir = [System.IO.Path]::GetFullPath($InstallDir)
 $target = Join-Path $installedDir ($name + '-portable.exe')
 
 if (-not $ShortcutOnly) {
@@ -33,6 +43,18 @@ if (-not $ShortcutOnly) {
 
 if (-not (Test-Path -LiteralPath $target)) { throw ('找不到已安装的未白：' + $target) }
 try { Unblock-File -LiteralPath $target -ErrorAction SilentlyContinue } catch {}
+
+# 写入 DSH 插件 / 本机工具共用的数据定位指针；应用数据仍在 <安装空间>\data，不写 C 盘。
+if ($env:APPDATA) {
+  try {
+    $pointerDir = Join-Path $env:APPDATA 'weibai'
+    if (-not (Test-Path -LiteralPath $pointerDir)) { New-Item -ItemType Directory -Path $pointerDir -Force | Out-Null }
+    $pointerFile = Join-Path $pointerDir 'install-dir.txt'
+    [System.IO.File]::WriteAllText($pointerFile, $installedDir, (New-Object System.Text.UTF8Encoding($false)))
+  } catch {
+    Write-Warning ('无法写入 DSH 数据定位文件：' + $_.Exception.Message)
+  }
+}
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 if (-not (Test-Path -LiteralPath $desktop)) { throw ('找不到桌面目录：' + $desktop) }
@@ -61,7 +83,9 @@ Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -ErrorAction SilentlyContinu
 $check = $shell.CreateShortcut($newLnk)
 if ($check.TargetPath -ne $target) { throw ('快捷方式校验失败：' + $check.TargetPath) }
 if (-not (Test-Path -LiteralPath $check.TargetPath)) { throw ('快捷方式指向的文件不存在：' + $check.TargetPath) }
+Write-Host ('安装空间：' + $installedDir) -ForegroundColor Green
 Write-Host ('安装副本：' + $target) -ForegroundColor Green
+Write-Host ('数据目录：' + (Join-Path $installedDir 'data')) -ForegroundColor Green
 Write-Host ('桌面快捷方式：' + $newLnk + ' -> ' + $check.TargetPath) -ForegroundColor Green
 if ($removed -gt 0) { Write-Host ('已清理旧快捷方式：' + $removed + ' 个') }
 if ($Launch) { Start-Process -FilePath $target }

@@ -75,7 +75,8 @@ npm run plugin:pack  # 生成 DSH 插件包
 - 桌面端：`未白-portable.exe`（固定文件名，便于注册文件关联）
 - DSH 插件：`weibai-dsh-plugin-0.12.0.tgz`
 
-**本地打包后的安装副本与桌面快捷方式**：`npm run dist:local` 在写完 `release/未白-portable.exe` 后会调用 `scripts/deploy-local.ps1`：先把产物原子替换到稳定路径 `%LOCALAPPDATA%\Programs\weibai\未白-portable.exe`，再创建 / 校验桌面 `未白.lnk` 指向这个稳定路径，并清理指向旧 `未白-<旧版本>-portable.exe` 或 `weibai-local\release\` 的旧快捷方式。因此快捷方式永远不指向会过期的构建目录文件名。
+**本地打包后的安装副本与桌面快捷方式**：`npm run dist:local` 在写完 `release/未白-portable.exe` 后会调用 `scripts/deploy-local.ps1`：先把产物原子替换到稳定安装空间 `test1\未白本地版\未白-portable.exe`，再创建 / 校验桌面 `未白.lnk` 指向这个稳定路径，并清理指向旧 `未白-<旧版本>-portable.exe` 或 `weibai-local\release\` 的旧快捷方式。因此快捷方式永远不指向会过期的构建目录文件名；安装程序与相邻的 `data\` 都不再写入 C 盘。
+- 默认安装空间为仓库上层 `test1` 里的 `未白本地版` 文件夹，可用 `-InstallDir` 或环境变量 `WEIBAI_INSTALL_DIR` 覆盖。部署脚本同时把安装目录写入 `%APPDATA%\weibai\install-dir.txt`，供 DSH 插件定位相邻的 `data\`。
 
 - 请在普通用户终端运行，并先**完全退出未白（含托盘）**；EXE 被占用时替换会失败，但旧安装副本和快捷方式会保持可用，不会留下半截文件。
 - 也可以直接双击项目根目录的 `deploy-local.cmd`（或 `release\update-installed.cmd`），它们会自动切换到脚本所在目录，不依赖终端当前路径。
@@ -129,7 +130,7 @@ npm run plugin:pack  # 生成 DSH 插件包
 
 Windows 8 及以上不允许程序静默改写默认应用，因此未白只注册当前用户（HKCU）的 ProgID / OpenWithProgids / Capabilities 候选，最后一步由用户在系统里确认一次：
 
-1. 使用固定文件名的便携版 `release/未白-portable.exe`，放到固定目录（例如 `%LOCALAPPDATA%\Programs\weibai\未白-portable.exe`，与 `data` 同级）。文件名不要带版本号，否则升级后旧的关联路径会失效。
+1. 使用固定文件名的便携版 `release/未白-portable.exe`，放到固定目录（例如 `test1\未白本地版\未白-portable.exe`，与 `data` 同级）。文件名不要带版本号，否则升级后旧的关联路径会失效。
 2. 打开未白 → 进入「笔记」管理窗口 → 左下角点击「默认打开 .md」→「未白（点击注册）」。
 3. 未白会打开 Windows 的「设置 → 应用 → 默认应用」；在按文件类型选择 `.md` 的分组里选择「未白」。也可以右键任意 `.md` → 打开方式 → 选择其他应用 → 未白 → 始终使用此应用。
 4. 如果移动了 `未白-portable.exe` 的位置，重新点击一次「默认打开 .md」刷新注册路径。
@@ -156,7 +157,7 @@ dsh plugin --profile web add .\release\weibai-dsh-plugin-0.12.0.tgz
 
 1. DSH 插件配置 `config.dataDir`
 2. 环境变量 `WEIBAI_DATA_DIR` / `TODO_DATA_DIR`
-3. 已安装版未白：`%LOCALAPPDATA%\Programs\weibai\data`
+3. 已安装版未白：安装空间里的 `data`（`WEIBAI_INSTALL_DIR`，或 `%APPDATA%\weibai\install-dir.txt` 指向的目录；默认 `test1\未白本地版\data`；旧 `%LOCALAPPDATA%\Programs\weibai\data` 仅作兼容兜底）
 4. 其他平台 / 回退位置：`%APPDATA%\weibai\data`（非 Windows 为 `~/.weibai/data`）
 
 本地数据目录不会被提交到 Git。重新构建或清除缓存之前，请先备份笔记与待办。

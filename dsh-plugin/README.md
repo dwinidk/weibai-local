@@ -18,7 +18,7 @@
 - 内置 Milkdown 富文本编辑器：支持标题、粗体、斜体、列表、引用、代码块、任务列表、表格；保留 VS Code 预览复制（HTML/RTF）的格式还原。
 - 图片支持：编辑器内粘贴或拖入 PNG/JPG 会自动保存到笔记资源目录，通过受 DSH 认证保护的接口显示，保存时仍写回笔记相对路径。
 - 与 EXE 共用数据目录与文件监听；Web 编辑器保存时携带打开笔记时的 `baseUpdatedAt`。若另一个窗口或 EXE 已修改同一篇笔记，旧稿保存会返回 409 并保留当前草稿，不会静默覆盖；请重新打开最新版本后再保存。
-- 自动识别已安装未白 EXE 的数据目录。
+- 自动识别已安装未白 EXE 的数据目录：优先读 `%APPDATA%\weibai\install-dir.txt`（本地版默认安装在 `test1\未白本地版`），并兼容旧 `%LOCALAPPDATA%\Programs\weibai\data`。
 
 ## 交互与稳定性
 
@@ -80,8 +80,10 @@ dsh plugin --profile web add .\release\weibai-dsh-plugin-0.11.0.tgz
 
 1. 组合包配置 `config.dataDir`
 2. 环境变量 `WEIBAI_DATA_DIR` / `TODO_DATA_DIR`
-3. Windows 已安装版未白的数据目录 `%LOCALAPPDATA%\Programs\weibai\data`
-4. `%APPDATA%\weibai`（非 Windows 为 `~/.weibai/data`）
+3. 环境变量 `WEIBAI_INSTALL_DIR` 指向的安装空间里的 `data`
+4. Windows 安装空间指针 `%APPDATA%\weibai\install-dir.txt` 指向的 `data`（由 `deploy-local.ps1` 维护；默认 `test1\未白本地版\data`）
+5. 旧版安装位置 `%LOCALAPPDATA%\Programs\weibai\data`（兼容兜底）
+6. `%APPDATA%\weibai`（非 Windows 为 `~/.weibai/data`）
 
 需要在 profile 的 `cordis.patch.yml` 指定自定义目录时，追加类似配置：
 

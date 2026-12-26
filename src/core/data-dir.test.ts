@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -39,6 +39,32 @@ describe('resolveSharedDataDir', () => {
     expect(resolveSharedDataDir({ env, platform: 'win32' })).toEqual({
       dir: join(roaming, 'weibai'),
       source: 'appdata'
+    })
+  })
+
+  it('优先读取 install-dir.txt 指针，定位 test1 安装空间里的 data', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'weibai-data-dir-pointer-'))
+    roots.push(root)
+    const appData = join(root, 'Roaming')
+    const local = join(root, 'Local')
+    const installDir = join(root, '未白本地版')
+    const installed = join(installDir, 'data')
+    await mkdir(join(installed, 'notes'), { recursive: true })
+    await mkdir(join(appData, 'weibai'), { recursive: true })
+    await writeFile(join(appData, 'weibai', 'install-dir.txt'), '\uFEFF' + installDir, 'utf8')
+    const env = { APPDATA: appData, LOCALAPPDATA: local }
+    expect(resolveSharedDataDir({ env, platform: 'win32' })).toEqual({
+      dir: installed,
+      source: 'installed'
+    })
+    const overrideDir = join(root, 'custom-install')
+    await mkdir(join(overrideDir, 'data', 'notes'), { recursive: true })
+    expect(resolveSharedDataDir({
+      env: { ...env, WEIBAI_INSTALL_DIR: overrideDir },
+      platform: 'win32'
+    })).toEqual({
+      dir: join(overrideDir, 'data'),
+      source: 'installed'
     })
   })
 })
