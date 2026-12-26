@@ -246,12 +246,13 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_list_note_books',
-      '查看本机未白的笔记库（笔记空间）与总篇数。',
+      '查看本机未白的笔记库（笔记空间）、总篇数与新笔记默认文件夹。',
       EMPTY_PARAMETERS,
       async () => {
         const vault = await runtime.getVault()
         const payload = vault.getListPayload()
-        return { vault: payload.vaultPath, books: payload.books, revision: payload.revision }
+        const defaultFolder = await vault.resolveDefaultFolder()
+        return { vault: payload.vaultPath, books: payload.books, defaultFolder, revision: payload.revision }
       }
     ),
     makeTool(
@@ -406,7 +407,7 @@ export function createWeibaiTools(runtime: WeibaiRuntime): DshToolDefinition[] {
     ),
     makeTool(
       'weibai_create_note',
-      '在本机未白中创建一篇 Markdown 笔记。folder 为相对笔记库的文件夹路径，省略时放入未分类文件夹。',
+      '在本机未白中创建一篇 Markdown 笔记。folder 为相对笔记库的文件夹路径；省略时放入用户设置的默认文件夹（初始为未分类，可设为根目录），传空字符串 "" 表示放在笔记库根目录；不存在时会自动创建。',
       parametersOf(createNoteInput),
       async (args) => {
         const parsed = parseInput(createNoteInput, args)

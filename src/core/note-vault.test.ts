@@ -503,6 +503,84 @@ describe('NoteVault', () => {
     await expect(access(join(externalRoot, '未分类', '新笔记.md'))).resolves.toBeUndefined()
   })
 
+  it('默认文件夹可配置并持久化，未指定 folder 时生效而显式 folder 仍优先', async () => {
+    expect(vault.getDefaultFolder()).toBe('未分类')
+    expect(vault.getListPayload().defaultFolder).toBe('未分类')
+    const first = await vault.create({ title: '旧默认', content: 'a' })
+    expect(first.file).toBe('未分类/旧默认.md')
+
+    expect(await vault.setDefaultFolder('收件箱/新笔记')).toBe('收件箱/新笔记')
+    expect(vault.getDefaultFolder()).toBe('收件箱/新笔记')
+    expect(vault.getListPayload().defaultFolder).toBe('收件箱/新笔记')
+
+    const second = await vault.create({ title: '新默认', content: 'b' })
+    expect(second.folder).toBe('收件箱/新笔记')
+    expect(second.file).toBe('收件箱/新笔记/新默认.md')
+
+    const explicit = await vault.create({ title: '显式', content: 'c', folder: '归档' })
+    expect(explicit.file).toBe('归档/显式.md')
+
+    const rootNote = await vault.create({ title: '根目录', content: 'd', folder: '' })
+    expect(rootNote.folder).toBe('')
+    expect(rootNote.file).toBe('根目录.md')
+
+    await vault.dispose()
+    vault = new NoteVault(dir)
+    await vault.init()
+    expect(vault.getDefaultFolder()).toBe('收件箱/新笔记')
+    const afterRestart = await vault.create({ title: '重启后', content: 'e' })
+    expect(afterRestart.file).toBe('收件箱/新笔记/重启后.md')
+  })
+
+  it('共享数据目录的其他实例能读到最新默认文件夹，切换笔记库也不会丢失设置', async () => {
+    const otherRoot = join(dir, 'obsidian-vault')
+    await mkdir(otherRoot, { recursive: true })
+    const sibling = new NoteVault(dir)
+    await sibling.init()
+    try {
+      await vault.setDefaultFolder('知识')
+      expect(sibling.getDefaultFolder()).toBe('未分类')
+      expect(await sibling.resolveDefaultFolder()).toBe('知识')
+      const created = await sibling.create({ title: '同步默认', content: 'x' })
+      expect(created.file).toBe('知识/同步默认.md')
+
+      await sibling.setRoot(otherRoot)
+      expect(sibling.getDefaultFolder()).toBe('知识')
+      const raw = JSON.parse(await readFile(join(dir, 'notes-config.json'), 'utf8')) as {
+        root: string
+        defaultFolder: string
+      }
+      expect(raw).toMatchObject({ root: otherRoot, defaultFolder: '知识' })
+    } finally {
+      await sibling.dispose()
+    }
+  })
+
+  it('默认文件夹可设为根目录，非法路径被拒绝且不改变原设置', async () => {
+    await expect(vault.setDefaultFolder('../逃逸')).rejects.toThrow(/\.\./)
+    expect(vault.getDefaultFolder()).toBe('未分类')
+    await expect(vault.setDefaultFolder('.weibai')).rejects.toThrow(/保留/)
+    expect(vault.getDefaultFolder()).toBe('未分类')
+
+    expect(await vault.setDefaultFolder('')).toBe('')
+    expect(vault.getListPayload().defaultFolder).toBe('')
+    const rootNote = await vault.create({ title: '根目录默认', content: 'x' })
+    expect(rootNote.folder).toBe('')
+    expect(rootNote.file).toBe('根目录默认.md')
+  })
+
+  it('损坏的默认文件夹配置安全回退为未分类', async () => {
+    await vault.dispose()
+    await writeFile(
+      join(dir, 'notes-config.json'),
+      JSON.stringify({ version: 1, root: null, defaultFolder: '../坏路径' }),
+      'utf8'
+    )
+    vault = new NoteVault(dir)
+    await vault.init()
+    expect(vault.getDefaultFolder()).toBe('未分类')
+  })
+
   it('连接索引返回出链、反向链接上下文与未链接提及，并解析别名', async () => {
     const linked = await vault.create({
       title: '目标B',

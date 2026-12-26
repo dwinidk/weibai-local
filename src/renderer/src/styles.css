@@ -6819,6 +6819,40 @@ button:disabled {
   white-space: nowrap;
 }
 
+.nm-default-folder {
+  cursor: pointer;
+}
+
+.nm-default-folder__select {
+  width: 100%;
+  min-width: 0;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  outline: 0;
+  background: transparent;
+  color: var(--notes-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 400;
+  line-height: 15px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.nm-default-folder__select:focus-visible {
+  outline: 1px solid var(--notes-focus);
+  outline-offset: 2px;
+}
+
+.nm-default-folder__select option {
+  background: var(--reading-page, var(--notes-surface));
+  color: var(--reading-body, var(--notes-ink));
+  font-family: var(--font-body);
+  font-size: 12px;
+}
+
 .nm-default-app {
   margin-top: 2px;
 }
@@ -7657,20 +7691,6 @@ button:disabled {
   height: 14px;
 }
 
-.note-editor__content .is-outline-target {
-  border-radius: 4px;
-  animation: outline-target-flash 620ms ease;
-}
-
-@keyframes outline-target-flash {
-  from {
-    background: var(--notes-outline-active-bg);
-  }
-
-  to {
-    background: transparent;
-  }
-}
 
 .nm-sr-only {
   position: absolute;
@@ -7693,10 +7713,6 @@ button:disabled {
   .nm-doc-foot__inner,
   .note-editor__content {
     transition: none;
-  }
-
-  .note-editor__content .is-outline-target {
-    animation: none;
   }
 }
 

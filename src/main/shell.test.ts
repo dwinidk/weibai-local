@@ -9,12 +9,14 @@ const mocks = vi.hoisted(() => {
       visible: false,
       destroyed: false,
       focused: false,
+      minimized: false,
       alwaysOnTop: false,
       alwaysOnTopLevel: '',
       opacity: 1,
       bounds: { x: 0, y: 0, width: 36, height: 250 },
       moveTopCount: 0,
       hideCount: 0,
+      restoreCount: 0,
       listeners: new Map<string, Listener[]>(),
       webContents: {
         send: () => undefined,
@@ -43,7 +45,7 @@ const mocks = vi.hoisted(() => {
       isVisible: () => win.visible,
       isFocused: () => win.focused,
       show: () => { win.visible = true; win.focused = true },
-      showInactive: () => { win.visible = true },
+      showInactive: () => { win.visible = true; win.minimized = false },
       hide: () => { win.hideCount += 1; win.visible = false },
       focus: () => { win.focused = true },
       setOpacity: (value: number) => { win.opacity = value },
@@ -53,7 +55,8 @@ const mocks = vi.hoisted(() => {
       moveTop: () => { win.moveTopCount += 1 },
       setBounds: (next: any) => { win.bounds = { ...next } },
       getBounds: () => ({ ...win.bounds }),
-      isMinimized: () => false,
+      isMinimized: () => win.minimized,
+      restore: () => { win.minimized = false; win.restoreCount += 1 },
       isMaximized: () => false,
       close: () => { win.destroyed = true; win.emit('closed') }
     }
@@ -104,12 +107,14 @@ function resetWin(win: any, title: string, width = 36, height = 250): void {
   win.visible = false
   win.destroyed = false
   win.focused = false
+  win.minimized = false
   win.alwaysOnTop = false
   win.alwaysOnTopLevel = ''
   win.opacity = 1
   win.bounds = { x: 0, y: 0, width, height }
   win.moveTopCount = 0
   win.hideCount = 0
+  win.restoreCount = 0
   win.listeners.clear()
 }
 function emitIpc(channel: string, ...args: any[]): void {
@@ -199,6 +204,51 @@ describe('ShellController：磁贴常驻与置顶', () => {
     expect(mocks.shellWin.bounds.width).toBeGreaterThan(400)
     expect(mocks.shellWin.isVisible()).toBe(true)
     expect(mocks.shellWin.isAlwaysOnTop()).toBe(true)
+    mocks.shellWin.emit('closed')
+  })
+
+  it('再次打开文档时，最小化的笔记窗口会恢复、提到最前并取得焦点，脉冲后回到普通层级', async () => {
+    vi.useFakeTimers()
+    resetWin(mocks.shellWin, '未白')
+    resetWin(mocks.notesWin, '未白 — 笔记', 1200, 800)
+    process.env.TODO_SHELL_PREFS = 'Z:/non-existent/weibai-shell-test-prefs.json'
+    const controller = await ShellController.create('day', () => 'day')
+    mocks.shellWin.show()
+    expect(controller.surfaceNotesWindow()).toBe(false)
+
+    controller.openNotesManager({ noteId: null, create: true })
+    mocks.notesWin.emit('ready-to-show')
+    mocks.notesWin.minimized = true
+    mocks.notesWin.visible = false
+    mocks.notesWin.focused = false
+    mocks.notesWin.moveTopCount = 0
+    // 模拟 Win+D：磁贴也被系统最小化（Windows 下 isVisible 仍为 true）。
+    mocks.shellWin.minimized = true
+    mocks.shellWin.visible = true
+
+    controller.openNotesManager({ noteId: 'nt_a', create: false })
+    expect(mocks.shellWin.isMinimized()).toBe(false)
+    expect(mocks.shellWin.isVisible()).toBe(true)
+    expect(mocks.notesWin.restoreCount).toBe(1)
+    expect(mocks.notesWin.isMinimized()).toBe(false)
+    expect(mocks.notesWin.isVisible()).toBe(true)
+    expect(mocks.notesWin.isFocused()).toBe(true)
+    expect(mocks.notesWin.moveTopCount).toBeGreaterThan(0)
+    // 笔记窗口短暂置顶回到最前层；外壳磁贴继续以更高的 screen-saver 层级压在最上面。
+    expect(mocks.notesWin.isAlwaysOnTop()).toBe(true)
+    expect(mocks.shellWin.isAlwaysOnTop()).toBe(true)
+    expect(mocks.shellWin.alwaysOnTopLevel).toBe('screen-saver')
+
+    vi.advanceTimersByTime(200)
+    expect(mocks.notesWin.isAlwaysOnTop()).toBe(false)
+
+    // 窗口已存在时 surfaceNotesWindow 直接恢复并返回 true。
+    mocks.notesWin.minimized = true
+    mocks.notesWin.focused = false
+    expect(controller.surfaceNotesWindow()).toBe(true)
+    expect(mocks.notesWin.isMinimized()).toBe(false)
+    expect(mocks.notesWin.isFocused()).toBe(true)
+
     mocks.shellWin.emit('closed')
   })
 })

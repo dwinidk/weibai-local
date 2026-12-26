@@ -78,4 +78,24 @@ describe('notes reading design stylesheet', () => {
     expect(css).toContain(".notes-manager[data-note-layout='inspect'] .nm-sidebar,")
     expect(css).toContain('display: none !important;')
   })
+  it('阅读提示条与 700px 正文同宽并居中，不铺满整个主区', () => {
+    const rule = /\.notes-manager \.nm-banner \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(rule).toContain('width: calc(100% - 2 * var(--notes-gutter));')
+    expect(rule).toContain('max-width: 700px;')
+    expect(rule).toContain('margin: 0 auto 8px;')
+  })
+})
+
+describe('长文紧凑大纲样式', () => {
+  it('≥16 节模式使用 30px 单行密度、筛选工具与折叠树，并沿用阅读 Token', () => {
+    expect(css).toContain('.nm-outline__content.is-compact')
+    expect(css).toContain('min-height: 30px;')
+    expect(css).toContain('text-overflow: ellipsis;')
+    expect(css).toContain('.nm-outline__tools')
+    expect(css).toContain('.nm-outline__toggle')
+    expect(css).toContain('.nm-outline__toggle[aria-expanded=\'false\'] .icon')
+    expect(css).toContain('var(--reading-outline-active-bg)')
+    expect(css).toContain('var(--reading-outline-hover)')
+    expect(css).not.toContain('is-outline-target')
+  })
 })

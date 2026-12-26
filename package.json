@@ -1,7 +1,7 @@
 {
   "name": "weibai",
   "productName": "未白",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -25,7 +25,7 @@
     "mcp:smoke": "electron-vite build && node scripts/mcp-smoke.mjs",
     "mcp:e2e": "electron-vite build && node scripts/mcp-e2e.mjs",
     "mcp:notes": "electron-vite build && node scripts/mcp-notes.mjs",
-    "dist": "electron-vite build && node scripts/build-bridge.mjs && electron-builder --win portable",
+    "dist": "electron-vite build && node scripts/build-bridge.mjs && node scripts/build-portable.mjs",
     "dist:local": "node scripts/package-local.mjs",
     "deploy:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-local.ps1",
     "plugin:build": "node scripts/build-dsh-plugin.mjs",
@@ -86,7 +86,9 @@
       "icon": "build/icon.ico"
     },
     "portable": {
-      "artifactName": "未白-portable.exe"
+      "artifactName": "未白-portable.exe",
+      "unpackDirName": false,
+      "useZip": true
     }
   }
 }

@@ -96,6 +96,8 @@ export interface AppApi {
   pickNoteImage(id: string): Promise<NoteImageResult | null>
   getNoteVaultState(): Promise<NoteVaultState>
   chooseNoteVault(): Promise<NoteVaultState | null>
+  /** 设置新笔记未指定文件夹时的默认位置；空字符串表示笔记库根目录。 */
+  setDefaultNoteFolder(folder: string): Promise<string>
   getExternalDoc(id: string): Promise<ExternalDocRecord | null>
   saveExternalDoc(input: ExternalDocSaveInput): Promise<ExternalDocRecord>
   revealNoteInFolder(id: string): Promise<boolean>

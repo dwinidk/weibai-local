@@ -206,6 +206,13 @@
   color: var(--reading-ink);
 }
 
+/* ── 外部文件与保存提示条：与 700px 正文栏同宽并居中，不铺满整个主区 ── */
+.notes-manager .nm-banner {
+  width: calc(100% - 2 * var(--notes-gutter));
+  max-width: 700px;
+  margin: 0 auto 8px;
+}
+
 /* ── 笔记标题 H1：32 / 44px，自然字距，允许换行，不省略 ── */
 .notes-manager .nm-title {
   display: block;
@@ -716,6 +723,271 @@
   gap: 2px;
 }
 
+.notes-manager .nm-inspector__outline:has(.nm-outline__content.is-compact) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.notes-manager .nm-inspector__outline .nm-outline__content.is-compact {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.notes-manager .nm-inspector__outline .nm-outline__content.is-compact .nm-outline__list {
+  flex: 1;
+  min-height: 0;
+  gap: 1px;
+  overflow-y: auto;
+}
+
+/* ── 长文紧凑树（≥16 节自动启用）：30px 单行、可折叠、可筛选、可跟随 ── */
+.notes-manager .nm-outline__content.is-compact .nm-outline__head {
+  margin-bottom: 8px;
+}
+
+.notes-manager .nm-outline__tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0 2px;
+}
+
+.notes-manager .nm-outline__search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.notes-manager .nm-outline__search > .icon {
+  position: absolute;
+  left: 8px;
+  width: 14px;
+  height: 14px;
+  color: var(--reading-outline-muted);
+  pointer-events: none;
+}
+
+.notes-manager .nm-outline__search input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 27px;
+  border: 1px solid var(--reading-rule);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--reading-outline-heading);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  outline: none;
+}
+
+.notes-manager .nm-outline__search input::placeholder {
+  color: var(--reading-outline-muted);
+}
+
+.notes-manager .nm-outline__search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.notes-manager .nm-outline__search input:focus-visible {
+  border-color: var(--reading-outline-marker);
+  background: var(--reading-outline-hover);
+}
+
+.notes-manager .nm-outline__search-clear {
+  position: absolute;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--reading-outline-muted);
+  cursor: pointer;
+}
+
+.notes-manager .nm-outline__search-clear:hover {
+  background: var(--reading-outline-hover);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__search-clear .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.notes-manager .nm-outline__tool {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--reading-outline-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.notes-manager .nm-outline__tool:hover {
+  background: var(--reading-outline-hover);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__tool.is-on {
+  background: var(--reading-outline-active-bg);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__tool .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__list {
+  gap: 1px;
+  padding-bottom: 4px;
+}
+
+.notes-manager .nm-outline__row {
+  position: relative;
+  flex: none;
+  --outline-depth: 0;
+}
+
+.notes-manager .nm-outline__row[data-depth='1'] {
+  --outline-depth: 1;
+}
+
+.notes-manager .nm-outline__row[data-depth='2'] {
+  --outline-depth: 2;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item {
+  min-height: 30px;
+  padding: 5px 8px 5px calc(26px + var(--outline-depth, 0) * 14px);
+  border-radius: 5px;
+  color: var(--reading-outline-muted);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: normal;
+  white-space: nowrap;
+  text-align: left;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item.is-h1 {
+  color: var(--reading-outline-level1);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item.is-h2,
+.notes-manager .nm-outline__content.is-compact .nm-outline__item.is-h3 {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__label {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item:hover {
+  background: var(--reading-outline-hover);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item.is-active {
+  background: var(--reading-outline-active-bg);
+  color: var(--reading-outline-heading);
+  font-weight: 600;
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__item.is-active::before {
+  height: 14px;
+}
+
+.notes-manager .nm-outline__toggle {
+  position: absolute;
+  left: calc(4px + var(--outline-depth, 0) * 14px);
+  top: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--reading-outline-muted);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.notes-manager .nm-outline__toggle:hover {
+  background: var(--reading-outline-hover);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__toggle:focus-visible {
+  outline: 1px solid var(--reading-outline-marker);
+  outline-offset: -2px;
+}
+
+.notes-manager .nm-outline__toggle .icon {
+  width: 13px;
+  height: 13px;
+  transition: transform 140ms ease;
+}
+
+.notes-manager .nm-outline__toggle[aria-expanded='false'] .icon {
+  transform: rotate(-90deg);
+}
+
+.notes-manager .nm-outline__content.is-compact .nm-outline__match {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--reading-outline-active-bg);
+  color: var(--reading-outline-heading);
+}
+
+.notes-manager .nm-outline__filter-empty {
+  margin: 0;
+  padding: 12px 4px;
+  color: var(--reading-outline-muted);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 /* ── 空间不足时，优先保护 700px 正文净宽：四栏下的左两栏自动退出并排 ── */
 @media (max-width: 1599px) {
   .notes-manager[data-note-layout='inspect'] .nm-body {
@@ -745,7 +1017,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .notes-manager .nm-outline__item {
+  .notes-manager .nm-outline__item,
+  .notes-manager .nm-outline__tool,
+  .notes-manager .nm-outline__toggle,
+  .notes-manager .nm-outline__toggle .icon {
     transition: none;
   }
 }

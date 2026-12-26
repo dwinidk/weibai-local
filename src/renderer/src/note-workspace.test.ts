@@ -6,7 +6,8 @@ import {
   buildNoteViewItems,
   buildTagCounts,
   formatPropertyValue,
-  matchesTagFilter
+  matchesTagFilter,
+  resolveNewNoteFolder
 } from './note-workspace'
 
 function meta(id: string, title: string, folder: string, tags: string[]): NoteMeta {
@@ -69,6 +70,15 @@ describe('buildNoteViewItems', () => {
     expect(result.map((item) => item.note.id)).toEqual(['b', 'a'])
     expect(result[0]).toMatchObject({ excerpt: '……周会 研究……', fromSearch: true })
     expect(buildNoteViewItems(notes, { folderFilter: ALL_FOLDERS, tagFilter: '', searchHits: [] })).toEqual([])
+  })
+})
+
+describe('resolveNewNoteFolder', () => {
+  it('具体文件夹与根目录沿用浏览上下文，“全部笔记”时使用默认文件夹', () => {
+    expect(resolveNewNoteFolder('项目', '收件箱')).toBe('项目')
+    expect(resolveNewNoteFolder(ROOT_FOLDER, '收件箱')).toBe('')
+    expect(resolveNewNoteFolder(ALL_FOLDERS, '收件箱')).toBe('收件箱')
+    expect(resolveNewNoteFolder(ALL_FOLDERS, '')).toBe('')
   })
 })
 

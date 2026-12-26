@@ -221,6 +221,15 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
     return state()
   })
 
+  ipcMain.handle('notes:default-folder-set', async (event, folder: unknown): Promise<string> => {
+    assertAllowed(event.sender)
+    // 允许空字符串：它表示把新笔记默认放在笔记库根目录。
+    if (typeof folder !== 'string' || folder.length > 4096) {
+      throw new Error('默认文件夹不正确')
+    }
+    return vault.setDefaultFolder(folder)
+  })
+
   ipcMain.handle('notes:reveal-note', async (event, id: unknown): Promise<boolean> => {
     assertAllowed(event.sender)
     const file = vault.filePath(requireString(id, '笔记编号不正确'))
@@ -275,6 +284,7 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       ipcMain.removeHandler('notes:image-pick')
       ipcMain.removeHandler('notes:vault-state')
       ipcMain.removeHandler('notes:vault-choose')
+      ipcMain.removeHandler('notes:default-folder-set')
       ipcMain.removeHandler('notes:reveal-note')
       ipcMain.removeHandler('notes:open-vault-folder')
       ipcMain.removeAllListeners('notes:open-manager')

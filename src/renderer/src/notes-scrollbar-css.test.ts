@@ -59,10 +59,10 @@ describe('notes scrollbar delivery spec', () => {
 
   it('四栏、窄列表、详情列表、知识面板与专注大纲均接入对应参数', () => {
     const manager = read('NotesManager.tsx')
-    expect(manager).toContain('className="nm-sidebar note-scrollbar-column"')
-    expect(manager).toContain('className="nm-folder-list note-scrollbar note-scrollbar--vault"')
-    expect(manager).toContain('className="nm-list note-scrollbar-column"')
-    expect(manager.match(/className="nm-list__scroll note-scrollbar note-scrollbar--list"/g)).toHaveLength(2)
+    const explorer = read('NoteExplorer.tsx')
+    expect(manager).toContain('className="nm-workrail"')
+    expect(explorer).toContain('className="nm-explorer"')
+    expect(explorer).toContain('className="nm-explorer__tree note-scrollbar note-scrollbar--list"')
     expect(manager).toContain('className="nm-main note-scrollbar-column"')
     expect(manager).toContain('className="note-editor__lite-input note-scrollbar note-scrollbar--body"')
     expect(manager).toContain('nm-outline note-scrollbar-column')
@@ -81,3 +81,4 @@ describe('notes scrollbar delivery spec', () => {
     expect(read('notes-knowledge.css')).not.toContain('scrollbar-color: var(--notes-outline-border) transparent;')
   })
 })
+

@@ -1,3 +1,6 @@
+/** 新笔记未指定文件夹时的初始默认位置。空字符串表示笔记库根目录。 */
+export const DEFAULT_NOTE_FOLDER = '未分类'
+
 export type NotePropertyValue = string | number | boolean | string[] | null
 export type NoteProperties = Record<string, NotePropertyValue>
 
@@ -41,6 +44,8 @@ export interface NoteListPayload {
   folders: NoteFolderNode[]
   books: NoteBook[]
   vaultPath: string
+  /** 新笔记未指定文件夹时的默认位置；空字符串表示笔记库根目录。 */
+  defaultFolder: string
   revision: number
 }
 

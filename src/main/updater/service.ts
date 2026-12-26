@@ -43,6 +43,7 @@ export interface UpdateServiceOptions {
   justUpdatedFrom?: string | null
   beforeInstall?: () => Promise<BeforeInstallResult>
   pid?: number
+  launcherPid?: number
   spawnImpl?: PreparePortableSwapOptions['spawnImpl']
   prepareSwapImpl?: typeof preparePortableSwap
 }
@@ -204,6 +205,7 @@ export class UpdateService {
         fromVersion: this.current.currentVersion,
         updatesDir: this.options.updatesDir,
         pid: this.options.pid,
+        launcherPid: this.options.launcherPid,
         spawnImpl: this.options.spawnImpl
       })
       this.update({ status: 'installing', error: null, errorStage: null })

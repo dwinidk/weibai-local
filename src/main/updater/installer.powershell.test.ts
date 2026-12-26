@@ -115,4 +115,74 @@ describe.skipIf(process.platform !== 'win32')('apply-update.ps1（真实 Windows
     expect(logText).toContain('launch failed')
     expect(logText).toContain('rolled back to previous version')
   }, 15_000)
+
+  it('替换前等待便携外层启动器退出，并在取消标记存在时放弃替换', async () => {
+    const dir = await tempDir()
+    const target = join(dir, 'target.exe')
+    const staged = `${target}.update.new`
+    const backup = `${target}.bak`
+    const helper = join(dir, 'apply-update.ps1')
+    const log = join(dir, 'apply-update.log')
+    const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+
+    await copyFile(join(system32, 'whoami.exe'), target)
+    await copyFile(join(system32, 'where.exe'), staged)
+    await writeFile(helper, buildApplyUpdateScript(), 'utf8')
+
+    const shortLived = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 80)'], { stdio: 'ignore' })
+    const launcher = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 650)'], { stdio: 'ignore' })
+    const startedAt = Date.now()
+    const code = await runHelper([
+      helper,
+      '-WaitPid',
+      String(shortLived.pid),
+      '-LauncherPid',
+      String(launcher.pid),
+      '-Target',
+      target,
+      '-Staged',
+      staged,
+      '-Backup',
+      backup,
+      '-LogPath',
+      log
+    ])
+    const elapsed = Date.now() - startedAt
+    expect(code).toBe(0)
+    expect(elapsed).toBeGreaterThanOrEqual(850)
+    expect(await readFile(target)).toEqual(await readFile(join(system32, 'where.exe')))
+    expect(await readFile(log, 'utf8')).toContain('waiting for launcher pid')
+
+    // 外部取消标记存在时，脚本应在等待旧进程前就退出，且 finally 清理暂存文件
+    const abortDir = await tempDir()
+    const abortTarget = join(abortDir, 'target.exe')
+    const abortStaged = `${abortTarget}.update.new`
+    const abortHelper = join(abortDir, 'apply-update.ps1')
+    const abortLog = join(abortDir, 'apply-update.log')
+    const abortBackup = abortTarget + '.bak'
+    const abortFile = join(abortDir, 'apply-update.abort')
+    await copyFile(join(system32, 'whoami.exe'), abortTarget)
+    await copyFile(join(system32, 'where.exe'), abortStaged)
+    await writeFile(abortHelper, buildApplyUpdateScript(), 'utf8')
+    await writeFile(abortFile, 'aborted', 'utf8')
+    const abortCode = await runHelper([
+      abortHelper,
+      '-WaitPid',
+      '2147483646',
+      '-Target',
+      abortTarget,
+      '-Backup',
+      abortBackup,
+      '-Staged',
+      abortStaged,
+      '-AbortFile',
+      abortFile,
+      '-LogPath',
+      abortLog
+    ])
+    expect(abortCode).toBe(0)
+    expect(await readFile(abortTarget)).toEqual(await readFile(join(system32, 'whoami.exe')))
+    await expect(access(abortStaged)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(abortLog, 'utf8')).toContain('update cancelled before waiting')
+  }, 15_000)
 })

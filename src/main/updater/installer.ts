@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { UpdateInstallMode } from '../../shared/update'
 import { verifyDownloadedFile } from './download'
@@ -27,6 +28,8 @@ export interface PreparePortableSwapOptions {
   fromVersion: string
   updatesDir: string
   pid?: number
+  /** portable 外层启动器的 PID；它退出前会一直占用目标 exe。 */
+  launcherPid?: number
   systemRoot?: string
   spawnImpl?: typeof spawn
 }
@@ -87,7 +90,10 @@ export function buildApplyUpdateScript(): string {
     "  [Parameter(Mandatory = $true)][string]$Staged,",
     "  [Parameter(Mandatory = $true)][string]$Backup,",
     "  [string]$LaunchArgs = '',",
-    "  [string]$LogPath = ''",
+    "  [string]$LogPath = '',",
+    "  [int]$LauncherPid = 0,",
+    "  [string]$RunId = '',",
+    "  [string]$AbortFile = ''",
     ")",
     "",
     "$ErrorActionPreference = 'Stop'",
@@ -110,9 +116,22 @@ export function buildApplyUpdateScript(): string {
     "}",
     "",
     "try {",
+    "  Write-UpdateLog ('helper started run=' + $RunId + ' pid=' + $WaitPid)",
+    "  if (-not [string]::IsNullOrEmpty($AbortFile) -and (Test-Path -LiteralPath $AbortFile -PathType Leaf)) {",
+    "    Write-UpdateLog 'update cancelled before waiting'",
+    "    return",
+    "  }",
     "  Write-UpdateLog ('waiting for pid ' + $WaitPid)",
     "  try { Wait-Process -Id $WaitPid -Timeout 40 -ErrorAction SilentlyContinue } catch { }",
-    "  Start-Sleep -Milliseconds 350",
+    "  if ($LauncherPid -gt 0 -and $LauncherPid -ne $PID) {",
+    "    Write-UpdateLog ('waiting for launcher pid ' + $LauncherPid)",
+    "    try { Wait-Process -Id $LauncherPid -Timeout 60 -ErrorAction SilentlyContinue } catch { }",
+    "  }",
+    "  Start-Sleep -Milliseconds 250",
+    "  if (-not [string]::IsNullOrEmpty($AbortFile) -and (Test-Path -LiteralPath $AbortFile -PathType Leaf)) {",
+    "    Write-UpdateLog 'update cancelled before replacement'",
+    "    return",
+    "  }",
     "",
     "  $installed = $false",
     "  for ($attempt = 0; $attempt -lt 160 -and -not $installed; $attempt++) {",
@@ -170,6 +189,18 @@ export function buildApplyUpdateScript(): string {
     "  }",
     "} catch {",
     "  Write-UpdateLog ('update failed: ' + $_.Exception.Message)",
+    "  try {",
+    "    if (-not (Test-Path -LiteralPath $Target -PathType Leaf) -and (Test-Path -LiteralPath $Backup -PathType Leaf)) {",
+    "      Move-Item -LiteralPath $Backup -Destination $Target -Force -ErrorAction Stop",
+    "      Write-UpdateLog 'restored previous version after failure'",
+    "    }",
+    "    if (Test-Path -LiteralPath $Target -PathType Leaf) {",
+    "      Start-UpdatedProcess -FilePath $Target -Arguments '' -WorkingDirectory (Split-Path -Parent $Target)",
+    "      Write-UpdateLog 'relaunched existing version after failure'",
+    "    }",
+    "  } catch {",
+    "    Write-UpdateLog ('recovery failed: ' + $_.Exception.Message)",
+    "  }",
     "} finally {",
     "  if (Test-Path -LiteralPath $Staged -PathType Leaf) {",
     "    Remove-Item -LiteralPath $Staged -Force -ErrorAction SilentlyContinue",
@@ -216,6 +247,22 @@ function waitForSpawn(child: ChildProcess): Promise<void> {
   })
 }
 
+/** 等到替换脚本真正写出启动标记，避免仅 spawn 成功但 WSH/策略拦截时静默退出。 */
+async function waitForHelperStart(logPath: string, runId: string, timeoutMs: number): Promise<void> {
+  const marker = `helper started run=${runId}`
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const text = await readFile(logPath, 'utf8')
+      if (text.includes(marker)) return
+    } catch {
+      // 日志尚未创建，继续等待替换脚本启动
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+  }
+  throw new Error('更新辅助进程启动超时')
+}
+
 export async function preparePortableSwap(
   options: PreparePortableSwapOptions
 ): Promise<PreparedPortableSwap> {
@@ -249,7 +296,15 @@ export async function preparePortableSwap(
   const helperPath = join(options.updatesDir, 'apply-update.ps1')
   const launcherPath = join(options.updatesDir, 'launch-update.vbs')
   const logPath = join(options.updatesDir, 'apply-update.log')
+  const abortPath = join(options.updatesDir, 'apply-update.abort')
   await mkdir(options.updatesDir, { recursive: true })
+  await rm(abortPath, { force: true })
+  await rm(`${logPath}.prev`, { force: true }).catch(() => undefined)
+  try {
+    await rename(logPath, `${logPath}.prev`)
+  } catch {
+    // 首次更新时还没有历史日志
+  }
   await rm(stagedPath, { force: true })
   await copyFile(options.downloadedPath, stagedPath)
 
@@ -273,6 +328,11 @@ export async function preparePortableSwap(
 
   await writeFile(helperPath, buildApplyUpdateScript(), 'utf8')
   const spawnImpl = options.spawnImpl ?? spawn
+  const runId = randomUUID()
+  const launcherPid =
+    typeof options.launcherPid === 'number' && Number.isInteger(options.launcherPid) && options.launcherPid > 0
+      ? options.launcherPid
+      : 0
   const launchArgs = `--weibai-updated-from=${options.fromVersion}`
   const commandLine = [
     quoteCommandArg(powershell),
@@ -292,6 +352,12 @@ export async function preparePortableSwap(
     quoteCommandArg(stagedPath),
     '-Backup',
     quoteCommandArg(backupPath),
+    '-LauncherPid',
+    String(launcherPid),
+    '-RunId',
+    quoteCommandArg(runId),
+    '-AbortFile',
+    quoteCommandArg(abortPath),
     '-LaunchArgs',
     quoteCommandArg(launchArgs),
     '-LogPath',
@@ -311,6 +377,17 @@ export async function preparePortableSwap(
     await rm(stagedPath, { force: true }).catch(() => undefined)
     const reason = err instanceof Error ? err.message : '无法启动更新程序'
     throw new Error(`无法启动更新替换进程：${reason}`)
+  }
+
+  // 真实启动时等脚本写出握手标记；测试注入 spawnImpl 时不会执行真实辅助进程。
+  if (!options.spawnImpl) {
+    try {
+      await waitForHelperStart(logPath, runId, 12_000)
+    } catch {
+      await writeFile(abortPath, 'aborted\n', 'utf8').catch(() => undefined)
+      await rm(stagedPath, { force: true }).catch(() => undefined)
+      throw new Error(`无法启动更新替换进程：辅助脚本未响应，请查看日志 ${logPath}`)
+    }
   }
 
   return { helperPath, launcherPath, stagedPath, backupPath, logPath }

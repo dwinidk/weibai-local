@@ -64,6 +64,7 @@ async function setup(
   store: TodoStore
   events: McpServiceEvent[]
   dataDir: string
+  vault?: NoteVault
 }> {
   const root = await mkdtemp(join(tmpdir(), 'weibai-service-'))
   const store = new TodoStore(join(root, 'data'))
@@ -97,7 +98,7 @@ async function setup(
     await service.dispose()
     await rm(root, { recursive: true, force: true })
   })
-  return { service, store, events, dataDir: store.dataDir }
+  return { service, store, events, dataDir: store.dataDir, ...(vault ? { vault } : {}) }
 }
 
 async function canListen(port: number): Promise<boolean> {
@@ -456,6 +457,57 @@ describe('McpService', () => {
         expect.arrayContaining([expect.objectContaining({ source: a.id, target: b.id })])
       )
       expect(graph.unresolved).toEqual([])
+    },
+    30_000
+  )
+
+  it(
+    '新笔记默认文件夹可自定义，MCP 省略 folder 时遵循而显式 folder 优先',
+    async () => {
+      const { service, vault } = await setup(0, 5, undefined, { vault: true })
+      await vault!.setDefaultFolder('收件箱/收集')
+      const started = await service.start()
+      const port = started.port!
+      const client = new Client({ name: 'default-folder-test', version: '0.1.0' })
+      cleanups.push(async () => {
+        await client.close().catch(() => undefined)
+      })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp?key=${KEY}`))
+      )
+
+      const books = readJson(
+        await client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'list_note_books', arguments: {} }
+        })
+      )
+      expect(books.defaultFolder).toBe('收件箱/收集')
+
+      const created = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '默认位置', content: '正文' }
+        })
+      ).note
+      expect(created.folder).toBe('收件箱/收集')
+
+      const explicit = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '指定位置', content: '正文', folder: '归档' }
+        })
+      ).note
+      expect(explicit.folder).toBe('归档')
+
+      const root = readJson(
+        await client.callTool({
+          name: 'create_note',
+          arguments: { title: '根目录位置', content: '正文', folder: '' }
+        })
+      ).note
+      expect(root.folder).toBe('')
+      expect(root.file).toBe('根目录位置.md')
     },
     30_000
   )

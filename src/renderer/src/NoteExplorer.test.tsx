@@ -1,0 +1,128 @@
+/** @vitest-environment happy-dom */
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import NoteExplorer from './NoteExplorer'
+import type { NoteMeta, NoteFolderNode, NoteSearchHit, NoteTrashItem } from '../../shared/notes'
+
+const now = Date.now()
+
+function meta(id: string, title: string, folder: string, tags: string[], createdAt = now, updatedAt = now): NoteMeta {
+  return { id, title, folder, file: folder ? folder + '/' + title + '.md' : title + '.md', excerpt: '摘要 ' + title, createdAt, updatedAt, hasImage: false, thumbnailUrl: null, tags, aliases: [] }
+}
+
+const notes = [
+  meta('a', '分布式笔记系统设计', 'docs/未白/产品设计', ['设计', 'AI', '未白']),
+  meta('b', '检索增强阅读索引', '阅读/论文', ['AI', '阅读'], now - 86400000 * 300, now - 86400000 * 300),
+  meta('c', '没有归属的一句话', '', [], now - 86400000 * 400, now - 86400000 * 400)
+]
+
+const roots: Root[] = []
+const baseProps = {
+  notes,
+  folderNodes: [] as NoteFolderNode[],
+  trash: [] as NoteTrashItem[],
+  mode: 'notes' as const,
+  loading: false,
+  error: null,
+  selectedId: null,
+  selectedFolder: null,
+  query: '',
+  searchQuery: '',
+  searching: false,
+  searchHits: null as NoteSearchHit[] | null,
+  defaultFolder: '未分类',
+  autoFolder: false,
+  externalTopic: null,
+  onSearchChange: vi.fn(),
+  onOpenNote: vi.fn(),
+  onCreateNote: vi.fn(),
+  onCreateFolder: vi.fn(async () => null),
+  onOpenTrash: vi.fn(),
+  onExitTrash: vi.fn(),
+  onRestoreTrash: vi.fn(),
+  onPurgeTrash: vi.fn()
+}
+
+async function mount(overrides: Record<string, unknown> = {}): Promise<HTMLDivElement> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push(root)
+  const props = { ...baseProps, onSearchChange: vi.fn(), onOpenNote: vi.fn(), onCreateNote: vi.fn(), ...overrides }
+  await act(async () => {
+    root.render(React.createElement(NoteExplorer, props as never))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  return container
+}
+
+function setInput(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+beforeEach(() => {
+  ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+})
+
+afterEach(async () => {
+  while (roots.length) {
+    const root = roots.pop()!
+    await act(async () => { root.unmount() })
+  }
+  document.body.innerHTML = ''
+})
+
+describe('NoteExplorer', () => {
+  it('默认收起筛选；树按目录展示笔记并将未分类置底', async () => {
+    const container = await mount()
+    expect(container.querySelector('#nm-explorer-filters')?.hasAttribute('hidden')).toBe(true)
+    const text = container.querySelector('[role="tree"]')?.textContent ?? ''
+    expect(text).toContain('docs')
+    expect(text).toContain('阅读')
+    expect(text.indexOf('阅读')).toBeLessThan(text.indexOf('未分类'))
+    expect(container.querySelector('.nm-note')?.textContent).toContain('没有归属的一句话')
+  })
+
+  it('话题筛选立即修剪目录，结果条显示命中数', async () => {
+    const container = await mount()
+    const filterToggle = container.querySelector<HTMLButtonElement>('button[aria-controls="nm-explorer-filters"]')!
+    await act(async () => { filterToggle.click() })
+    expect(container.querySelector('#nm-explorer-filters')?.hasAttribute('hidden')).toBe(false)
+    const chip = Array.from(container.querySelectorAll<HTMLButtonElement>('.nm-x-topic')).find((button) => button.textContent?.includes('#设计'))!
+    await act(async () => { chip.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const titles = Array.from(container.querySelectorAll('.nm-note')).map((el) => el.textContent ?? '')
+    expect(titles.some((title) => title.includes('分布式笔记系统设计'))).toBe(true)
+    expect(titles.some((title) => title.includes('检索增强阅读索引'))).toBe(false)
+    expect(container.querySelector('.nm-explorer__resultbar')?.textContent).toContain('1 篇')
+  })
+
+  it('日期快捷项立即应用并显示口径', async () => {
+    const container = await mount()
+    const filterToggle = container.querySelector<HTMLButtonElement>('button[aria-controls="nm-explorer-filters"]')!
+    await act(async () => { filterToggle.click() })
+    const trigger = container.querySelector<HTMLButtonElement>('.nm-x-date-trigger')!
+    await act(async () => { trigger.click() })
+    const today = Array.from(container.querySelectorAll<HTMLButtonElement>('.nm-x-menu__item')).find((button) => button.textContent?.trim() === '今天')!
+    await act(async () => { today.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(container.querySelector('.nm-x-date-trigger')?.textContent).toContain('创建 · 今天')
+    const titles = Array.from(container.querySelectorAll('.nm-note')).map((el) => el.textContent ?? '')
+    expect(titles.some((title) => title.includes('分布式笔记系统设计'))).toBe(true)
+    expect(titles.some((title) => title.includes('没有归属的一句话'))).toBe(false)
+  })
+
+  it('新建文件夹以当前笔记目录为父路径，成功后显示空目录', async () => {
+    const onCreateFolder = vi.fn(async () => null)
+    const container = await mount({ selectedFolder: 'docs/未白', onCreateFolder })
+    const add = container.querySelector<HTMLButtonElement>('button[aria-label="新建文件夹"]')!
+    await act(async () => { add.click() })
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="文件夹名称"]')!
+    await act(async () => { setInput(input, '草稿') })
+    const form = container.querySelector<HTMLFormElement>('.nm-x-folder-form')!
+    await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(onCreateFolder).toHaveBeenCalledWith('docs/未白/草稿')
+    expect(container.querySelector('[role="tree"]')?.textContent).toContain('草稿')
+  })
+})

@@ -100,10 +100,13 @@ describe('buildApplyUpdateScript', () => {
     const script = buildApplyUpdateScript()
     expect(script).toMatch(/^[\x00-\x7F]*$/)
     expect(script).toContain('Wait-Process -Id $WaitPid')
+    expect(script).toContain('helper started run=')
+    expect(script).toContain('Wait-Process -Id $LauncherPid')
     expect(script).toContain('Move-Item -LiteralPath $Staged -Destination $Target -Force')
     expect(script).toContain('[System.Diagnostics.Process]::Start($psi)')
     expect(script).toContain('Start-UpdatedProcess -FilePath $Target -Arguments $LaunchArgs')
     expect(script).toContain('rolled back to previous version')
+    expect(script).toContain('relaunched existing version after failure')
     expect(script).toContain("Remove-Item -LiteralPath $Staged -Force")
   })
 })
@@ -159,6 +162,7 @@ describe('preparePortableSwap', () => {
       fromVersion: '0.1.0',
       updatesDir,
       pid: 4321,
+      launcherPid: 8765,
       systemRoot: 'C:\\Windows',
       spawnImpl: mock.impl
     })
@@ -183,6 +187,9 @@ describe('preparePortableSwap', () => {
     expect(launcher).toContain('--weibai-updated-from=0.1.0')
     expect(launcher).toContain(result.logPath)
     expect(launcher).toContain('4321')
+    expect(launcher).toContain('-LauncherPid 8765')
+    expect(launcher).toContain('-RunId')
+    expect(launcher).toContain('-AbortFile')
 
     expect(mock.calls).toHaveLength(1)
     const call = mock.calls[0]!

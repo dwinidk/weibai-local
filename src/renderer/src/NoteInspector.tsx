@@ -144,7 +144,12 @@ export default function NoteInspector({
         )}
         {tab === 'outline' && (
           <div className="nm-inspector__outline">
-            <NoteOutline items={outline} activeId={activeHeading} onSelect={onOutlineSelect} />
+            <NoteOutline
+              items={outline}
+              activeId={activeHeading}
+              onSelect={onOutlineSelect}
+              scopeKey={note.id}
+            />
           </div>
         )}
         {tab === 'history' && (

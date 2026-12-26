@@ -7,6 +7,7 @@ import {
   NOTES_MIN_WIDTH,
   type LayoutRect
 } from './window-layout'
+import { surfaceWindow } from './window-activation'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -117,8 +118,8 @@ export function createNotesWindow(bounds: LayoutRect, initialTheme: Theme): Brow
 
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return
-    win.show()
-    win.focus()
+    // 从文件关联 / 后台启动时 Windows 可能拒绝把新窗口提到前台；统一走 surfaceWindow。
+    surfaceWindow(win)
   })
 
   loadRenderer(win)

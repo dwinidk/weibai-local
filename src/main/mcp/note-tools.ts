@@ -122,15 +122,16 @@ export function registerNoteTools(server: McpServer, vault: NoteVault, hooks: To
     'list_note_books',
     {
       title: '查看笔记库',
-      description: '返回当前笔记库（笔记空间）和总篇数。',
+      description: '返回当前笔记库（笔记空间）、总篇数与新笔记默认文件夹。',
       inputSchema: listNoteFoldersInput,
       annotations: { readOnlyHint: true }
     },
-    () => {
+    async () => {
       try {
         const payload = vault.getListPayload()
+        const defaultFolder = await vault.resolveDefaultFolder()
         hooks.onActivity({ at: hooks.now(), action: 'list', title: '笔记库' })
-        return ok({ vault: payload.vaultPath, books: payload.books, revision: payload.revision })
+        return ok({ vault: payload.vaultPath, books: payload.books, defaultFolder, revision: payload.revision })
       } catch (err) {
         return fail(describeError(err))
       }
@@ -361,7 +362,7 @@ export function registerNoteTools(server: McpServer, vault: NoteVault, hooks: To
     {
       title: '新建笔记',
       description:
-        '创建一篇 Markdown 笔记。folder 为相对笔记库的文件夹路径，省略时放入“未分类”；不存在时会自动创建。',
+        '创建一篇 Markdown 笔记。folder 为相对笔记库的文件夹路径；省略时放入用户设置的默认文件夹（初始为“未分类”，可设为根目录），传空字符串 "" 表示放在笔记库根目录；不存在时会自动创建。',
       inputSchema: createNoteInput
     },
     async (args) => {

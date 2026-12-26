@@ -50,6 +50,16 @@ export function matchesFolderFilter(folder: string, filter: string): boolean {
   return folder === filter || folder.startsWith(`${filter}/`)
 }
 
+/**
+ * 决定新建笔记的目标文件夹：具体文件夹或根目录沿用当前浏览位置，
+ * 正在看“全部笔记”时使用用户设置的默认文件夹。
+ */
+export function resolveNewNoteFolder(folderFilter: string, defaultFolder: string): string {
+  if (folderFilter === ROOT_FOLDER) return ''
+  if (folderFilter !== ALL_FOLDERS) return folderFilter
+  return defaultFolder
+}
+
 export function buildNoteViewItems(
   notes: readonly NoteMeta[],
   options: NoteViewOptions

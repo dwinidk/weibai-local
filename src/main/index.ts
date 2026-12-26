@@ -19,6 +19,7 @@ import { registerPrefsIpc, type PrefsIpcHandle } from './prefs-ipc'
 import { enableShotMode } from './shot'
 import { primaryMarkdownPath } from './open-files'
 import { ShellController } from './shell'
+import { surfaceWindow } from './window-activation'
 import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
 import { flushNotesBeforeUpdate, registerUpdateIpc, type UpdateIpcHandle } from './update-ipc'
 import { resolveInstallTarget } from './updater/installer'
@@ -62,6 +63,14 @@ let rendererReady = false
 let rendererReadyListener: ((event: Electron.IpcMainEvent) => void) | null = null
 const pendingOpenPaths: string[] = []
 let openingFile = false
+
+// 冷启动参数在任何 second-instance 事件之前入队：先启动时双击的文件先处理，
+// 启动过程中再次收到的文件请求排在后面，最终呈现最后一次请求的文档。
+const launchMarkdownPath = primaryMarkdownPath(process.argv, {
+  startIndex: app.isPackaged ? 1 : 2,
+  cwd: process.cwd()
+})
+if (launchMarkdownPath) pendingOpenPaths.push(resolve(launchMarkdownPath))
 
 async function bootstrap(): Promise<void> {
   await app.whenReady()
@@ -143,19 +152,25 @@ async function bootstrap(): Promise<void> {
     () => shell?.win ?? null,
     () => shell?.notesWindow ?? null
   )
+  const installTarget = resolveInstallTarget({
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    portableExeFile: process.env.PORTABLE_EXECUTABLE_FILE,
+    execPath: process.execPath
+  })
   updates = new UpdateService({
     currentVersion: app.getVersion(),
-    target: resolveInstallTarget({
-      isPackaged: app.isPackaged,
-      platform: process.platform,
-      portableExeFile: process.env.PORTABLE_EXECUTABLE_FILE,
-      execPath: process.execPath
-    }),
+    target: installTarget,
     updatesDir: join(app.getPath('userData'), 'updates'),
     fetchImpl: (input, init) => net.fetch(input, init),
     quit: () => app.quit(),
     beforeInstall: () => flushNotesBeforeUpdate(shell?.notesWindow ?? null),
-    justUpdatedFrom: parseUpdatedFromArg(process.argv, app.getVersion())
+    justUpdatedFrom: parseUpdatedFromArg(process.argv, app.getVersion()),
+    // portable 版外层启动器在退出前会占用目标 exe，替换脚本需等它一并退出。
+    launcherPid:
+      installTarget.mode === 'portable' && Number.isInteger(process.ppid) && process.ppid > 0
+        ? process.ppid
+        : undefined
   })
   updateIpc = registerUpdateIpc(
     updates,
@@ -194,11 +209,6 @@ async function bootstrap(): Promise<void> {
   shell.win.webContents.on('did-start-loading', () => {
     rendererReady = false
   })
-  const firstOpenPath = primaryMarkdownPath(process.argv, {
-    startIndex: app.isPackaged ? 1 : 2,
-    cwd: process.cwd()
-  })
-  if (firstOpenPath) queueOpenPath(firstOpenPath)
   updates.start()
   const shotDir = process.env.TODO_SHOT_DIR
   if (shotDir) {
@@ -391,7 +401,12 @@ async function flushPendingOpen(): Promise<void> {
       if (!shell || shell.win.isDestroyed()) break
       const next = pendingOpenPaths.shift()
       if (!next) break
-      await openLocalMarkdown(next)
+      try {
+        await openLocalMarkdown(next)
+      } catch (err) {
+        // 单个文件失败不能卡住后续排队的打开请求。
+        console.error(`[main] 处理待打开文件失败: ${next}`, err)
+      }
     }
   } finally {
     openingFile = false
@@ -414,7 +429,11 @@ async function openLocalMarkdown(filePath: string): Promise<void> {
   // 1) 笔记库内的文件：直接按 id 打开现有笔记。
   const noteId = vault.resolveIdByPath(target) ?? vault.resolveIdByPath(requested)
   if (noteId) {
-    activeShell.openNotesManager({ noteId, create: false })
+    try {
+      activeShell.openNotesManager({ noteId, create: false })
+    } catch (err) {
+      reportOpenError(target, err)
+    }
     return
   }
 
@@ -506,13 +525,17 @@ if (!hasSingleInstanceLock) {
   if (app.isPackaged) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       const file = primaryMarkdownPath(commandLine, { startIndex: 1, cwd: workingDirectory })
-      if (file) queueOpenPath(file)
-      const win = shell?.notesWindow ?? shell?.win
+      if (file) {
+        queueOpenPath(file)
+        // 打开请求会创建或恢复笔记窗口：已存在时立即从最小化 / 后台恢复，
+        // 尚未创建时由新窗口的 ready-to-show 负责呈现，不能把焦点给到外壳磁贴。
+        shell?.surfaceNotesWindow()
+        return
+      }
+      if (shell?.surfaceNotesWindow()) return
+      const win = shell?.win
       if (!win || win.isDestroyed()) return
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-      if (win === shell?.win) win.moveTop()
+      surfaceWindow(win)
     })
   }
   void bootstrap().catch((err: unknown) => {

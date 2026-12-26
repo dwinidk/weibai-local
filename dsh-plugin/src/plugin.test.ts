@@ -194,6 +194,24 @@ describe('weibai-dsh-plugin', () => {
     expect(after.count).toBe(0)
   })
 
+  it('新笔记默认文件夹设置在 DSH 工具与列表接口中保持一致', async () => {
+    const { runtime, tools } = await setup()
+    const vault = await runtime.getVault()
+    await vault.setDefaultFolder('收件箱/收集')
+
+    const created = await call(tools.get('weibai_create_note')!, { title: '默认位置', content: '正文' })
+    expect((created.note as Record<string, unknown>).folder).toBe('收件箱/收集')
+
+    const books = await call(tools.get('weibai_list_note_books')!, {})
+    expect(books.defaultFolder).toBe('收件箱/收集')
+
+    const explicit = await call(tools.get('weibai_create_note')!, {
+      title: '指定位置',
+      folder: '归档'
+    })
+    expect((explicit.note as Record<string, unknown>).folder).toBe('归档')
+  })
+
   it('Cordis 入口注册全部工具和受保护的 Web API 路由', async () => {
     const root = await mkdtemp(join(tmpdir(), 'weibai-dsh-apply-'))
     roots.push(root)

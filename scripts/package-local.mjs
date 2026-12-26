@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildPortable } from './build-portable.mjs'
 
 // 本机终端安全软件会实时锁住 Electron 解压出的 default_app.asar，
 // 导致 electron-builder 的“解压 + 移动目录”失败。这里改用不含该文件的
@@ -13,7 +14,6 @@ const electronDist = path.join(cacheDir, 'electron-dist')
 // 终端安全软件可能锁住上一轮产物，固定输出目录会无法清理；每轮用独立目录。
 const outDir = path.join(cacheDir, `dist-out-${Date.now()}`)
 const electronVite = path.join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
-const electronBuilder = path.join(root, 'node_modules', 'electron-builder', 'cli.js')
 
 function run(cmd, args) {
   const result = spawnSync(cmd, args, { cwd: root, stdio: 'inherit' })
@@ -49,13 +49,9 @@ run(process.execPath, [electronVite, 'build'])
 run(process.execPath, [path.join(root, 'scripts', 'build-bridge.mjs')])
 stageElectron()
 
-run(process.execPath, [
-  electronBuilder,
-  '--win',
-  'portable',
-  `--config.directories.output=${path.relative(root, outDir)}`,
-  `--config.electronDist=${path.relative(root, electronDist)}`
-])
+// 使用编程式 API 构建，借 effectiveOptionComputed 修复 portable.unpackDirName=false
+// 在 electron-builder 26.18.0 中失效的问题（详见 scripts/build-portable.mjs）。
+await buildPortable({ outDir, electronDist })
 
 // 固定产物名：文件关联指向这个稳定路径，升级版本时不能改变文件名。
 const exeName = '未白-portable.exe'

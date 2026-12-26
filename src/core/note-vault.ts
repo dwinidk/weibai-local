@@ -3,6 +3,7 @@ import { watch, type FSWatcher } from 'node:fs'
 import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { DEFAULT_NOTE_FOLDER } from '../shared/notes'
 import type {
   NoteBacklink,
   NoteBook,
@@ -56,7 +57,6 @@ import { atomicWriteFile, atomicWriteJson, atomicWriteText } from './atomic'
 import { withFileLock } from './file-lock'
 
 const META_DIR = '.weibai'
-const DEFAULT_FOLDER = '未分类'
 const MAX_NOTE_BYTES = 4 * 1024 * 1024
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const IMPORTABLE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
@@ -70,6 +70,8 @@ const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conou
 interface VaultConfig {
   version: 1
   root: string | null
+  /** 新笔记未指定文件夹时的默认位置；空字符串表示笔记库根目录。 */
+  defaultFolder?: string
 }
 
 interface NoteEntry {
@@ -133,6 +135,7 @@ export class NoteVault {
   readonly dataDir: string
   private readonly configPath: string
   private root = ''
+  private defaultFolder: string = DEFAULT_NOTE_FOLDER
   private entries = new Map<string, NoteEntry>()
   private folders = new Set<string>()
   private scanCache = new Map<string, ScanCacheEntry>()
@@ -151,10 +154,11 @@ export class NoteVault {
 
   async init(): Promise<void> {
     const configured = await this.loadConfig()
+    this.defaultFolder = configured.defaultFolder
     const fallback = join(this.dataDir, 'notes')
-    if (configured) {
+    if (configured.root) {
       try {
-        await this.openRoot(configured)
+        await this.openRoot(configured.root)
         this.error = null
         return
       } catch (err) {
@@ -172,6 +176,30 @@ export class NoteVault {
 
   vaultPath(): string {
     return this.root
+  }
+
+  /** 新笔记未指定 folder 时的目标文件夹；空字符串表示笔记库根目录。 */
+  getDefaultFolder(): string {
+    return this.defaultFolder
+  }
+
+  /**
+   * 重新读取持久化配置里的默认文件夹。
+   * DSH 插件与桌面 EXE 可能同时长驻并共用同一数据目录，写入时用这里拿到用户最新设置。
+   */
+  async resolveDefaultFolder(): Promise<string> {
+    const persisted = await this.readPersistedDefaultFolder()
+    if (persisted !== null) this.defaultFolder = persisted
+    return this.defaultFolder
+  }
+
+  async setDefaultFolder(folderInput: string): Promise<string> {
+    return this.enqueue(async () => {
+      const next = sanitizeFolder(folderInput)
+      this.defaultFolder = next
+      await this.persistConfig()
+      return next
+    })
   }
 
   lastError(): string | null {
@@ -194,7 +222,7 @@ export class NoteVault {
     await this.enqueue(async () => {
       if (target !== this.root) await this.openRoot(target)
       this.error = null
-      await atomicWriteJson(this.configPath, { version: 1, root: target } satisfies VaultConfig)
+      await this.persistConfig()
     })
   }
 
@@ -204,6 +232,7 @@ export class NoteVault {
       folders: this.folderTree(),
       books: this.books(),
       vaultPath: this.root,
+      defaultFolder: this.defaultFolder,
       revision: this.revision
     }
   }
@@ -436,7 +465,9 @@ export class NoteVault {
   ): Promise<NoteRecord> {
     return this.enqueueWrite(async () => {
       const title = sanitizeTitle(input.title)
-      const folder = sanitizeFolder(input.folder ?? DEFAULT_FOLDER)
+      const requestedFolder =
+        input.folder === undefined ? await this.resolveDefaultFolder() : input.folder
+      const folder = sanitizeFolder(requestedFolder)
       const source = input.copyAssetsFrom ? this.entries.get(input.copyAssetsFrom) : null
       if (input.copyAssetsFrom && !source) throw new NoteVaultError('源笔记不存在')
       const folderAbs = this.resolveFolder(folder)
@@ -831,12 +862,12 @@ export class NoteVault {
       const item = items.find((entry) => entry.id === id)
       if (!item) return false
       const trashDir = join(this.root, META_DIR, 'trash', item.file)
-      let restoredFolder = DEFAULT_FOLDER
+      let restoredFolder = DEFAULT_NOTE_FOLDER
       if (typeof item.folder === 'string') {
         try {
           restoredFolder = sanitizeFolder(item.folder)
         } catch {
-          restoredFolder = DEFAULT_FOLDER
+          restoredFolder = DEFAULT_NOTE_FOLDER
         }
       }
       const targetFolder = this.resolveFolder(restoredFolder)
@@ -1076,13 +1107,38 @@ export class NoteVault {
     if (changed && this.initialized) this.bumpRevision()
   }
 
-  private async loadConfig(): Promise<string | null> {
+  private async loadConfig(): Promise<{ root: string | null; defaultFolder: string }> {
+    const fallback = { root: null, defaultFolder: DEFAULT_NOTE_FOLDER }
     try {
-      const parsed = JSON.parse(await readFile(this.configPath, 'utf8')) as VaultConfig
-      return typeof parsed.root === 'string' ? parsed.root : null
+      const parsed: unknown = JSON.parse(await readFile(this.configPath, 'utf8'))
+      if (typeof parsed !== 'object' || parsed === null) return fallback
+      const record = parsed as Record<string, unknown>
+      return {
+        root: typeof record.root === 'string' ? record.root : null,
+        defaultFolder:
+          parseConfiguredDefaultFolder(record.defaultFolder) ?? DEFAULT_NOTE_FOLDER
+      }
+    } catch {
+      return fallback
+    }
+  }
+
+  private async readPersistedDefaultFolder(): Promise<string | null> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.configPath, 'utf8'))
+      if (typeof parsed !== 'object' || parsed === null) return null
+      return parseConfiguredDefaultFolder((parsed as Record<string, unknown>).defaultFolder)
     } catch {
       return null
     }
+  }
+
+  private async persistConfig(): Promise<void> {
+    await atomicWriteJson(this.configPath, {
+      version: 1,
+      root: this.root || null,
+      defaultFolder: this.defaultFolder
+    } satisfies VaultConfig)
   }
 
   private async openRoot(nextRoot: string): Promise<void> {
@@ -1635,6 +1691,16 @@ function titleFromBody(body: string): string {
 function sanitizeTitle(value: string | undefined): string {
   const title = (value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_TITLE_LENGTH)
   return title || '未命名笔记'
+}
+
+/** 只接受能通过文件夹规范化的持久化值；空字符串（根目录）是合法值。 */
+function parseConfiguredDefaultFolder(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  try {
+    return sanitizeFolder(value)
+  } catch {
+    return null
+  }
 }
 
 function sanitizeContent(value: string): string {

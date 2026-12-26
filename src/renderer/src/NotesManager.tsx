@@ -1,7 +1,6 @@
 import {
   Suspense,
   lazy,
-  memo,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -20,12 +19,13 @@ import type {
   NoteFolderNode,
   NoteGraphPayload,
   NoteHistoryEntry,
-  NoteMeta,
   NoteRecord,
   NoteSearchHit,
   NoteTrashItem,
   NotesManagerRequest
 } from '../../shared/notes'
+import type { Theme } from '../../shared/types'
+import { DEFAULT_NOTE_FOLDER } from '../../shared/notes'
 import {
   fromExternalEditorMarkdown,
   toExternalEditorMarkdown
@@ -35,21 +35,28 @@ import {
   BrandMark,
   CloseIcon,
   FolderIcon,
-  GraphIcon,
   HistoryIcon,
   MaximizeIcon,
   MinimizeIcon,
+  MoonIcon,
   PlusIcon,
   RestoreIcon,
-  SearchIcon,
   SourceModeIcon,
-  TrashIcon
+  SunIcon,
 } from './icons'
 import { useNotes } from './useNotes'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
 import NoteGraph from './NoteGraph'
 import { NoteOutline, type OutlineItemView } from './NoteOutline'
-import { normalizeOutlineEntries } from './note-reading'
+import {
+  computeOutlineScrollTop,
+  findActiveOutlineId,
+  flashOutlineTarget,
+  readLiveOutline,
+  resolveOutlineHeading,
+  toOutlineItemView
+} from './note-outline'
+import NoteExplorer, { ExplorerIcon } from './NoteExplorer'
 import { NoteLayoutToggle } from './NoteLayoutToggle'
 import { resolveEditorMode, toggleSourceNoteId } from './editor-mode'
 import {
@@ -63,12 +70,11 @@ import {
 } from './note-layout'
 import {
   ALL_FOLDERS,
-  ROOT_FOLDER,
-  buildNoteViewItems,
-  buildTagCounts
+  resolveNewNoteFolder
 } from './note-workspace'
 import './notes-knowledge.css'
 import './notes-reading.css'
+import './notes-explorer.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
@@ -83,12 +89,6 @@ interface FlatFolder {
   depth: number
 }
 
-interface OutlineItem {
-  id: string
-  level: 1 | 2 | 3
-  text: string
-  el: HTMLElement
-}
 
 interface ContentPosition {
   element: HTMLElement
@@ -179,8 +179,19 @@ export default function NotesManager({
 }) {
   const { data, loading, error, refresh } = useNotes(true)
   const [mode, setMode] = useState<ListMode>('notes')
-  const [folderFilter, setFolderFilter] = useState(ALL_FOLDERS)
-  const [tagFilter, setTagFilter] = useState('')
+  const [defaultFolder, setDefaultFolder] = useState(DEFAULT_NOTE_FOLDER)
+  const [autoFolder, setAutoFolder] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('weibai.notes.defaultFolderAuto') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [theme, setTheme] = useState<Theme>(() => window.api.initialTheme)
+  const [externalTopic, setExternalTopic] = useState<{ name: string; token: number } | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsAutoDraft, setSettingsAutoDraft] = useState(false)
+  const [settingsFolderDraft, setSettingsFolderDraft] = useState(() => data?.defaultFolder ?? DEFAULT_NOTE_FOLDER)
   const [query, setQuery] = useState('')
   const [searchHits, setSearchHits] = useState<NoteSearchHit[] | null>(null)
   const [searching, setSearching] = useState(false)
@@ -202,8 +213,6 @@ export default function NotesManager({
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
   const [trash, setTrash] = useState<NoteTrashItem[]>([])
-  const [folderDraftOpen, setFolderDraftOpen] = useState(false)
-  const [folderDraft, setFolderDraft] = useState('')
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [editorReadyEpoch, setEditorReadyEpoch] = useState(0)
   const [sourceModeNoteId, setSourceModeNoteId] = useState<string | null>(null)
@@ -233,13 +242,14 @@ export default function NotesManager({
   const selectNoteRef = useRef<(id: string) => void>(() => undefined)
   // 递增后只有最后一次选择 / 打开请求可以改写编辑器，防止快速切换时较慢的旧响应反超。
   const navigationSeqRef = useRef(0)
+  const defaultFolderSeqRef = useRef(0)
 
   const [layout, setLayout] = useState<NoteLayout>(() =>
     typeof window === 'undefined'
       ? 'inspect'
       : readLayoutPreference(window.localStorage, window.innerWidth)
   )
-  const [outline, setOutline] = useState<OutlineItem[]>([])
+  const [outline, setOutline] = useState<OutlineItemView[]>([])
   const [activeHeading, setActiveHeading] = useState('')
   const [announcement, setAnnouncement] = useState('')
   const layoutRef = useRef<NoteLayout>(layout)
@@ -253,6 +263,8 @@ export default function NotesManager({
   const layoutAnimationsRef = useRef<Animation[]>([])
   const layoutIconRef = useRef<HTMLSpanElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const settingsDialogRef = useRef<HTMLDialogElement | null>(null)
+  const settingsSelectRef = useRef<HTMLSelectElement | null>(null)
   const focusMode = layout === 'focus'
   const outlineVisible = layout === 'focus' || (layout === 'inspect' && inspectorTab === 'outline')
 
@@ -263,16 +275,7 @@ export default function NotesManager({
   // 搜索输入保持即时响应；先本地展示，再以防抖调用 NoteVault 全文/操作符检索。
   const deferredQuery = useDeferredValue(query)
   const searchingQuery = deferredQuery.trim()
-  const tagCounts = useMemo(() => buildTagCounts(notes), [notes])
-  const viewItems = useMemo(
-    () =>
-      buildNoteViewItems(notes, {
-        folderFilter,
-        tagFilter,
-        searchHits: searchingQuery ? (searchHits ?? []) : null
-      }),
-    [notes, folderFilter, tagFilter, searchingQuery, searchHits]
-  )
+
 
   useEffect(() => {
     if (!searchingQuery) {
@@ -441,6 +444,10 @@ export default function NotesManager({
       })
       .catch(() => undefined)
   }, [])
+
+  useEffect(() => {
+    if (data) setDefaultFolder(data.defaultFolder ?? DEFAULT_NOTE_FOLDER)
+  }, [data])
 
   function applySelected(
     note: NoteRecord | null,
@@ -617,15 +624,10 @@ export default function NotesManager({
     }
   }
 
-  async function createNote(): Promise<void> {
+  async function createNote(targetFolder?: string): Promise<void> {
     const seq = ++navigationSeqRef.current
     if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
-    const target =
-      folderFilter === ROOT_FOLDER
-        ? ''
-        : folderFilter !== ALL_FOLDERS
-          ? folderFilter
-          : '未分类'
+    const target = targetFolder ?? resolveNewNoteFolder(ALL_FOLDERS, defaultFolder)
     try {
       const note = await window.api.createNote({
         title: '未命名笔记',
@@ -635,13 +637,6 @@ export default function NotesManager({
       void refresh()
       if (seq !== navigationSeqRef.current) return
       setMode('notes')
-      if (
-        folderFilter !== ALL_FOLDERS &&
-        folderFilter !== ROOT_FOLDER &&
-        !(note.folder === folderFilter || note.folder.startsWith(`${folderFilter}/`))
-      ) {
-        setFolderFilter(ALL_FOLDERS)
-      }
       applySelected(note, true)
       focusTitleRef.current = true
     } catch (err) {
@@ -694,26 +689,21 @@ export default function NotesManager({
     }
   }
 
-  async function createFolder(): Promise<void> {
-    const folder = folderDraft
+  async function createFolderPath(path: string): Promise<string | null> {
+    const folder = path
       .trim()
       .replace(/\\/g, '/')
       .replace(/^\/+|\/+$/g, '')
       .split('/')
       .filter((part) => part && part !== '.')
       .join('/')
-    if (!folder) {
-      setFolderDraftOpen(false)
-      return
-    }
+    if (!folder) return '文件夹名称不能为空'
     try {
       await window.api.createNoteFolder(folder)
-      setFolderDraft('')
-      setFolderDraftOpen(false)
-      setFolderFilter(folder)
       void refresh()
+      return null
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '新建文件夹失败')
+      return err instanceof Error ? err.message : '新建文件夹失败'
     }
   }
 
@@ -762,9 +752,7 @@ export default function NotesManager({
   }
 
   function chooseTag(tag: string): void {
-    const next = tagFilter.toLowerCase() === tag.toLowerCase() ? '' : tag
-    setTagFilter(next)
-    if (next) setFolderFilter(ALL_FOLDERS)
+    setExternalTopic({ name: tag, token: Date.now() })
     setMode('notes')
     setGraphOpen(false)
   }
@@ -798,7 +786,7 @@ export default function NotesManager({
       showToast('链接目标为空，无法创建笔记')
       return
     }
-    const folder = parts.length > 0 ? parts.join('/') : current?.folder || '未分类'
+    const folder = parts.length > 0 ? parts.join('/') : current ? current.folder : defaultFolder
     try {
       const created = await window.api.createNote({ title, content: '', folder })
       void refresh()
@@ -822,11 +810,26 @@ export default function NotesManager({
       setVaultError(next.error ?? '')
       if (!next.error) {
         applySelected(null, false)
-        setFolderFilter(ALL_FOLDERS)
         void refresh()
       }
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : '更改笔记位置失败')
+    }
+  }
+
+  async function changeDefaultFolder(folder: string): Promise<void> {
+    const seq = ++defaultFolderSeqRef.current
+    const previous = defaultFolder
+    setDefaultFolder(folder)
+    try {
+      const saved = await window.api.setDefaultNoteFolder(folder)
+      if (seq !== defaultFolderSeqRef.current) return
+      setDefaultFolder(saved)
+      void refresh()
+    } catch (err) {
+      if (seq !== defaultFolderSeqRef.current) return
+      setDefaultFolder(previous)
+      showToast(err instanceof Error ? err.message : '更改默认文件夹失败')
     }
   }
 
@@ -910,7 +913,7 @@ export default function NotesManager({
       const note = await window.api.createNote({
         title: `${title}（来自外部文件）`,
         content,
-        folder: '未分类',
+        folder: defaultFolder,
         fromExternalDocId: external.id
       })
       void refresh()
@@ -1051,29 +1054,8 @@ export default function NotesManager({
   }, [resizeTitleInput])
 
   const collectOutline = useCallback(() => {
-    const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
-    if (!surface) {
-      setOutline([])
-      return
-    }
-    const nodes = surface.querySelectorAll<HTMLElement>(
-      '.note-editor__content h1, .note-editor__content h2, .note-editor__content h3'
-    )
-    const headings: Array<{ text: string; rawLevel: 1 | 2 | 3; el: HTMLElement }> = []
-    nodes.forEach((el) => {
-      const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
-      if (!text) return
-      const rawLevel = Math.min(3, Number(el.tagName.charAt(1))) as 1 | 2 | 3
-      headings.push({ text, rawLevel, el })
-    })
-    const normalized = normalizeOutlineEntries(headings, titleRef.current)
-    const items: OutlineItem[] = normalized.map((heading, index) => ({
-      id: `outline-${index}`,
-      level: heading.level,
-      text: heading.text,
-      el: heading.el
-    }))
-    setOutline(items)
+    const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface') ?? null
+    setOutline(toOutlineItemView(readLiveOutline(surface, titleRef.current)))
   }, [])
 
   /**
@@ -1199,22 +1181,15 @@ export default function NotesManager({
   }
 
   function handleOutlineSelect(view: OutlineItemView): void {
-    const item = outline.find((entry) => entry.id === view.id)
     const surface = mainRef.current?.querySelector<HTMLElement>('.note-editor__surface')
-    if (!surface || !item || !item.el.isConnected) return
-    const offset =
-      item.el.getBoundingClientRect().top -
-      surface.getBoundingClientRect().top +
-      surface.scrollTop -
-      24
-    const max = surface.scrollHeight - surface.clientHeight
+    if (!surface) return
+    // 每次点击都从当前编辑器 DOM 现解析标题：ProseMirror 会替换标题节点，
+    // 大纲状态不缓存元素引用，也不直接改标题的 class / style。
+    const item = resolveOutlineHeading(surface, titleRef.current, view)
+    if (!item) return
     setActiveHeading(item.id)
-    scrollSurfaceTo(surface, Math.max(0, Math.min(offset, max)))
-    item.el.classList.remove('is-outline-target')
-    // 重新触发定位反馈动画：先清空样式再读取布局
-    void item.el.offsetWidth
-    item.el.classList.add('is-outline-target')
-    window.setTimeout(() => item.el.classList.remove('is-outline-target'), 700)
+    scrollSurfaceTo(surface, computeOutlineScrollTop(surface, item.el))
+    flashOutlineTarget(item.el, { reducedMotion: prefersReducedMotion() })
   }
 
   useEffect(() => {
@@ -1243,21 +1218,9 @@ export default function NotesManager({
     let frame = 0
     const update = (): void => {
       frame = 0
-      const surfaceTop = surface.getBoundingClientRect().top
-      const atTop = surface.scrollTop <= 2
-      const atBottom = surface.scrollTop + surface.clientHeight >= surface.scrollHeight - 2
-      let current: OutlineItem | undefined
-      if (atTop) {
-        current = outline[0]
-      } else {
-        for (const item of outline) {
-          if (item.el.getBoundingClientRect().top - surfaceTop <= OUTLINE_LINE) current = item
-          else break
-        }
-        if (atBottom) current = outline[outline.length - 1] ?? current
-        if (!current) current = outline[0]
-      }
-      const nextId = current?.id ?? ''
+      // 滚动高亮同样按当前 DOM 现读，编辑器重建标题节点后也不会拿着游离节点测量。
+      const live = readLiveOutline(surface, titleRef.current)
+      const nextId = findActiveOutlineId(surface, live, OUTLINE_LINE)
       setActiveHeading((prev) => (prev === nextId ? prev : nextId))
     }
     const onScroll = (): void => {
@@ -1361,11 +1324,16 @@ export default function NotesManager({
   }, [])
 
   requestHandlerRef.current = (request) => {
+    // 显式打开请求先于笔记列表到达时，必须阻止列表加载完成后的「默认选中第一篇」
+    // 覆盖掉刚打开的文档（外部文件或指定笔记）。
     if (request.externalDocId) {
+      handledInitialRef.current = true
       void openExternalDoc(request.externalDocId)
     } else if (request.create) {
+      handledInitialRef.current = true
       void createNote()
     } else if (request.noteId) {
+      handledInitialRef.current = true
       void selectNote(request.noteId)
     }
   }
@@ -1407,12 +1375,7 @@ export default function NotesManager({
     selectNoteRef.current(id)
   }, [])
 
-  const currentFolderLabel =
-    folderFilter === ALL_FOLDERS
-      ? '全部笔记'
-      : folderFilter === ROOT_FOLDER
-        ? '根目录'
-        : folderFilter
+
   const saveText =
     saveState === 'saving'
       ? '正在保存…'
@@ -1437,6 +1400,64 @@ export default function NotesManager({
             ? '未白（点击注册）'
             : mdDefault.message
 
+  useEffect(() => {
+    if (!settingsOpen) setSettingsFolderDraft(defaultFolder)
+  }, [defaultFolder, settingsOpen])
+
+  useEffect(() => {
+    const dialog = settingsDialogRef.current
+    if (!dialog) return
+    if (settingsOpen) {
+      if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal()
+      } else {
+        dialog.setAttribute('open', '')
+      }
+      window.requestAnimationFrame(() => settingsSelectRef.current?.focus())
+    } else if (dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close()
+      else dialog.removeAttribute('open')
+    }
+  }, [settingsOpen])
+
+  function toggleNotesTheme(): void {
+    const next: Theme = theme === 'day' ? 'night' : 'day'
+    setTheme(next)
+    document.documentElement.dataset.theme = next
+    void window.api.setPrefs({ theme: next }).catch(() => undefined)
+  }
+
+  function showDirectory(): void {
+    setMode('notes')
+    setGraphOpen(false)
+    if (layoutRef.current === 'focus') transitionToLayout('browse')
+  }
+
+  function exitTrash(): void {
+    setMode('notes')
+    void refresh()
+  }
+
+  function openSettingsDialog(): void {
+    setSettingsAutoDraft(autoFolder)
+    setSettingsFolderDraft(defaultFolder)
+    setSettingsOpen(true)
+  }
+
+  function saveSettings(): void {
+    if (settingsAutoDraft !== autoFolder) {
+      setAutoFolder(settingsAutoDraft)
+      try {
+        window.localStorage.setItem('weibai.notes.defaultFolderAuto', settingsAutoDraft ? '1' : '0')
+      } catch {
+        // 存储不可写时仍在本次会话生效。
+      }
+    }
+    if (!settingsAutoDraft && settingsFolderDraft !== defaultFolder) {
+      void changeDefaultFolder(settingsFolderDraft)
+    }
+    setSettingsOpen(false)
+  }
   return (
     <div
       className={`notes-manager${focusMode ? ' is-focus' : ''}${graphOpen ? ' is-graph-open' : ''}`}
@@ -1459,16 +1480,7 @@ export default function NotesManager({
           {externalDoc ? '外部文件 · 直接写回原文件' : '本地保存'} · {saveText || '就绪'}
         </span>
         <div className="nm-topbar__right">
-          <button
-            type="button"
-            className={`nm-icon-btn${graphOpen ? ' is-active' : ''}`}
-            aria-pressed={graphOpen}
-            aria-label={graphOpen ? '返回笔记编辑' : '打开关系图谱'}
-            title={graphOpen ? '返回笔记编辑' : '关系图谱'}
-            onClick={() => (graphOpen ? setGraphOpen(false) : void openGraph())}
-          >
-            <GraphIcon />
-          </button>
+
           <button
             type="button"
             className={`nm-icon-btn${layout === 'inspect' && !graphOpen && inspectorTab === 'history' ? ' is-active' : ''}`}
@@ -1535,248 +1547,80 @@ export default function NotesManager({
       </header>
 
       <div className="nm-body" id="note-workspace-layout" ref={bodyRef}>
-        <aside className="nm-sidebar note-scrollbar-column" data-layout-rail="left" hidden={focusMode} aria-label="文件夹">
-          <div className="nm-sidebar__head">
-            <span>笔记库</span>
+        <nav className="nm-workrail" aria-label="工作区导航">
+          <div className="nm-workrail__group">
             <button
               type="button"
-              className="nm-icon-btn"
-              aria-label="新建文件夹"
-              title="新建文件夹"
-              onClick={() => setFolderDraftOpen((value) => !value)}
+              className={`nm-workrail__btn${!graphOpen ? ' is-current' : ''}`}
+              aria-current={!graphOpen ? 'page' : undefined}
+              aria-label="笔记目录"
+              title="笔记目录"
+              onClick={showDirectory}
             >
-              <PlusIcon />
+              <ExplorerIcon name="panel" />
             </button>
-          </div>
-          {folderDraftOpen && (
-            <div className="nm-folder-create">
-              <input
-                type="text"
-                value={folderDraft}
-                autoFocus
-                placeholder="文件夹名称，可用 / 分层"
-                onChange={(event) => setFolderDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') void createFolder()
-                  if (event.key === 'Escape') setFolderDraftOpen(false)
-                }}
-              />
-              <button type="button" onClick={() => void createFolder()}>
-                创建
-              </button>
-            </div>
-          )}
-          <div className="nm-folder-list note-scrollbar note-scrollbar--vault">
             <button
               type="button"
-              className={`nm-folder${folderFilter === ALL_FOLDERS ? ' is-active' : ''}`}
+              className={`nm-workrail__btn${graphOpen ? ' is-current' : ''}`}
+              aria-current={graphOpen ? 'page' : undefined}
+              aria-label="关系图谱"
+              title="关系图谱"
               onClick={() => {
-                setFolderFilter(ALL_FOLDERS)
-                setMode('notes')
+                if (!graphOpen) void openGraph()
               }}
             >
-              <span className="nm-folder__name">全部笔记</span>
-              <span className="nm-folder__count">{notes.length}</span>
+              <ExplorerIcon name="network" />
             </button>
-            {notes.some((note) => note.folder === '') && (
-              <button
-                type="button"
-                className={`nm-folder${folderFilter === ROOT_FOLDER ? ' is-active' : ''}`}
-                onClick={() => {
-                  setFolderFilter(ROOT_FOLDER)
-                  setMode('notes')
-                }}
-              >
-                <span className="nm-folder__name">根目录</span>
-                <span className="nm-folder__count">
-                  {notes.filter((note) => note.folder === '').length}
-                </span>
-              </button>
-            )}
-            <FolderTree
-              nodes={folders}
-              active={folderFilter}
-              onSelect={(path) => {
-                setFolderFilter(path)
-                setMode('notes')
-              }}
-            />
-            {tagCounts.length > 0 && (
-              <div className="nm-tags" aria-label="按标签筛选">
-                <div className="nm-tags__head">
-                  <span>标签</span>
-                  <span>{tagCounts.length}</span>
-                </div>
-                <div className="nm-tags__list">
-                  {tagCounts.slice(0, 80).map((item) => (
-                    <button
-                      key={item.tag}
-                      type="button"
-                      className={`nm-tag${tagFilter.toLowerCase() === item.tag.toLowerCase() ? ' is-active' : ''}`}
-                      title={`筛选 #${item.tag}`}
-                      onClick={() => chooseTag(item.tag)}
-                    >
-                      <span className="nm-tag__name">#{item.tag}</span>
-                      <span className="nm-tag__count">{item.count}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
-          <div className="nm-sidebar__foot">
+          <div className="nm-workrail__bottom">
             <button
               type="button"
-              className={`nm-folder nm-folder--trash${mode === 'trash' ? ' is-active' : ''}`}
-              onClick={() => void openTrash()}
+              className="nm-workrail__btn"
+              aria-label={theme === 'day' ? '切换深色皮肤' : '切换浅色皮肤'}
+              title={theme === 'day' ? '切换深色皮肤' : '切换浅色皮肤'}
+              onClick={toggleNotesTheme}
             >
-              <TrashIcon />
-              <span className="nm-folder__name">回收站</span>
+              {theme === 'day' ? <MoonIcon /> : <SunIcon />}
             </button>
-            <div className="nm-vault-row">
-              <button
-                type="button"
-                className="nm-vault"
-                title={`${data?.vaultPath ?? ''}\n点击可更改笔记保存位置`}
-                onClick={() => void changeVault()}
-              >
-                <span>笔记位置</span>
-                <strong>{data?.vaultPath ?? '读取中…'}</strong>
-              </button>
-              <button
-                type="button"
-                className="nm-vault__open"
-                aria-label="打开笔记库文件夹"
-                title="在资源管理器中打开笔记库文件夹"
-                onClick={() => void openVaultFolder()}
-              >
-                <FolderIcon />
-              </button>
-            </div>
             <button
               type="button"
-              className="nm-vault nm-default-app"
-              title={mdDefault?.message ?? '把未白注册为 .md 的打开方式'}
-              onClick={() => void registerAsDefaultMarkdown()}
+              className="nm-workrail__btn"
+              aria-label="工作区设置"
+              title="工作区设置"
+              aria-haspopup="dialog"
+              onClick={openSettingsDialog}
             >
-              <span>默认打开 .md</span>
-              <strong>{markdownDefaultText}</strong>
+              <ExplorerIcon name="settings" />
             </button>
-            {vaultError && <p className="nm-vault__error">{vaultError}</p>}
           </div>
-        </aside>
+        </nav>
 
-        <section
-          className="nm-list note-scrollbar-column"
-          data-layout-rail="left"
-          hidden={focusMode}
-          aria-label={mode === 'trash' ? '回收站' : currentFolderLabel}
-        >
-          <div className="nm-list__head">
-            <div className="nm-list__titles">
-              <span className="nm-list__title">{mode === 'trash' ? '回收站' : currentFolderLabel}</span>
-              {mode === 'notes' && tagFilter && (
-                <button
-                  type="button"
-                  className="nm-filter-chip"
-                  title="清除标签筛选"
-                  onClick={() => setTagFilter('')}
-                >
-                  #{tagFilter}
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
-            </div>
-            {mode === 'notes' && (
-              <button
-                type="button"
-                className="nm-new"
-                onClick={() => void createNote()}
-                title="新建笔记"
-              >
-                <PlusIcon />
-                新建
-              </button>
-            )}
-          </div>
-
-          {mode === 'trash' ? (
-            <div className="nm-list__scroll note-scrollbar note-scrollbar--list">
-              {trash.length === 0 ? (
-                <p className="nm-placeholder">回收站是空的</p>
-              ) : (
-                <ul className="nm-trash-list">
-                  {trash.map((item) => (
-                    <li key={item.file}>
-                      <div className="nm-trash-item">
-                        <span className="nm-trash-item__title">{item.title}</span>
-                        <span className="nm-trash-item__meta">
-                          {item.folder || '根目录'} · {formatTime(item.deletedAt)}
-                        </span>
-                        <span className="nm-trash-item__actions">
-                          <button type="button" onClick={() => void restoreTrash(item.id)}>
-                            恢复
-                          </button>
-                          <button type="button" onClick={() => void purgeTrash(item)}>
-                            彻底删除
-                          </button>
-                        </span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ) : (
-            <>
-              <label className="nm-search">
-                <SearchIcon />
-                <input
-                  type="search"
-                  value={query}
-                  placeholder="搜索笔记，支持 tag: / path:"
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </label>
-              <div className="nm-search-hints" aria-hidden="true">
-                <code>tag:项目</code>
-                <code>path:阅读</code>
-              </div>
-              <div className="nm-list__scroll note-scrollbar note-scrollbar--list">
-                {error ? (
-                  <p className="nm-placeholder">{error}</p>
-                ) : loading && notes.length === 0 ? (
-                  <p className="nm-placeholder">正在读取…</p>
-                ) : searchingQuery && (searching || searchHits === null) ? (
-                  <p className="nm-placeholder">正在搜索…</p>
-                ) : viewItems.length === 0 ? (
-                  <p className="nm-placeholder">
-                    {notes.length === 0
-                      ? '还没有笔记，点击“新建”开始。'
-                      : searchingQuery
-                        ? '没有匹配的笔记。试试其他关键词，或检查操作符。'
-                        : tagFilter || folderFilter !== ALL_FOLDERS
-                          ? '没有符合筛选条件的笔记。'
-                          : '没有匹配的笔记。'}
-                  </p>
-                ) : (
-                  <ul className="nm-notes">
-                    {viewItems.map((item) => (
-                      <NoteListItem
-                        key={item.note.id}
-                        note={item.note}
-                        excerpt={item.excerpt}
-                        fromSearch={item.fromSearch}
-                        active={selected?.id === item.note.id}
-                        onSelect={handleSelectNote}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </>
-          )}
-        </section>
+        <NoteExplorer
+          notes={notes}
+          folderNodes={folders}
+          trash={trash}
+          mode={mode}
+          loading={loading}
+          error={error}
+          hidden={focusMode || graphOpen}
+          selectedId={selected?.id ?? null}
+          selectedFolder={selected?.folder ?? null}
+          query={query}
+          searchQuery={searchingQuery}
+          searching={searching}
+          searchHits={searchHits}
+          defaultFolder={defaultFolder}
+          autoFolder={autoFolder}
+          externalTopic={externalTopic}
+          onSearchChange={setQuery}
+          onOpenNote={handleSelectNote}
+          onCreateNote={(folder) => void createNote(folder)}
+          onCreateFolder={createFolderPath}
+          onOpenTrash={() => void openTrash()}
+          onExitTrash={exitTrash}
+          onRestoreTrash={(id) => void restoreTrash(id)}
+          onPurgeTrash={(item) => void purgeTrash(item)}
+        />
 
         <main
           className="nm-main note-scrollbar-column"
@@ -1869,7 +1713,7 @@ export default function NotesManager({
               {externalDoc && (
                 <div className="nm-banner nm-banner--external" role="note">
                   <span className="nm-banner__path" title={externalDoc.path}>
-                    外部文件 · {externalDoc.path} · 保存会直接写回原文件
+                    外部文件 · {externalDoc.path}
                   </span>
                   <span className="nm-banner__actions">
                     <button type="button" onClick={() => void revealCurrentInFolder()}>
@@ -2016,6 +1860,7 @@ export default function NotesManager({
                 items={outline}
                 activeId={activeHeading}
                 onSelect={handleOutlineSelect}
+                scopeKey={selected?.id ?? ''}
               />
             </div>
           ) : selected ? (
@@ -2049,6 +1894,113 @@ export default function NotesManager({
         </aside>
       </div>
 
+      <dialog
+        ref={settingsDialogRef}
+        className="nm-settings-dialog"
+        aria-labelledby="nm-settings-title"
+        onCancel={(event) => {
+          event.preventDefault()
+          setSettingsOpen(false)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            setSettingsOpen(false)
+          }
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) setSettingsOpen(false)
+        }}
+      >
+        <form
+          className="nm-settings-dialog__form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            saveSettings()
+          }}
+        >
+          <div className="nm-settings-dialog__head">
+            <div>
+              <p className="nm-settings-dialog__eyebrow">倾听 · NOTES</p>
+              <h2 id="nm-settings-title" className="nm-settings-dialog__title">工作区设置</h2>
+            </div>
+            <button type="button" className="nm-icon-btn" aria-label="关闭设置" title="关闭" onClick={() => setSettingsOpen(false)}>
+              <CloseIcon />
+            </button>
+          </div>
+          <div className="nm-settings-dialog__field">
+            <span>新建笔记的默认位置</span>
+            <div className="nm-settings-dialog__modes" role="group" aria-label="默认位置模式">
+              <button
+                type="button"
+                className={`nm-settings-dialog__mode${settingsAutoDraft ? ' is-active' : ''}`}
+                aria-pressed={settingsAutoDraft}
+                onClick={() => setSettingsAutoDraft(true)}
+              >
+                自动 · 沿用当前笔记目录
+              </button>
+              <button
+                type="button"
+                className={`nm-settings-dialog__mode${!settingsAutoDraft ? ' is-active' : ''}`}
+                aria-pressed={!settingsAutoDraft}
+                onClick={() => {
+                  setSettingsAutoDraft(false)
+                  settingsSelectRef.current?.focus()
+                }}
+              >
+                指定目录 / 未分类
+              </button>
+            </div>
+            <select
+              ref={settingsSelectRef}
+              className="nm-settings-dialog__select nm-default-folder__select"
+              aria-label="新建笔记的默认文件夹"
+              disabled={settingsAutoDraft}
+              value={settingsFolderDraft}
+              onChange={(event) => {
+                const next = event.target.value
+                setSettingsFolderDraft(next)
+                setSettingsAutoDraft(false)
+                // 设置对话框未打开时（例如宿主或测试直接驱动控件）立即持久化，保持旧控件语义。
+                if (!settingsOpen) void changeDefaultFolder(next)
+              }}
+            >
+              <option value="">未分类（根目录）</option>
+              {settingsFolderDraft !== '' && !flatFolders.some((folder) => folder.path === settingsFolderDraft) && (
+                <option value={settingsFolderDraft}>{settingsFolderDraft}</option>
+              )}
+              {flatFolders.map((folder) => (
+                <option key={folder.path} value={folder.path}>{folder.path}</option>
+              ))}
+            </select>
+            <p className="nm-settings-dialog__hint">
+              自动：目录栏新建沿用当前笔记所在目录；磁贴入口沿用其原有默认位置。指定目录同时作用于目录栏和磁贴的新建操作，不会移动旧笔记，也不影响新建文件夹的位置。这里只设置笔记库内部目录。
+            </p>
+          </div>
+          <div className="nm-settings-dialog__field nm-settings-dialog__field--secondary">
+            <span>笔记库位置</span>
+            <p className="nm-settings-dialog__path" title={data?.vaultPath ?? ''}>{data?.vaultPath ?? '读取中…'}</p>
+            <div className="nm-settings-dialog__links">
+              <button type="button" className="nm-settings-dialog__mode" onClick={() => void openVaultFolder()}>打开笔记库文件夹</button>
+              <button type="button" className="nm-settings-dialog__mode" onClick={() => void changeVault()}>更改位置…</button>
+              <button
+                type="button"
+                className="nm-settings-dialog__mode"
+                title={mdDefault?.message ?? '把未白注册为 .md 的打开方式'}
+                onClick={() => void registerAsDefaultMarkdown()}
+              >
+                默认打开 .md：{markdownDefaultText}
+              </button>
+            </div>
+            {vaultError && <p className="nm-settings-dialog__error" role="alert">{vaultError}</p>}
+          </div>
+          <div className="nm-settings-dialog__actions">
+            <button type="button" className="nm-settings-dialog__btn" onClick={() => setSettingsOpen(false)}>取消</button>
+            <button type="submit" className="nm-settings-dialog__btn nm-settings-dialog__btn--save">保存设置</button>
+          </div>
+        </form>
+      </dialog>
+
       <span className="nm-sr-only" role="status" aria-live="polite">
         {announcement}
       </span>
@@ -2059,86 +2011,6 @@ export default function NotesManager({
         </div>
       )}
     </div>
-  )
-}
-
-interface NoteListItemProps {
-  note: NoteMeta
-  excerpt: string
-  fromSearch: boolean
-  active: boolean
-  onSelect(id: string): void
-}
-
-/**
- * 单条笔记行只在自身数据或选中态变化时重绘；几百篇笔记的列表在勾选、切页、搜索时
- * 不会因为父组件重渲染而把全部行重新创建一遍。
- */
-const NoteListItem = memo(function NoteListItem({
-  note,
-  excerpt,
-  fromSearch,
-  active,
-  onSelect
-}: NoteListItemProps) {
-  return (
-    <li>
-      <button
-        type="button"
-        className={`nm-note${active ? ' is-active' : ''}${fromSearch ? ' is-search-hit' : ''}`}
-        title={note.file}
-        onClick={() => onSelect(note.id)}
-      >
-        <span className="nm-note__title">{note.title}</span>
-        <span className="nm-note__excerpt">{excerpt || '空白笔记'}</span>
-        {note.tags.length > 0 && (
-          <span className="nm-note__tags">
-            {note.tags.slice(0, 2).map((tag) => (
-              <em key={tag}>#{tag}</em>
-            ))}
-            {note.tags.length > 2 && <em>+{note.tags.length - 2}</em>}
-          </span>
-        )}
-        <span className="nm-note__meta">
-          {note.thumbnailUrl && <img src={note.thumbnailUrl} alt="" loading="lazy" decoding="async" />}
-          <i>{note.folder || '根目录'}</i>
-          <span aria-hidden="true">·</span>
-          <time>{formatTime(note.updatedAt)}</time>
-        </span>
-      </button>
-    </li>
-  )
-})
-
-function FolderTree({
-  nodes,
-  active,
-  onSelect,
-  depth = 0
-}: {
-  nodes: NoteFolderNode[]
-  active: string
-  onSelect(path: string): void
-  depth?: number
-}) {
-  if (nodes.length === 0) return null
-  return (
-    <ul className="nm-folder-tree">
-      {nodes.map((node) => (
-        <li key={node.path}>
-          <button
-            type="button"
-            className={`nm-folder${active === node.path ? ' is-active' : ''}`}
-            style={{ paddingLeft: `${10 + depth * 14}px` }}
-            onClick={() => onSelect(node.path)}
-          >
-            <span className="nm-folder__name">{node.name}</span>
-            <span className="nm-folder__count">{node.count}</span>
-          </button>
-          <FolderTree nodes={node.children} active={active} onSelect={onSelect} depth={depth + 1} />
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -2211,3 +2083,17 @@ function toStorageMarkdown(markdown: string, note: NoteRecord): string {
     }
   )
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+

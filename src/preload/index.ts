@@ -142,6 +142,8 @@ const api: AppApi = {
     ipcRenderer.invoke('notes:image-pick', id) as Promise<NoteImageResult | null>,
   getNoteVaultState: () => ipcRenderer.invoke('notes:vault-state') as Promise<NoteVaultState>,
   chooseNoteVault: () => ipcRenderer.invoke('notes:vault-choose') as Promise<NoteVaultState | null>,
+  setDefaultNoteFolder: (folder: string) =>
+    ipcRenderer.invoke('notes:default-folder-set', folder) as Promise<string>,
   getExternalDoc: (id: string) =>
     ipcRenderer.invoke('external-doc:get', id) as Promise<ExternalDocRecord | null>,
   saveExternalDoc: (input: ExternalDocSaveInput) =>

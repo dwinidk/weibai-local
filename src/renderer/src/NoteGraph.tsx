@@ -20,7 +20,7 @@ export interface NoteGraphProps {
 type GraphMode = 'global' | 'local'
 
 export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose }: NoteGraphProps) {
-  const [mode, setMode] = useState<GraphMode>(focusId ? 'local' : 'global')
+  const [mode, setMode] = useState<GraphMode>('global')
   const [query, setQuery] = useState('')
   const [includeOrphans, setIncludeOrphans] = useState(true)
   const [zoom, setZoom] = useState(1)
@@ -31,7 +31,6 @@ export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean } | null>(null)
 
   useEffect(() => {
-    setMode(focusId ? 'local' : 'global')
     setHoverId(null)
   }, [focusId])
 

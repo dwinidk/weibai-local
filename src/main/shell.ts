@@ -26,6 +26,7 @@ import {
   stripSize
 } from './window-layout'
 import { createNotesWindow, createShellWindow } from './window'
+import { surfaceWindow } from './window-activation'
 import { isImageViewerOpen } from './viewer'
 
 // 与渲染层的收起动效（340ms）留出少量缓冲，等动画结束再缩小窗口。
@@ -109,7 +110,8 @@ export class ShellController {
     this.mode = 'collapsed'
     this.win.setOpacity(1)
     this.win.setBounds(stripBounds(display.workArea, this.prefs.edge, this.prefs.offsetRatio), false)
-    if (!this.win.isVisible()) this.win.showInactive()
+    // Win+D / 最小化后磁贴也可能被系统最小化；showInactive 无焦点恢复，不抢笔记窗口焦点。
+    if (this.win.isMinimized() || !this.win.isVisible()) this.win.showInactive()
     this.win.setAlwaysOnTop(true, 'screen-saver')
     this.win.moveTop()
     this.emitState()
@@ -118,7 +120,7 @@ export class ShellController {
   /** 保证磁贴可见并压在普通窗口之上（不主动抢键盘焦点）。 */
   private showTileAbove(): void {
     if (this.win.isDestroyed()) return
-    if (!this.win.isVisible()) this.win.showInactive()
+    if (this.win.isMinimized() || !this.win.isVisible()) this.win.showInactive()
     this.win.setAlwaysOnTop(true, 'screen-saver')
     this.win.moveTop()
   }
@@ -126,7 +128,7 @@ export class ShellController {
   /** 笔记窗口 show / focus 后仅重排 Z 序，让磁贴继续位于笔记窗口上方。 */
   private reassertTileTopmost(): void {
     if (this.win.isDestroyed()) return
-    if (!this.win.isVisible()) this.win.showInactive()
+    if (this.win.isMinimized() || !this.win.isVisible()) this.win.showInactive()
     this.win.setAlwaysOnTop(true, 'screen-saver')
     this.win.moveTop()
   }
@@ -172,6 +174,18 @@ export class ShellController {
     return { mode: this.mode, edge: this.prefs.edge, offsetRatio: this.prefs.offsetRatio }
   }
 
+  /**
+   * 把已经存在的笔记窗口从最小化 / 后台带到最前层。
+   * 笔记窗口尚未创建时返回 false，由随后的打开流程在 ready-to-show 时呈现。
+   */
+  surfaceNotesWindow(): boolean {
+    const win = this.notesWindow
+    if (!win) return false
+    surfaceWindow(win)
+    this.reassertTileTopmost()
+    return true
+  }
+
   openNotesManager(request: NotesManagerRequest): void {
     if (this.win.isDestroyed()) return
     const existing = this.notesWindow
@@ -179,10 +193,9 @@ export class ShellController {
       // 再打开另一篇笔记时，把外壳收回磁贴并让它继续压在笔记窗口上方。
       if (this.mode === 'expanded') this.restoreExpandedAfterNotes = true
       this.collapseToTileForNotes()
-      if (existing.isMinimized()) existing.restore()
       this.sendNotesRequest(existing, request)
-      existing.show()
-      existing.focus()
+      // 笔记窗口可能被最小化或在后台：恢复、提到最前并尽量取得焦点。
+      surfaceWindow(existing)
       existing.once('focus', () => this.reassertTileTopmost())
       this.reassertTileTopmost()
       return

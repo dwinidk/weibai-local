@@ -23,14 +23,20 @@ const h = vi.hoisted(() => {
     now,
     notes,
     records: new Map<string, Record<string, unknown>>(),
-    overview: { notes, folders: [], books: [], vaultPath: 'C:/vault', revision: 1 },
+    overview: { notes, folders: [], books: [], vaultPath: 'C:/vault', defaultFolder: '未分类', revision: 1 },
     useNotesMock: vi.fn(),
-    inspector: { props: null as Record<string, any> | null }
+    inspector: { props: null as Record<string, any> | null },
+    editor: { props: null as Record<string, any> | null }
   }
 })
 
 vi.mock('./useNotes', () => ({ useNotes: () => h.useNotesMock() }))
-vi.mock('./NoteEditor', () => ({ default: () => null }))
+vi.mock('./NoteEditor', () => ({
+  default: (props: Record<string, any>) => {
+    h.editor.props = props
+    return null
+  }
+}))
 vi.mock('./NoteGraph', () => ({ default: () => null }))
 vi.mock('./NoteInspector', () => ({
   default: (props: Record<string, any>) => {
@@ -90,6 +96,22 @@ function makeApi(): Record<string, any> {
       updatedAt: h.now + 5000
     })),
     deleteNote: vi.fn(async () => true),
+    createNote: vi.fn(async (input: Record<string, any>) => ({
+      id: 'nt_created',
+      title: input.title ?? '',
+      folder: input.folder ?? '',
+      file: input.folder ? `${input.folder}/${input.title}.md` : `${input.title}.md`,
+      excerpt: '',
+      createdAt: h.now + 10000,
+      updatedAt: h.now + 10000,
+      hasImage: false,
+      thumbnailUrl: null,
+      tags: [],
+      aliases: [],
+      properties: {},
+      content: input.content ?? ''
+    })),
+    setDefaultNoteFolder: vi.fn(async (folder: string) => folder),
     restoreNoteHistory: vi.fn(async (id: string, _file: string) => ({
       ...h.records.get(id),
       title: '历史标题',
@@ -123,6 +145,7 @@ beforeEach(() => {
     h.records.set(meta.id, { ...meta, content: `# ${meta.title}\n\n正文 ${meta.title}`, properties: {} })
   }
   h.inspector.props = null
+  h.editor.props = null
   const useNotes = { data: h.overview, loading: false, error: null, refresh: vi.fn(async () => true) }
   h.useNotesMock.mockReturnValue(useNotes)
   if (typeof window.matchMedia !== 'function') {
@@ -231,5 +254,70 @@ describe('NotesManager 草稿安全', () => {
       await flush()
     })
     expect(title.value).toBe('笔记 C')
+  })
+
+  it('带标题的图片在笔记协议地址与存储相对路径之间往返时不丢失标题或文件名', async () => {
+    h.records.set('nt_a', {
+      ...h.records.get('nt_a')!,
+      content: '# 笔记 A\n\n![图一](./笔记 A.assets/hash.png "图注")\n![无标题](./笔记 A.assets/b.png)\n\n新增文字'
+    })
+    const api = makeApi()
+    const container = await mountManager(api)
+    expect(h.editor.props).not.toBeNull()
+    expect(h.editor.props!.initialMarkdown).toBe(
+      '# 笔记 A\n\n![图一](weibai-note://note/nt_a/hash.png "图注")\n![无标题](weibai-note://note/nt_a/b.png)\n\n新增文字'
+    )
+    await act(async () => {
+      h.editor.props!.onChange(
+        '# 笔记 A\n\n![图一](weibai-note://note/nt_a/hash.png "图注")\n![无标题](weibai-note://note/nt_a/b.png)'
+      )
+      await flush()
+      // 复用删除前的强制保存路径，验证写入服务端的正文；删除本身不是本用例关注点。
+      container.querySelector<HTMLButtonElement>('.nm-delete')!.click()
+      await flush()
+      await flush()
+      await flush()
+    })
+    expect(api.updateNote).toHaveBeenCalled()
+    const saved = api.updateNote.mock.calls.at(-1)![0] as { content: string }
+    expect(saved.content).toBe(
+      '# 笔记 A\n\n![图一](./笔记 A.assets/hash.png "图注")\n![无标题](./笔记 A.assets/b.png)'
+    )
+  })
+})
+
+describe('NotesManager 新笔记默认位置', () => {
+  it('可在侧栏更改默认文件夹，全部笔记下新建使用新默认值', async () => {
+    const api = makeApi()
+    const overview = {
+      ...h.overview,
+      defaultFolder: '收件箱',
+      folders: [
+        { path: '收件箱', name: '收件箱', count: 1, children: [] },
+        { path: '项目', name: '项目', count: 0, children: [] }
+      ]
+    }
+    h.useNotesMock.mockReturnValue({ data: overview, loading: false, error: null, refresh: vi.fn(async () => true) })
+    const container = await mountManager(api)
+    const select = container.querySelector<HTMLSelectElement>('.nm-default-folder__select')!
+    expect(select.value).toBe('收件箱')
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(['', '收件箱', '项目'])
+
+    await act(async () => {
+      select.value = '项目'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      await flush()
+    })
+    expect(api.setDefaultNoteFolder).toHaveBeenCalledWith('项目')
+    expect(select.value).toBe('项目')
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nm-new')!.click()
+      await flush()
+      await flush()
+      await flush()
+    })
+    expect(api.createNote).toHaveBeenCalledWith(expect.objectContaining({ folder: '项目' }))
   })
 })
