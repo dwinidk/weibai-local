@@ -2,6 +2,7 @@
 # 默认安装空间：<test1>/未白本地版/（不再写入 C 盘的 LOCALAPPDATA）。
 # 每次本地打包后由 scripts/package-local.mjs 自动调用；也可单独运行 npm run deploy:local。
 # 可用 -InstallDir 或环境变量 WEIBAI_INSTALL_DIR 覆盖安装空间。
+# 安装副本经同卷中转目录落盘，避免继承 test1 的 Low 完整性标签（否则 Electron 会降权崩溃）。
 param(
   [string]$Source = '',
   [string]$InstallDir = '',
@@ -25,16 +26,50 @@ $target = Join-Path $installedDir ($name + '-portable.exe')
 if (-not $ShortcutOnly) {
   if (-not (Test-Path -LiteralPath $Source)) { throw ('找不到打包产物：' + $Source) }
   if (-not (Test-Path -LiteralPath $installedDir)) { New-Item -ItemType Directory -Path $installedDir -Force | Out-Null }
-  $tmp = Join-Path $installedDir ('.' + $name + '-portable.exe.new')
-  try {
-    Copy-Item -LiteralPath $Source -Destination $tmp -Force -ErrorAction Stop
+
+  # test1 工作区带 Low 完整性标签：直接 Copy-Item 到安装目录，exe 会继承 Low；
+  # 启动时 Windows 会把进程降为低完整性，Electron 沙箱和 Roaming 单实例锁都会失败。
+  # 先在“同卷、但不在低标签工作区内”的中转目录复制（新文件获得正常的 Medium 标签），
+  # 再用同卷 Move-Item 替换安装副本；NTFS 同卷移动会保留文件的安全描述符/标签。
+  $targetRoot = [System.IO.Path]::GetPathRoot($installedDir)
+  $workspaceParent = Split-Path -Parent (Split-Path -Parent $root)
+  $stageCandidates = @()
+  if ($workspaceParent) { $stageCandidates += (Join-Path $workspaceParent '.weibai-deploy-stage') }
+  if ($env:TEMP) { $stageCandidates += (Join-Path $env:TEMP 'weibai-deploy-stage') }
+  $stageRoot = $null
+  foreach ($candidate in $stageCandidates) {
+    if (-not $candidate) { continue }
+    if ([System.IO.Path]::GetPathRoot($candidate) -ne $targetRoot) { continue }
     try {
-      Move-Item -LiteralPath $tmp -Destination $target -Force -ErrorAction Stop
+      if (-not (Test-Path -LiteralPath $candidate)) { New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop | Out-Null }
+      $stageRoot = $candidate
+      break
+    } catch {}
+  }
+  if (-not $stageRoot) { $stageRoot = $installedDir }
+
+  $stageDir = Join-Path $stageRoot ('.deploy-' + [Guid]::NewGuid().ToString('N'))
+  $staged = Join-Path $stageDir ($name + '-portable.exe')
+  try {
+    New-Item -ItemType Directory -Path $stageDir -Force -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $staged -Force -ErrorAction Stop
+    $srcLen = (Get-Item -LiteralPath $Source).Length
+    $stageLen = (Get-Item -LiteralPath $staged).Length
+    if ($srcLen -ne $stageLen) { throw ('安装中转副本校验失败：长度 ' + $stageLen + ' 与产物 ' + $srcLen + ' 不一致') }
+    try {
+      Move-Item -LiteralPath $staged -Destination $target -Force -ErrorAction Stop
     } catch {
       throw ('无法替换安装副本（未白可能正在运行）。请从托盘 / 任务管理器完全退出未白后重试。' + $_.Exception.Message)
     }
   } finally {
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($stageRoot -ne $installedDir -and (Test-Path -LiteralPath $stageRoot)) {
+      try {
+        if ((Get-ChildItem -LiteralPath $stageRoot -Force -ErrorAction Stop | Measure-Object).Count -eq 0) {
+          Remove-Item -LiteralPath $stageRoot -Force -ErrorAction SilentlyContinue
+        }
+      } catch {}
+    }
   }
   $srcLen = (Get-Item -LiteralPath $Source).Length
   $dstLen = (Get-Item -LiteralPath $target).Length
