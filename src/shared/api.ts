@@ -53,6 +53,7 @@ import type {
   WindowRole
 } from './types'
 import type { UpdateRestartResult, UpdateState } from './update'
+import type { SyncCopyResult, SyncUiState } from './sync'
 
 export interface ImageViewerRequest {
   images: string[]
@@ -161,4 +162,22 @@ export interface AppApi {
   onShellMode(listener: (state: ShellState) => void): () => void
   onShellCollapseStart(listener: () => void): () => void
   onTodosChanged(listener: (event: TodoChangesEvent) => void): () => void
+  openSyncWindow(): void
+  closeSyncWindow(): void
+  getSyncState(): Promise<SyncUiState>
+  refreshSync(): Promise<SyncUiState>
+  beginSyncPairing(): Promise<SyncUiState>
+  reopenSyncPairing(): Promise<SyncUiState>
+  copySyncPairLink(): Promise<SyncCopyResult>
+  cancelSyncPairing(): Promise<SyncUiState>
+  startSync(): Promise<SyncUiState>
+  retryFailedSync(): Promise<SyncUiState>
+  retrySyncItem(rowId: string): Promise<SyncUiState>
+  forceOverwriteSync(rowId: string): Promise<SyncUiState>
+  reuploadMissingSync(rowId: string): Promise<SyncUiState>
+  stopSync(): Promise<SyncUiState>
+  pauseSyncItem(rowId: string, stopped: boolean): Promise<SyncUiState>
+  dismissSyncPreview(): Promise<SyncUiState>
+  disconnectSync(): Promise<SyncUiState>
+  onSyncState(listener: (state: SyncUiState) => void): () => void
 }

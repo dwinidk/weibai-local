@@ -45,6 +45,8 @@ import {
   SunIcon,
 } from './icons'
 import { useNotes } from './useNotes'
+import { SyncIcon } from './SyncIcon'
+import { syncButtonLabel, useSyncState } from './useSyncState'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
 import NoteGraph from './NoteGraph'
 import { NoteOutline, type OutlineItemView } from './NoteOutline'
@@ -221,6 +223,8 @@ export default function NotesManager({
   const [vaultError, setVaultError] = useState('')
   const [toast, setToast] = useState('')
   const [windowMaximized, setWindowMaximized] = useState(false)
+  const syncState = useSyncState()
+  const syncLabel = syncButtonLabel(syncState)
 
   const selectedRef = useRef<NoteRecord | null>(null)
   const externalRef = useRef<ExternalDocRecord | null>(null)
@@ -1502,6 +1506,10 @@ export default function NotesManager({
     void refresh()
   }
 
+  function openSyncWindow(): void {
+    window.api.openSyncWindow()
+  }
+
   function openSettingsDialog(): void {
     setSettingsAutoDraft(autoFolder)
     setSettingsFolderDraft(defaultFolder)
@@ -1545,6 +1553,16 @@ export default function NotesManager({
         </span>
         <div className="nm-topbar__right">
 
+          <button
+            type="button"
+            className="nm-icon-btn nm-sync-narrow"
+            aria-label={syncLabel}
+            title={syncLabel}
+            aria-haspopup="dialog"
+            onClick={openSyncWindow}
+          >
+            <SyncIcon name="cloud" size={17} />
+          </button>
           <button
             type="button"
             className={`nm-icon-btn${layout === 'inspect' && !graphOpen && inspectorTab === 'history' ? ' is-active' : ''}`}
@@ -1637,6 +1655,16 @@ export default function NotesManager({
             </button>
           </div>
           <div className="nm-workrail__bottom">
+            <button
+              type="button"
+              className="nm-workrail__btn"
+              aria-label={syncLabel}
+              title={syncLabel}
+              aria-haspopup="dialog"
+              onClick={openSyncWindow}
+            >
+              <SyncIcon name="cloud" size={17} />
+            </button>
             <button
               type="button"
               className="nm-workrail__btn"

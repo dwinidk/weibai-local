@@ -17,6 +17,8 @@ export const DEFAULT_OFFSET_RATIO = 0.35
 // 笔记窗口可自由缩放，但保留足以容纳三栏工作区的最小尺寸。
 export const NOTES_MIN_WIDTH = 720
 export const NOTES_MIN_HEIGHT = 480
+export const SYNC_MIN_WIDTH = 560
+export const SYNC_MIN_HEIGHT = 480
 
 export function clampRatio(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_OFFSET_RATIO
@@ -60,6 +62,18 @@ export function notesManagerBounds(area: LayoutRect): LayoutRect {
     area.height,
     Math.min(900, Math.max(620, Math.round(area.height * 0.84)))
   )
+  return toIntRect({
+    x: area.x + Math.round((area.width - width) / 2),
+    y: area.y + Math.round((area.height - height) / 2),
+    width,
+    height
+  })
+}
+
+// 云端同步窗口是独立的居中可缩放窗口，原型上限为 1040 × 940。
+export function syncWindowBounds(area: LayoutRect): LayoutRect {
+  const width = Math.min(area.width, Math.min(1040, Math.max(720, Math.round(area.width * 0.82))))
+  const height = Math.min(area.height, Math.min(940, Math.max(560, Math.round(area.height * 0.86))))
   return toIntRect({
     x: area.x + Math.round((area.width - width) / 2),
     y: area.y + Math.round((area.height - height) / 2),

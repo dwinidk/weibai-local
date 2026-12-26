@@ -50,6 +50,8 @@ import { useUpdateState } from './useUpdateState'
 import { useViewTodos } from './useViewTodos'
 import UpdateOverlay from './UpdateOverlay'
 import { FocusStealthMark } from './FocusStealthMark'
+import { SyncIcon } from './SyncIcon'
+import { syncButtonLabel, useSyncState } from './useSyncState'
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const DEFAULT_SHELL: ShellState = { mode: 'collapsed', edge: 'right', offsetRatio: 0.35 }
@@ -122,6 +124,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const { theme, skin, toggleTheme, setSkin } = useTheme()
   const mcp = useMcpState()
   const updates = useUpdateState()
+  const syncState = useSyncState()
   const tile = useTileDrag({
     edge: shell.edge,
     expanded: shell.mode === 'expanded',
@@ -679,6 +682,14 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
     window.setTimeout(() => closeMenu(true), 120)
   }
 
+  function openSyncWindow(): void {
+    setMenuOpen(false)
+    setCalendarOpen(false)
+    setSearchOpen(false)
+    setComposerOpen(false)
+    window.api.openSyncWindow()
+  }
+
   function openUpdates(): void {
     setMenuOpen(false)
     setCalendarOpen(false)
@@ -887,6 +898,16 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               </span>
             </span>
             <span className="brand__tools">
+              <button
+                type="button"
+                className="icon-btn sync-cloud-btn"
+                aria-label={syncButtonLabel(syncState)}
+                aria-haspopup="dialog"
+                title={syncButtonLabel(syncState)}
+                onClick={openSyncWindow}
+              >
+                <SyncIcon name="cloud" size={17} />
+              </button>
               <button
                 type="button"
                 className="icon-btn theme-toggle"
@@ -1198,6 +1219,8 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             hasEverConnected={mcpState?.hasEverConnected ?? false}
             skin={skin}
             updateState={updateState}
+            syncState={syncState}
+            onOpenSync={openSyncWindow}
             onClose={closeMenu}
             onSelectSkin={selectSkin}
             onOpenGuide={openGuide}

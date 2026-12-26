@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage } from 'electron'
+import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage, shell as electronShell } from 'electron'
 import { copyFile, mkdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { registerAppIpc, type AppIpcHandle } from './app-ipc'
@@ -19,6 +19,12 @@ import { registerPrefsIpc, type PrefsIpcHandle } from './prefs-ipc'
 import { enableShotMode } from './shot'
 import { primaryMarkdownPath } from './open-files'
 import { ShellController } from './shell'
+import { SyncApiClient } from '../core/sync-api'
+import { SyncCredentialStore } from './sync/credential-store'
+import { broadcastSyncState, registerSyncIpc, type SyncIpcHandle } from './sync/ipc'
+import { SyncService } from './sync/service'
+import { SyncStateStore } from './sync/state-store'
+import { SyncWindowManager } from './sync/window'
 import { surfaceWindow } from './window-activation'
 import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
 import { flushNotesBeforeUpdate, registerUpdateIpc, type UpdateIpcHandle } from './update-ipc'
@@ -58,6 +64,9 @@ let updateIpc: UpdateIpcHandle | null = null
 let viewerIpc: ImageViewerIpcHandle | null = null
 let externalDocs: ExternalDocStore | null = null
 let externalIpc: ExternalDocIpcHandle | null = null
+let syncIpc: SyncIpcHandle | null = null
+let syncService: SyncService | null = null
+let syncWindowManager: SyncWindowManager | null = null
 let shell: ShellController | null = null
 let rendererReady = false
 let rendererReadyListener: ((event: Electron.IpcMainEvent) => void) | null = null
@@ -142,6 +151,37 @@ async function bootstrap(): Promise<void> {
   registerIpcHandlers(() => ({ mcpUrl: `http://127.0.0.1:${activeMcp.state().port ?? 0}/mcp` }))
 
   shell = await ShellController.create(currentTheme(), currentTheme)
+
+  // 云端同步：本地主数据、单向上传；Token 由主进程 safeStorage 加密，窗口只拿公开状态。
+  const syncWindows = new SyncWindowManager(currentTheme)
+  syncWindowManager = syncWindows
+  const syncStateStore = await SyncStateStore.create(dataDir.dir)
+  const syncCredentials = new SyncCredentialStore(join(dataDir.dir, 'sync-credential.bin'), createKeyCipher())
+  const syncBaseUrl =
+    process.env.WEIBAI_SYNC_BASE_URL?.trim() ||
+    process.env.WEIBAI_CLOUD_URL?.trim() ||
+    (app.isPackaged ? 'https://weibai.vip' : 'http://127.0.0.1:8123')
+  const syncApi = new SyncApiClient(syncBaseUrl, (input, init) => net.fetch(input, init))
+  const activeSync = new SyncService({
+    stateStore: syncStateStore,
+    credentials: syncCredentials,
+    api: syncApi,
+    todos: store,
+    notes: vault,
+    openExternal: (url) => electronShell.openExternal(url),
+    copyText: (text) => clipboard.writeText(text),
+    clientVersion: app.getVersion(),
+    onState: (state) =>
+      broadcastSyncState(state, [shell?.win ?? null, shell?.notesWindow ?? null, syncWindows.getWindow()])
+  })
+  await activeSync.init()
+  syncService = activeSync
+  syncIpc = registerSyncIpc({
+    service: activeSync,
+    windowManager: syncWindows,
+    getShellWindow: () => shell?.win ?? null,
+    getNotesWindow: () => shell?.notesWindow ?? null
+  })
   appIpc = registerAppIpc(
     () => shell?.win ?? null,
     () => shell?.notesWindow ?? null
@@ -482,6 +522,12 @@ app.on('before-quit', (event) => {
   // 删除 mcp-connection.json 后再真正退出，避免下次启动读到过期端口。
   event.preventDefault()
   shell?.prepareQuit()
+  syncIpc?.dispose()
+  syncIpc = null
+  syncService?.dispose()
+  syncService = null
+  syncWindowManager?.close()
+  syncWindowManager = null
   mcpIpc?.dispose()
   prefsIpc?.dispose()
   todoIpc?.dispose()

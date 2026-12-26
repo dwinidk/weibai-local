@@ -1,4 +1,4 @@
-export type WindowRole = 'shell' | 'notes'
+export type WindowRole = 'shell' | 'notes' | 'sync'
 
 export interface AppInfo {
   versions: {

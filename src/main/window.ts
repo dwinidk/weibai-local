@@ -5,6 +5,8 @@ import type { Theme } from '../shared/types'
 import {
   NOTES_MIN_HEIGHT,
   NOTES_MIN_WIDTH,
+  SYNC_MIN_HEIGHT,
+  SYNC_MIN_WIDTH,
   type LayoutRect
 } from './window-layout'
 import { surfaceWindow } from './window-activation'
@@ -119,6 +121,43 @@ export function createNotesWindow(bounds: LayoutRect, initialTheme: Theme): Brow
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return
     // 从文件关联 / 后台启动时 Windows 可能拒绝把新窗口提到前台；统一走 surfaceWindow。
+    surfaceWindow(win)
+  })
+
+  loadRenderer(win)
+  return win
+}
+
+
+// 云端同步窗口：独立、可缩放、单实例由 SyncWindowManager 保证；关闭它不会取消主进程里的同步任务。
+export function createSyncWindow(bounds: LayoutRect, initialTheme: Theme): BrowserWindow {
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    show: false,
+    frame: false,
+    backgroundColor: initialTheme === 'night' ? '#1c241e' : '#f7f7ed',
+    hasShadow: true,
+    resizable: true,
+    minimizable: true,
+    maximizable: true,
+    fullscreenable: false,
+    skipTaskbar: false,
+    alwaysOnTop: false,
+    title: '未白 — 云端同步',
+    autoHideMenuBar: true,
+    minWidth: Math.min(SYNC_MIN_WIDTH, bounds.width),
+    minHeight: Math.min(SYNC_MIN_HEIGHT, bounds.height),
+    webPreferences: rendererPreferences(initialTheme, ['--weibai-window=sync'])
+  })
+
+  win.removeMenu()
+  lockNavigation(win)
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return
     surfaceWindow(win)
   })
 

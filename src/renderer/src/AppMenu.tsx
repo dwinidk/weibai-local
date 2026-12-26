@@ -1,14 +1,19 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import type { Skin } from '../../shared/types'
 import type { UpdateState } from '../../shared/update'
+import type { SyncUiState } from '../../shared/sync'
+import { SyncIcon } from './SyncIcon'
+import { syncMenuEntry } from './useSyncState'
 import { CheckIcon, ChevronRightIcon } from './icons'
 
 interface AppMenuProps {
   hasEverConnected: boolean
   skin: Skin
   updateState: UpdateState | null
+  syncState: SyncUiState | null
   onClose: (focusTrigger: boolean) => void
   onSelectSkin: (skin: Skin) => void
+  onOpenSync: () => void
   onOpenGuide: () => void
   onOpenUpdates: () => void
   onRefresh: () => void
@@ -36,8 +41,10 @@ export default function AppMenu({
   hasEverConnected,
   skin,
   updateState,
+  syncState,
   onClose,
   onSelectSkin,
+  onOpenSync,
   onOpenGuide,
   onOpenUpdates,
   onRefresh,
@@ -93,6 +100,7 @@ export default function AppMenu({
     }
   }
 
+  const syncEntry = syncMenuEntry(syncState)
   const updateStatus = updateState?.status
   const updateAttention =
     updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'ready'
@@ -117,6 +125,24 @@ export default function AppMenu({
           ref={(node) => {
             itemRefs.current[0] = node
           }}
+          onClick={onOpenSync}
+        >
+          <span className="app-menu__item-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+              <SyncIcon name="cloud" size={16} />
+            </span>
+            <span>{syncEntry.label}</span>
+          </span>
+          {syncEntry.summary ? <span className="app-menu__meta">{syncEntry.summary}</span> : null}
+        </button>
+        <div className="app-menu__rule" role="separator" />
+        <button
+          type="button"
+          className="app-menu__item"
+          role="menuitem"
+          ref={(node) => {
+            itemRefs.current[1] = node
+          }}
           onClick={onOpenGuide}
         >
           <span>{hasEverConnected ? '重新复制配置' : '接入 AI…'}</span>
@@ -127,7 +153,7 @@ export default function AppMenu({
           className="app-menu__item"
           role="menuitem"
           ref={(node) => {
-            itemRefs.current[1] = node
+            itemRefs.current[2] = node
           }}
           onClick={onRefresh}
         >
@@ -140,7 +166,7 @@ export default function AppMenu({
           }`}
           role="menuitem"
           ref={(node) => {
-            itemRefs.current[2] = node
+            itemRefs.current[3] = node
           }}
           onClick={onOpenUpdates}
         >
@@ -160,7 +186,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'paper'}
           ref={(node) => {
-            itemRefs.current[3] = node
+            itemRefs.current[4] = node
           }}
           onClick={() => onSelectSkin('paper')}
         >
@@ -175,7 +201,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'mist'}
           ref={(node) => {
-            itemRefs.current[4] = node
+            itemRefs.current[5] = node
           }}
           onClick={() => onSelectSkin('mist')}
         >
@@ -190,7 +216,7 @@ export default function AppMenu({
           role="menuitemradio"
           aria-checked={skin === 'fluorite'}
           ref={(node) => {
-            itemRefs.current[5] = node
+            itemRefs.current[6] = node
           }}
           onClick={() => onSelectSkin('fluorite')}
         >
@@ -205,7 +231,7 @@ export default function AppMenu({
           className="app-menu__item app-menu__item--danger"
           role="menuitem"
           ref={(node) => {
-            itemRefs.current[6] = node
+            itemRefs.current[7] = node
           }}
           onClick={onQuit}
         >

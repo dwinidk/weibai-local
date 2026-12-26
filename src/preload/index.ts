@@ -55,6 +55,7 @@ import type {
   WindowRole
 } from '../shared/types'
 import type { UpdateRestartResult, UpdateState } from '../shared/update'
+import type { SyncCopyResult, SyncUiState } from '../shared/sync'
 
 const THEME_ARG_PREFIX = '--weibai-theme='
 const VIEWER_ARG_PREFIX = '--weibai-viewer='
@@ -67,7 +68,8 @@ function readInitialTheme(): Theme {
 
 function readWindowRole(): WindowRole {
   const arg = process.argv.find((value) => value.startsWith(WINDOW_ARG_PREFIX))
-  return arg?.slice(WINDOW_ARG_PREFIX.length) === 'notes' ? 'notes' : 'shell'
+  const role = arg?.slice(WINDOW_ARG_PREFIX.length)
+  return role === 'notes' || role === 'sync' ? role : 'shell'
 }
 
 function readViewerRequest(): ImageViewerRequest | null {
@@ -334,6 +336,38 @@ const api: AppApi = {
     ipcRenderer.on('shell:collapse-start', handler)
     return () => {
       ipcRenderer.off('shell:collapse-start', handler)
+    }
+  },
+  openSyncWindow: () => {
+    ipcRenderer.send('sync:open-window')
+  },
+  closeSyncWindow: () => {
+    ipcRenderer.send('sync:window-close')
+  },
+  getSyncState: () => ipcRenderer.invoke('sync:get-state') as Promise<SyncUiState>,
+  refreshSync: () => ipcRenderer.invoke('sync:refresh') as Promise<SyncUiState>,
+  beginSyncPairing: () => ipcRenderer.invoke('sync:begin-pairing') as Promise<SyncUiState>,
+  reopenSyncPairing: () => ipcRenderer.invoke('sync:reopen-pairing') as Promise<SyncUiState>,
+  copySyncPairLink: () => ipcRenderer.invoke('sync:copy-pair-link') as Promise<SyncCopyResult>,
+  cancelSyncPairing: () => ipcRenderer.invoke('sync:cancel-pairing') as Promise<SyncUiState>,
+  startSync: () => ipcRenderer.invoke('sync:start') as Promise<SyncUiState>,
+  retryFailedSync: () => ipcRenderer.invoke('sync:retry-failed') as Promise<SyncUiState>,
+  retrySyncItem: (rowId: string) =>
+    ipcRenderer.invoke('sync:retry-item', rowId) as Promise<SyncUiState>,
+  forceOverwriteSync: (rowId: string) =>
+    ipcRenderer.invoke('sync:force-overwrite', rowId) as Promise<SyncUiState>,
+  reuploadMissingSync: (rowId: string) =>
+    ipcRenderer.invoke('sync:reupload-missing', rowId) as Promise<SyncUiState>,
+  stopSync: () => ipcRenderer.invoke('sync:stop') as Promise<SyncUiState>,
+  pauseSyncItem: (rowId: string, stopped: boolean) =>
+    ipcRenderer.invoke('sync:pause-item', rowId, stopped) as Promise<SyncUiState>,
+  dismissSyncPreview: () => ipcRenderer.invoke('sync:dismiss-preview') as Promise<SyncUiState>,
+  disconnectSync: () => ipcRenderer.invoke('sync:disconnect') as Promise<SyncUiState>,
+  onSyncState: (listener: (state: SyncUiState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: SyncUiState): void => listener(state)
+    ipcRenderer.on('sync:state', handler)
+    return () => {
+      ipcRenderer.off('sync:state', handler)
     }
   },
   onTodosChanged: (listener: (event: TodoChangesEvent) => void) => {

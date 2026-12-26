@@ -815,3 +815,28 @@
   .nm-x-collapse-glyph__line { transition: none !important; }
   .nm-x-tool--collapse:active:not(:disabled) .nm-x-collapse-glyph { transform: none; }
 }
+
+/* 云端同步入口：桌面在导航轨下组；窄屏移到顶栏。 */
+.nm-sync-narrow { display: none; }
+@media (max-width: 767px) {
+  .notes-manager .nm-workrail { display: none !important; }
+  .notes-manager .nm-sync-narrow { display: inline-grid; place-items: center; }
+  .notes-manager .nm-body,
+  .notes-manager[data-note-layout='browse'] .nm-body,
+  .notes-manager[data-note-layout='inspect'] .nm-body {
+    grid-template-columns: var(--nm-explorer-w) minmax(0, 1fr);
+  }
+  .notes-manager .nm-explorer { grid-column: 1; }
+  .notes-manager .nm-main { grid-column: 2; }
+  .notes-manager[data-note-layout='focus'] .nm-body {
+    grid-template-columns: minmax(0, 1fr) var(--nm-outline-w);
+  }
+  .notes-manager[data-note-layout='focus'] .nm-main { grid-column: 1; }
+  .notes-manager[data-note-layout='focus'] .nm-outline { grid-column: 2; }
+  .notes-manager.is-graph-open .nm-body,
+  .notes-manager.is-graph-open[data-note-layout='inspect'] .nm-body,
+  .notes-manager.is-graph-open[data-note-layout='focus'] .nm-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .notes-manager.is-graph-open .nm-main { grid-column: 1; }
+}

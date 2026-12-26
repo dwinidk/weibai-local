@@ -6,6 +6,7 @@ import './notes-scrollbar.css'
 
 const ImageViewer = lazy(() => import('./ImageViewer'))
 const NotesManager = lazy(() => import('./NotesManager'))
+const CloudSyncWindow = lazy(() => import('./CloudSyncWindow'))
 
 document.documentElement.dataset.theme = window.api.initialTheme
 document.documentElement.dataset.wbdsVersion = '1.2.1'
@@ -17,6 +18,7 @@ if (!container) {
 
 const viewerRequest = window.api.viewerRequest
 const isNotesWindow = window.api.windowRole === 'notes'
+const isSyncWindow = window.api.windowRole === 'sync'
 
 function ShellRoot() {
   useEffect(() => {
@@ -28,6 +30,7 @@ function ShellRoot() {
 
 function Root() {
   if (viewerRequest) return <ImageViewer request={viewerRequest} />
+  if (isSyncWindow) return <CloudSyncWindow />
   if (isNotesWindow) return <NotesManager />
   return <ShellRoot />
 }
