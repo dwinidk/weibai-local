@@ -76,10 +76,6 @@ async function setup(
   if (extra.vault) {
     vault = new NoteVault(store.dataDir)
     await vault.init()
-    const activeVault = vault
-    cleanups.push(async () => {
-      await activeVault.dispose()
-    })
   }
   const service = await McpService.create({
     dataDir: store.dataDir,
@@ -96,7 +92,10 @@ async function setup(
   })
   cleanups.push(async () => {
     await service.dispose()
-    await rm(root, { recursive: true, force: true })
+    // 必须先停掉笔记库的文件监听与后台队列，再删除临时目录；
+    // 否则 Windows 上 watcher 仍可能写入，导致 rm 抛 ENOTEMPTY（CI 实测）。
+    await vault?.dispose()
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   return { service, store, events, dataDir: store.dataDir, ...(vault ? { vault } : {}) }
 }
