@@ -6,7 +6,9 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type ComponentPropsWithRef,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode
 } from 'react'
 import dayjs from 'dayjs'
@@ -14,6 +16,8 @@ import type { NoteMeta, NoteSearchHit, NoteTrashItem } from '../../shared/notes'
 import {
   UNCATEGORIZED,
   buildFolderTree,
+  buildMoveDestinations,
+  clampFloatingPosition,
   collectFolderPaths,
   dateBasisLabels,
   displayFolderPath,
@@ -35,7 +39,8 @@ import {
   sortNames,
   type ExplorerDateBasis,
   type ExplorerDateFilter,
-  type ExplorerFolder
+  type ExplorerFolder,
+  type MoveDestination
 } from './note-explorer-model'
 
 const glyphs = {
@@ -55,7 +60,10 @@ const glyphs = {
   moon: 'M16.5 12.8A7 7 0 0 1 7.2 3.5a7 7 0 1 0 9.3 9.3Z',
   panel: 'M3 4h14v12H3zM8 4v12m3-8h3m-3 4h3',
   network: 'M5.5 7.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm9 4a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm-8 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM7.3 6.3l5.4 2.4m-5 4.6 5.5-2.7m-7.5-3.1.6 5',
-  settings: 'M3 5h7m4 0h3M3 10h3m4 0h7M3 15h9m4 0h1M10 3v4m-4 1v4m6 1v4'
+  settings: 'M3 5h7m4 0h3M3 10h3m4 0h7M3 15h9m4 0h1M10 3v4m-4 1v4m6 1v4',
+  move: 'M2.5 6a1.5 1.5 0 0 1 1.5-1.5h4l2 2h6A1.5 1.5 0 0 1 17.5 8v6a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 14ZM7.5 11h5m-2-2 2 2-2 2',
+  rename: 'M4 15.8 4.8 12.7 13.7 3.8l2.6 2.6L7.4 15.3ZM12.3 5.2l2.6 2.6M4 15.8l3.5-.4',
+  trash: 'M4 6.2h12M8.2 6.2V4.5h3.6v1.7M5.5 6.2l.8 9.3h7.4l.8-9.3M8.4 9v3.8m3.2-3.8v3.8'
 } as const
 
 export type ExplorerGlyph = keyof typeof glyphs
@@ -86,6 +94,14 @@ export function ExplorerTool({ icon, label, className = '', ...props }: ButtonHT
 
 type Panel = 'topics' | 'date' | 'more' | 'folder'
 type Topic = { name: string; count: number }
+type NoteMenuState = { noteId: string; left: number; top: number }
+type MoveTargetState = { noteId: string; title: string; folder: string; left: number; top: number }
+
+const NOTE_MENU_WIDTH = 172
+const NOTE_MENU_HEIGHT = 132
+const MOVE_PANEL_WIDTH = 284
+const MOVE_PANEL_HEIGHT = 408
+const ROOT_DROP_KEY = 'move-root'
 
 function Calendar({ value, onApply, onClose }: { value: ExplorerDateFilter; onApply: (value: ExplorerDateFilter) => void; onClose: () => void }): ReactNode {
   const [basis, setBasis] = useState<ExplorerDateBasis>(value.basis)
@@ -204,6 +220,12 @@ export interface NoteExplorerProps {
   onExitTrash: () => void
   onRestoreTrash: (id: string) => void
   onPurgeTrash: (item: NoteTrashItem) => void
+  /** 把指定笔记移动到真实目录路径（空字符串表示根目录/未分类）。返回非空字符串表示失败原因。 */
+  onMoveNote?: (id: string, folder: string) => Promise<string | null | void> | string | null | void
+  /** 修改指定笔记标题。返回非空字符串表示失败原因。 */
+  onRenameNote?: (id: string, title: string) => Promise<string | null | void> | string | null | void
+  /** 删除笔记（移到回收站）；确认与错误提示由上层负责。 */
+  onDeleteNote?: (id: string) => void | Promise<void>
 }
 
 type NoteFolderNodeLike = import('../../shared/notes').NoteFolderNode
@@ -232,7 +254,10 @@ export default function NoteExplorer({
   onOpenTrash,
   onExitTrash,
   onRestoreTrash,
-  onPurgeTrash
+  onPurgeTrash,
+  onMoveNote,
+  onRenameNote,
+  onDeleteNote
 }: NoteExplorerProps): ReactNode {
   const [topics, setTopics] = useState<string[]>([])
   const [anyTopic, setAnyTopic] = useState(false)
@@ -247,7 +272,23 @@ export default function NoteExplorer({
   const [optimisticFolders, setOptimisticFolders] = useState<string[]>([])
   const [rover, setRover] = useState('')
   const [focusTitle, setFocusTitle] = useState('')
+  const [noteMenu, setNoteMenu] = useState<NoteMenuState | null>(null)
+  const [moveTarget, setMoveTarget] = useState<MoveTargetState | null>(null)
+  const [moveQuery, setMoveQuery] = useState('')
+  const [moveError, setMoveError] = useState('')
+  const [moveBusy, setMoveBusy] = useState(false)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState('')
+  const [renamePending, setRenamePending] = useState(false)
+  const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null)
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
+  const noteMenuRef = useRef<HTMLDivElement>(null)
+  const movePanelRef = useRef<HTMLDivElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const draggingNoteRef = useRef<{ id: string; folder: string } | null>(null)
+  const renameLockRef = useRef(false)
   const trigger = useRef<HTMLElement | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const treeRef = useRef<HTMLDivElement>(null)
@@ -261,6 +302,18 @@ export default function NoteExplorer({
   const visibleFolderPaths = useMemo(() => [...new Set([...baseFolderPaths, ...optimisticFolders])], [baseFolderPaths, optimisticFolders])
   const fullTree = useMemo(() => buildFolderTree(notes, visibleFolderPaths), [notes, visibleFolderPaths])
   const topLevelPaths = useMemo(() => fullTree.map((folder) => folder.path), [fullTree])
+  const moveDestinations = useMemo(() => buildMoveDestinations(fullTree), [fullTree])
+  const filteredMoveDestinations = useMemo(() => {
+    const needle = moveQuery.trim().toLocaleLowerCase()
+    if (!needle) return moveDestinations
+    return moveDestinations.filter((dest) =>
+      dest.pathLabel.toLocaleLowerCase().includes(needle) || dest.name.toLocaleLowerCase().includes(needle)
+    )
+  }, [moveDestinations, moveQuery])
+  const moveNote = useMemo(
+    () => (moveTarget ? notes.find((note) => note.id === moveTarget.noteId) ?? null : null),
+    [notes, moveTarget]
+  )
 
   const topicList = useMemo((): Topic[] => {
     const counts = new Map<string, { name: string; count: number }>()
@@ -349,6 +402,18 @@ export default function NoteExplorer({
 
   useEffect(() => {
     setPanel(null)
+    setNoteMenu(null)
+    setMoveTarget(null)
+    setMoveBusy(false)
+    setMoveError('')
+    setMoveQuery('')
+    setRenamingId(null)
+    setRenameError('')
+    setRenamePending(false)
+    renameLockRef.current = false
+    draggingNoteRef.current = null
+    setDraggingNoteId(null)
+    setDropTargetKey(null)
     if (mode !== 'trash') return
     setTopics([])
     setAnyTopic(false)
@@ -357,11 +422,58 @@ export default function NoteExplorer({
     onSearchChange('')
   }, [mode])
 
+  useEffect(() => {
+    if (!hidden) return
+    setNoteMenu(null)
+    setMoveTarget(null)
+    setRenamingId(null)
+    setRenameError('')
+    renameLockRef.current = false
+    draggingNoteRef.current = null
+    setDraggingNoteId(null)
+    setDropTargetKey(null)
+  }, [hidden])
+
+  useEffect(() => {
+    if (!renamingId) return
+    if (notes.some((note) => note.id === renamingId)) return
+    renameLockRef.current = false
+    setRenamingId(null)
+    setRenamePending(false)
+    setRenameError('')
+  }, [notes, renamingId])
+
+  useEffect(() => {
+    if (!moveTarget) return
+    if (notes.some((note) => note.id === moveTarget.noteId)) return
+    setMoveTarget(null)
+    setMoveBusy(false)
+    setMoveError('')
+    setMoveQuery('')
+  }, [notes, moveTarget])
+
   useLayoutEffect(() => {
     if (!panel) return
     const target = panelRef.current?.querySelector<HTMLElement>('[data-initial-focus]') ?? panelRef.current?.querySelector<HTMLElement>('button')
     target?.focus()
   }, [panel])
+
+  useLayoutEffect(() => {
+    if (!noteMenu) return
+    noteMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true })
+  }, [noteMenu])
+
+  useLayoutEffect(() => {
+    if (!renamingId) return
+    renameInputRef.current?.focus()
+    renameInputRef.current?.select()
+  }, [renamingId])
+
+  useLayoutEffect(() => {
+    if (!moveTarget) return
+    const target = movePanelRef.current?.querySelector<HTMLElement>('[data-initial-focus]')
+    target?.focus({ preventScroll: true })
+  }, [moveTarget])
 
   useEffect(() => {
     if (!panel) return
@@ -372,6 +484,57 @@ export default function NoteExplorer({
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
   }, [panel])
+
+  useEffect(() => {
+    if (!noteMenu && !moveTarget) return
+    function dismissFloating(): void {
+      setNoteMenu(null)
+      setMoveTarget(null)
+      setMoveBusy(false)
+      setMoveError('')
+      setMoveQuery('')
+    }
+    function outside(event: PointerEvent): void {
+      const target = event.target as Node
+      if (noteMenu && !noteMenuRef.current?.contains(target)) setNoteMenu(null)
+      if (moveTarget && !movePanelRef.current?.contains(target)) {
+        setMoveTarget(null)
+        setMoveBusy(false)
+        setMoveError('')
+        setMoveQuery('')
+      }
+    }
+    function keydown(event: globalThis.KeyboardEvent): void {
+      if (event.key !== 'Escape') return
+      if (moveTarget) {
+        event.preventDefault()
+        const id = moveTarget.noteId
+        setMoveTarget(null)
+        setMoveBusy(false)
+        setMoveError('')
+        setMoveQuery('')
+        requestAnimationFrame(() => focusKey(noteKey(id)))
+      } else if (noteMenu) {
+        event.preventDefault()
+        const id = noteMenu.noteId
+        setNoteMenu(null)
+        requestAnimationFrame(() => focusKey(noteKey(id)))
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', keydown)
+    window.addEventListener('resize', dismissFloating)
+    window.addEventListener('blur', dismissFloating)
+    const tree = treeRef.current
+    tree?.addEventListener('scroll', dismissFloating, { passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', keydown)
+      window.removeEventListener('resize', dismissFloating)
+      window.removeEventListener('blur', dismissFloating)
+      tree?.removeEventListener('scroll', dismissFloating)
+    }
+  }, [noteMenu, moveTarget])
 
   function closePanel(restore = true): void {
     setPanel(null)
@@ -474,6 +637,307 @@ export default function NoteExplorer({
     closePanel(false)
   }
 
+  function closeNoteMenu(restoreFocus = false): void {
+    const id = noteMenu?.noteId
+    setNoteMenu(null)
+    if (restoreFocus && id) requestAnimationFrame(() => focusKey(noteKey(id)))
+  }
+
+  function showNoteMenu(note: NoteMeta, x: number, y: number): void {
+    setPanel(null)
+    setMoveTarget(null)
+    setMoveBusy(false)
+    setMoveError('')
+    const position = clampFloatingPosition(
+      x,
+      y,
+      window.innerWidth,
+      window.innerHeight,
+      NOTE_MENU_WIDTH,
+      NOTE_MENU_HEIGHT
+    )
+    setNoteMenu({ noteId: note.id, ...position })
+  }
+
+  function openNoteMenu(event: ReactMouseEvent<HTMLDivElement>, note: NoteMeta): void {
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = event.clientX > 0 ? event.clientX : rect.left + 16
+    const y = event.clientY > 0 ? event.clientY : Math.min(rect.bottom + 2, window.innerHeight - 8)
+    showNoteMenu(note, x, y)
+  }
+
+  function openNoteMenuFromKeyboard(note: NoteMeta, element: HTMLElement): void {
+    const rect = element.getBoundingClientRect()
+    showNoteMenu(note, rect.left + 20, rect.bottom + 2)
+  }
+
+  function onNoteMenuKey(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeNoteMenu(true)
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const items = Array.from(noteMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+    if (!items.length) return
+    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+    let next = index
+    if (event.key === 'ArrowDown') next = (index + 1 + items.length) % items.length
+    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else next = items.length - 1
+    items[next]?.focus()
+  }
+
+  function beginMoveFromMenu(): void {
+    if (!noteMenu) return
+    const note = notes.find((item) => item.id === noteMenu.noteId)
+    const anchor = noteMenu
+    setNoteMenu(null)
+    if (!note) return
+    const position = clampFloatingPosition(
+      anchor.left,
+      anchor.top,
+      window.innerWidth,
+      window.innerHeight,
+      MOVE_PANEL_WIDTH,
+      MOVE_PANEL_HEIGHT
+    )
+    setMoveQuery('')
+    setMoveError('')
+    setMoveBusy(false)
+    setMoveTarget({ noteId: note.id, title: note.title, folder: note.folder, ...position })
+  }
+
+  function closeMovePanel(restoreFocus = true): void {
+    const id = moveTarget?.noteId
+    setMoveTarget(null)
+    setMoveBusy(false)
+    setMoveError('')
+    setMoveQuery('')
+    if (restoreFocus && id) requestAnimationFrame(() => focusKey(noteKey(id)))
+  }
+
+  async function moveNoteTo(noteId: string, folder: string): Promise<string | null> {
+    try {
+      const result = await onMoveNote?.(noteId, folder)
+      return typeof result === 'string' ? result : null
+    } catch (err) {
+      return err instanceof Error ? err.message : '移动笔记失败'
+    }
+  }
+
+  async function submitMove(destination: MoveDestination): Promise<void> {
+    if (!moveTarget || moveBusy) return
+    const currentFolder = realFolderForTarget((moveNote ?? moveTarget).folder)
+    if (currentFolder === destination.path) return
+    setMoveError('')
+    setMoveBusy(true)
+    const error = await moveNoteTo(moveTarget.noteId, destination.path)
+    if (error) {
+      setMoveError(error)
+      setMoveBusy(false)
+      return
+    }
+    closeMovePanel(true)
+  }
+
+  function onMoveListKey(event: KeyboardEvent<HTMLDivElement>): void {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = Array.from(
+      movePanelRef.current?.querySelectorAll<HTMLButtonElement>('.nm-x-move-panel__item:not(:disabled)') ?? []
+    )
+    if (!items.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+    let next = index
+    if (event.key === 'ArrowDown') next = (index + 1 + items.length) % items.length
+    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else next = items.length - 1
+    items[next]?.focus()
+  }
+
+  function beginRenameFromMenu(): void {
+    if (!noteMenu) return
+    const note = notes.find((item) => item.id === noteMenu.noteId)
+    setNoteMenu(null)
+    if (!note) return
+    renameLockRef.current = false
+    setRenameError('')
+    setRenamePending(false)
+    setRenameValue(note.title || '')
+    setRenamingId(note.id)
+  }
+
+  function cancelRename(noteId?: string): void {
+    renameLockRef.current = true
+    const restoredId = noteId ?? renamingId
+    setRenamingId(null)
+    setRenamePending(false)
+    setRenameError('')
+    requestAnimationFrame(() => {
+      renameLockRef.current = false
+      if (restoredId) focusKey(noteKey(restoredId))
+    })
+  }
+
+  async function commitRename(noteId: string, rawValue: string, fromBlur: boolean): Promise<void> {
+    if (renameLockRef.current) return
+    const note = notes.find((item) => item.id === noteId)
+    if (!note) {
+      cancelRename(noteId)
+      return
+    }
+    const title = rawValue.replace(/[\r\n]+/g, ' ').trim()
+    if (!title) {
+      if (fromBlur) {
+        cancelRename(noteId)
+        return
+      }
+      setRenameError('笔记名称不能为空')
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus()
+        renameInputRef.current?.select()
+      })
+      return
+    }
+    if (title === (note.title || '')) {
+      cancelRename(noteId)
+      return
+    }
+    renameLockRef.current = true
+    setRenamePending(true)
+    setRenameError('')
+    let error: string | null = null
+    try {
+      const result = await onRenameNote?.(noteId, title)
+      if (typeof result === 'string') error = result
+    } catch (err) {
+      error = err instanceof Error ? err.message : '改名失败'
+    }
+    if (error) {
+      renameLockRef.current = false
+      setRenamePending(false)
+      setRenameError(error)
+      if (!fromBlur) {
+        requestAnimationFrame(() => {
+          renameInputRef.current?.focus()
+          renameInputRef.current?.select()
+        })
+      }
+      return
+    }
+    setRenamePending(false)
+    setRenameError('')
+    setRenamingId(null)
+    setRover(noteKey(noteId))
+    requestAnimationFrame(() => {
+      renameLockRef.current = false
+      focusKey(noteKey(noteId))
+    })
+  }
+
+  function deleteFromMenu(): void {
+    if (!noteMenu) return
+    const id = noteMenu.noteId
+    setNoteMenu(null)
+    requestAnimationFrame(() => focusKey(noteKey(id)))
+    void onDeleteNote?.(id)
+  }
+
+  function endDrag(): void {
+    draggingNoteRef.current = null
+    setDraggingNoteId(null)
+    setDropTargetKey(null)
+  }
+
+  function startNoteDrag(event: ReactDragEvent<HTMLDivElement>, note: NoteMeta): void {
+    if (trashMode || renamingId === note.id) {
+      event.preventDefault()
+      return
+    }
+    draggingNoteRef.current = { id: note.id, folder: note.folder }
+    setDraggingNoteId(note.id)
+    setDropTargetKey(null)
+    setNoteMenu(null)
+    setMoveTarget(null)
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', note.id)
+      try {
+        event.dataTransfer.setData('application/x-weibai-note', note.id)
+      } catch {
+        // 某些测试环境只提供最小 DataTransfer 实现。
+      }
+    }
+  }
+
+  function dragOverFolder(event: ReactDragEvent<HTMLDivElement>, folder: ExplorerFolder): void {
+    const drag = draggingNoteRef.current
+    if (!drag) return
+    const destination = realFolderForTarget(folder.path)
+    if (realFolderForTarget(drag.folder) === destination) {
+      if (dropTargetKey) setDropTargetKey(null)
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    const key = folderKey(folder.path)
+    if (dropTargetKey !== key) setDropTargetKey(key)
+  }
+
+  function dragLeaveFolder(event: ReactDragEvent<HTMLDivElement>, key: string): void {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+    if (dropTargetKey === key) setDropTargetKey(null)
+  }
+
+  function dropOnFolder(event: ReactDragEvent<HTMLDivElement>, folder: ExplorerFolder): void {
+    const drag = draggingNoteRef.current
+    if (!drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const destination = realFolderForTarget(folder.path)
+    endDrag()
+    if (realFolderForTarget(drag.folder) === destination) return
+    void moveNoteTo(drag.id, destination)
+  }
+
+  function dragOverRoot(event: ReactDragEvent<HTMLDivElement>): void {
+    const drag = draggingNoteRef.current
+    if (!drag) return
+    if (realFolderForTarget(drag.folder) === '') {
+      if (dropTargetKey) setDropTargetKey(null)
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    if (dropTargetKey !== ROOT_DROP_KEY) setDropTargetKey(ROOT_DROP_KEY)
+  }
+
+  function dragLeaveRoot(event: ReactDragEvent<HTMLDivElement>): void {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+    if (dropTargetKey === ROOT_DROP_KEY) setDropTargetKey(null)
+  }
+
+  function dropOnRoot(event: ReactDragEvent<HTMLDivElement>): void {
+    const drag = draggingNoteRef.current
+    if (!drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    endDrag()
+    if (realFolderForTarget(drag.folder) === '') return
+    void moveNoteTo(drag.id, '')
+  }
+
   function visibleKeys(folders: ExplorerFolder[]): string[] {
     return folders.flatMap((folder) => [
       folderKey(folder.path),
@@ -526,6 +990,8 @@ export default function NoteExplorer({
   function leaf(note: NoteMeta, parent: string, level: number): ReactNode {
     const id = noteKey(note.id)
     const currentNote = selectedId === note.id
+    const renaming = renamingId === note.id
+    const dragging = draggingNoteId === note.id
     return (
       <div
         key={id}
@@ -536,22 +1002,68 @@ export default function NoteExplorer({
         aria-label={note.title}
         aria-selected={currentNote}
         tabIndex={tabStop === id ? 0 : -1}
-        title={note.title}
-        className={`nm-note nm-x-leaf${currentNote ? ' is-current' : ''}`}
+        title={renaming ? undefined : note.title}
+        draggable={!trashMode && !renaming}
+        className={`nm-note nm-x-leaf${currentNote ? ' is-current' : ''}${renaming ? ' is-renaming' : ''}${dragging ? ' is-dragging' : ''}`}
         onFocus={(event) => {
           if (event.target === event.currentTarget) {
             setRover(id)
             setFocusTitle(event.currentTarget.matches(':focus-visible') ? note.title : '')
           }
         }}
-        onKeyDown={(event) => onTreeKey(event, id, parent)}
+        onKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            event.stopPropagation()
+            openNoteMenuFromKeyboard(note, event.currentTarget)
+            return
+          }
+          onTreeKey(event, id, parent)
+        }}
+        onContextMenu={(event) => openNoteMenu(event, note)}
+        onDragStart={(event) => startNoteDrag(event, note)}
+        onDragEnd={endDrag}
         onClick={(event) => {
+          if (renaming) return
           event.currentTarget.focus({ preventScroll: true })
           onOpenNote(note.id)
         }}
       >
         <span aria-hidden="true" className="nm-x-chevron-space" />
-        <span className="nm-x-leaf__title">{note.title}</span>
+        {renaming ? (
+          <input
+            ref={renameInputRef}
+            className={`nm-x-rename-input${renameError ? ' is-invalid' : ''}`}
+            aria-label="笔记新名称"
+            aria-invalid={renameError ? true : undefined}
+            title={renameError || '回车确认，Esc 取消'}
+            value={renameValue}
+            disabled={renamePending}
+            spellCheck={false}
+            onChange={(event) => {
+              setRenameValue(event.target.value)
+              if (renameError) setRenameError('')
+            }}
+            onClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onBlur={(event) => void commitRename(note.id, event.currentTarget.value, true)}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void commitRename(note.id, event.currentTarget.value, false)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                cancelRename(note.id)
+              }
+            }}
+          />
+        ) : (
+          <span className="nm-x-leaf__title">{note.title || '无标题'}</span>
+        )}
       </div>
     )
   }
@@ -559,6 +1071,7 @@ export default function NoteExplorer({
   function branch(folder: ExplorerFolder, parent = '', level = 1): ReactNode {
     const id = folderKey(folder.path)
     const open = isOpen(folder.path)
+    const dropTarget = dropTargetKey === id
     return (
       <div
         key={id}
@@ -578,8 +1091,11 @@ export default function NoteExplorer({
         onKeyDown={(event) => onTreeKey(event, id, parent, folder)}
       >
         <div
-          className={`nm-x-row nm-x-folder-row${isUncategorizedPath(folder.path) ? ' is-uncategorized' : ''}`}
-          title={folder.name}
+          className={`nm-x-row nm-x-folder-row${isUncategorizedPath(folder.path) ? ' is-uncategorized' : ''}${dropTarget ? ' is-drop-target' : ''}`}
+          title={dropTarget ? `移动到 ${folder.name}` : folder.name}
+          onDragOver={(event) => dragOverFolder(event, folder)}
+          onDragLeave={(event) => dragLeaveFolder(event, id)}
+          onDrop={(event) => dropOnFolder(event, folder)}
           onClick={(event) => {
             event.currentTarget.parentElement?.focus({ preventScroll: true })
             togglePath(folder.path)
@@ -888,6 +1404,17 @@ export default function NoteExplorer({
           <div className="nm-explorer__empty"><p>正在读取…</p></div>
         ) : branches.length > 0 ? (
           <div role="tree" aria-label="笔记目录" className="nm-x-tree">
+            {draggingNoteId && (
+              <div
+                className={`nm-x-root-drop${dropTargetKey === ROOT_DROP_KEY ? ' is-drop-target' : ''}`}
+                aria-hidden="true"
+                onDragOver={dragOverRoot}
+                onDragLeave={dragLeaveRoot}
+                onDrop={dropOnRoot}
+              >
+                移到未分类（根目录）
+              </div>
+            )}
             {branches.map((folder) => branch(folder))}
           </div>
         ) : (active || showNoMatches) && keyword && (searching || searchHits === null) && !loading ? (
@@ -917,6 +1444,115 @@ export default function NoteExplorer({
           <span>{trashMode ? '回收站内计数' : '笔记库计数'}<span className="nm-explorer__foot-sep">·</span>{active ? '目录显示命中数' : '目录递归计数'}</span>
         )}
       </div>
+
+      {noteMenu && (
+        <div
+          ref={noteMenuRef}
+          role="menu"
+          aria-label="笔记操作"
+          className="nm-x-note-menu"
+          style={{ left: noteMenu.left, top: noteMenu.top }}
+          onKeyDown={onNoteMenuKey}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <Action role="menuitem" className="nm-x-note-menu__item" onClick={beginMoveFromMenu}>
+            <span className="nm-x-note-menu__icon"><ExplorerIcon name="move" /></span>
+            <span>移动</span>
+          </Action>
+          <Action role="menuitem" className="nm-x-note-menu__item" onClick={beginRenameFromMenu}>
+            <span className="nm-x-note-menu__icon"><ExplorerIcon name="rename" /></span>
+            <span>改名</span>
+          </Action>
+          <Action role="menuitem" className="nm-x-note-menu__item is-danger" onClick={deleteFromMenu}>
+            <span className="nm-x-note-menu__icon"><ExplorerIcon name="trash" /></span>
+            <span>删除</span>
+          </Action>
+        </div>
+      )}
+
+      {moveTarget && (
+        <div
+          ref={movePanelRef}
+          role="dialog"
+          aria-label="移动笔记"
+          className="nm-x-move-panel"
+          style={{ left: moveTarget.left, top: moveTarget.top }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            closeMovePanel(true)
+          }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <div className="nm-x-move-panel__head">
+            <div className="nm-x-move-panel__heading">
+              <p className="nm-x-move-panel__eyebrow">移动笔记</p>
+              <p className="nm-x-move-panel__note" title={moveNote?.title || moveTarget.title}>
+                {moveNote?.title || moveTarget.title || '无标题'}
+              </p>
+            </div>
+            <ExplorerTool icon="close" label="关闭移动" onClick={() => closeMovePanel(true)} />
+          </div>
+          <Field
+            data-initial-focus
+            type="search"
+            aria-label="筛选目标目录"
+            placeholder="筛选目录…"
+            value={moveQuery}
+            onChange={(event) => setMoveQuery(event.target.value)}
+            onContextMenu={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowDown') return
+              event.preventDefault()
+              event.stopPropagation()
+              movePanelRef.current?.querySelector<HTMLButtonElement>('.nm-x-move-panel__item:not(:disabled)')?.focus()
+            }}
+            className="nm-x-move-panel__search"
+          />
+          <div
+            className="nm-x-move-panel__list note-scrollbar"
+            role="group"
+            aria-label="目标目录"
+            onKeyDown={onMoveListKey}
+          >
+            {filteredMoveDestinations.map((dest) => {
+              const currentFolder = realFolderForTarget((moveNote ?? moveTarget).folder)
+              const current = currentFolder === dest.path
+              return (
+                <button
+                  key={dest.path || '__root__'}
+                  type="button"
+                  data-move-path={dest.path || '__root__'}
+                  className={`nm-x-move-panel__item${current ? ' is-current' : ''}`}
+                  disabled={current || moveBusy}
+                  aria-current={current ? 'true' : undefined}
+                  title={dest.pathLabel}
+                  onClick={() => void submitMove(dest)}
+                >
+                  <span className="nm-x-move-panel__icon"><ExplorerIcon name={current ? 'check' : 'folder'} /></span>
+                  <span
+                    className="nm-x-move-panel__name"
+                    style={dest.depth ? { paddingLeft: `${dest.depth * 12}px` } : undefined}
+                  >
+                    {dest.name}
+                  </span>
+                  {dest.isRoot && !current && <span className="nm-x-move-panel__badge">根目录</span>}
+                  {current && <span className="nm-x-move-panel__badge">当前位置</span>}
+                </button>
+              )
+            })}
+            {!filteredMoveDestinations.length && (
+              <p className="nm-x-move-panel__empty">没有匹配的目录</p>
+            )}
+          </div>
+          {moveError && <p className="nm-x-move-panel__error" role="alert">{moveError}</p>}
+          <div className="nm-x-move-panel__foot">
+            <span className="nm-x-move-panel__hint">选择目录后立即移动</span>
+            <Action className="nm-x-btn" disabled={moveBusy} onClick={() => closeMovePanel(true)}>取消</Action>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

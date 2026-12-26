@@ -96,6 +96,7 @@ function makeApi(): Record<string, any> {
       updatedAt: h.now + 5000
     })),
     deleteNote: vi.fn(async () => true),
+    moveNote: vi.fn(async (id: string, folder: string) => ({ ...h.records.get(id), folder })),
     createNote: vi.fn(async (input: Record<string, any>) => ({
       id: 'nt_created',
       title: input.title ?? '',
@@ -319,5 +320,69 @@ describe('NotesManager 新笔记默认位置', () => {
       await flush()
     })
     expect(api.createNote).toHaveBeenCalledWith(expect.objectContaining({ folder: '项目' }))
+  })
+})
+
+describe('NotesManager 目录栏右键操作', () => {
+  async function openNoteMenu(container: HTMLDivElement, title: string): Promise<HTMLElement> {
+    const leaf = Array.from(container.querySelectorAll<HTMLElement>('.nm-note'))
+      .find((item) => item.textContent?.includes(title))!
+    await act(async () => {
+      leaf.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 180, clientY: 240 }))
+      await flush()
+    })
+    return container.querySelector<HTMLElement>('[role="menu"]')!
+  }
+
+  function menuButton(menu: HTMLElement, label: string): HTMLButtonElement {
+    return Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((item) => item.textContent?.trim() === label)!
+  }
+
+  it('右键未选中笔记选择目标目录，调用 moveNote 且不写正文', async () => {
+    const api = makeApi()
+    h.useNotesMock.mockReturnValue({
+      data: {
+        ...h.overview,
+        folders: [{ path: '项目', name: '项目', count: 0, children: [] }]
+      },
+      loading: false,
+      error: null,
+      refresh: vi.fn(async () => true)
+    })
+    const container = await mountManager(api)
+    const menu = await openNoteMenu(container, '笔记 B')
+    await act(async () => { menuButton(menu, '移动').click(); await flush() })
+    const target = container.querySelector<HTMLButtonElement>('[data-move-path="项目"]')!
+    await act(async () => { target.click(); await flush(); await flush(); await flush() })
+    expect(api.moveNote).toHaveBeenCalledWith('nt_b', '项目')
+    expect(api.updateNote).not.toHaveBeenCalled()
+  })
+
+  it('右键未选中笔记改名，按标题更新且不切换当前笔记', async () => {
+    const api = makeApi()
+    const container = await mountManager(api)
+    const menu = await openNoteMenu(container, '笔记 B')
+    await act(async () => { menuButton(menu, '改名').click(); await flush() })
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="笔记新名称"]')!
+    await act(async () => {
+      setControlValue(input, '改名后的 B')
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flush()
+      await flush()
+      await flush()
+    })
+    expect(api.updateNote).toHaveBeenCalledWith(expect.objectContaining({ id: 'nt_b', title: '改名后的 B' }))
+    expect(container.querySelector<HTMLTextAreaElement>('.nm-title')!.value).toBe('笔记 A')
+  })
+
+  it('右键未选中笔记删除，确认后移入回收站且不影响当前笔记', async () => {
+    const api = makeApi()
+    const container = await mountManager(api)
+    const menu = await openNoteMenu(container, '笔记 B')
+    await act(async () => { menuButton(menu, '删除').click(); await flush(); await flush() })
+    expect(window.confirm).toHaveBeenCalledWith('把《笔记 B》移到回收站？')
+    expect(api.deleteNote).toHaveBeenCalledWith('nt_b')
+    expect(container.querySelector<HTMLTextAreaElement>('.nm-title')!.value).toBe('笔记 A')
   })
 })

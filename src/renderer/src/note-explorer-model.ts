@@ -213,3 +213,59 @@ export function noteKey(id: string): string {
   return `note:${id}`
 }
 
+/** 笔记移动到目录面板的一个候选目标。`path` 是真实存储路径，空字符串表示未分类/根目录。 */
+export interface MoveDestination {
+  path: string
+  name: string
+  pathLabel: string
+  depth: number
+  isRoot: boolean
+}
+
+/**
+ * 从完整目录树生成移动目标：未分类（根目录）固定排在首位，其后按目录树顺序展开。
+ * 空目录也保留；同一真实路径只出现一次。depth 只表示视觉缩进，根目录项恒为 0。
+ */
+export function buildMoveDestinations(folders: readonly ExplorerFolder[]): MoveDestination[] {
+  const destinations: MoveDestination[] = [
+    { path: '', name: UNCATEGORIZED_LABEL, pathLabel: UNCATEGORIZED_LABEL, depth: 0, isRoot: true }
+  ]
+  const seen = new Set([''])
+  const visit = (nodes: readonly ExplorerFolder[], depth: number): void => {
+    for (const node of nodes) {
+      const realPath = realFolderForTarget(node.path)
+      const virtualGroup = isUncategorizedPath(node.path)
+      if (realPath && !seen.has(realPath)) {
+        seen.add(realPath)
+        destinations.push({
+          path: realPath,
+          name: node.name,
+          pathLabel: displayFolderPath(node.path),
+          depth,
+          isRoot: false
+        })
+      }
+      visit(node.folders, virtualGroup ? depth : depth + 1)
+    }
+  }
+  visit(folders, 0)
+  return destinations
+}
+
+/** 把浮层（右键菜单 / 移动面板）钳制在视口内，避免贴近右、下边缘时被裁掉。 */
+export function clampFloatingPosition(
+  x: number,
+  y: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  width: number,
+  height: number,
+  margin = 8
+): { left: number; top: number } {
+  const maxLeft = Math.max(margin, viewportWidth - width - margin)
+  const maxTop = Math.max(margin, viewportHeight - height - margin)
+  return {
+    left: Math.round(Math.min(Math.max(x, margin), maxLeft)),
+    top: Math.round(Math.min(Math.max(y, margin), maxTop))
+  }
+}

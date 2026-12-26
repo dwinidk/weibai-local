@@ -644,49 +644,113 @@ export default function NotesManager({
     }
   }
 
-  async function deleteSelected(): Promise<void> {
-    if (externalRef.current) return
-    const seq = ++navigationSeqRef.current
-    // 先保存并确认成功再删除；保存失败 / 冲突时绝不能把未落盘的草稿一起移进回收站。
-    if (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current) return
-    const current = selectedRef.current
-    if (!current) return
-    if (!window.confirm(`把《${current.title}》移到回收站？`)) return
-    try {
-      const deleted = await window.api.deleteNote(current.id)
-      if (seq === navigationSeqRef.current) {
-        if (!deleted) {
-          showToast('笔记已不存在')
-          void refresh()
-          return
-        }
-        applySelected(null, false)
-      }
-      void refresh()
-    } catch (err) {
-      if (seq === navigationSeqRef.current) showToast(err instanceof Error ? err.message : '删除笔记失败')
+  /** 目录树 / 拖拽 / 右键移动共用入口；返回错误文案（成功为 null），供浮层就地提示。 */
+  async function moveNoteToFolder(noteId: string, folder: string): Promise<string | null> {
+    const selectedNow = selectedRef.current
+    const isSelected = selectedNow?.id === noteId && !externalRef.current
+    if (isSelected && !(await settleBeforeLeave())) {
+      const message = '当前笔记尚未保存，请先处理保存问题'
+      showToast(message)
+      return message
     }
-  }
-
-  async function moveSelected(folder: string): Promise<void> {
-    if (externalRef.current) return
-    const requestedId = selectedRef.current?.id
-    if (!requestedId) return
-    if (!(await settleBeforeLeave())) return
-    const current = selectedRef.current
-    if (!current || current.id !== requestedId || externalRef.current || folder === current.folder) return
+    if (!isSelected) {
+      const listed = notes.find((item) => item.id === noteId)
+      if (!listed) return '笔记不存在'
+      if (listed.folder === folder) return null
+    } else if (selectedRef.current?.folder === folder) {
+      return null
+    }
     try {
-      const updated = await window.api.moveNote(current.id, folder)
+      const updated = await window.api.moveNote(noteId, folder)
       void refresh()
-      // 请求期间用户若已切到别的笔记或新位置，只移动原笔记录盘元数据，不把界面选择改回旧笔记。
+      // 请求期间用户若已切到别的笔记，只移动原笔记录盘元数据，不把界面选择改回旧笔记。
       if (selectedRef.current?.id === updated.id && !externalRef.current) {
         baseUpdatedAtRef.current = updated.updatedAt
         selectedRef.current = updated
         setSelected(updated)
       }
+      showToast('已移动到「' + (folder || '未分类') + '」')
+      return null
     } catch (err) {
-      if (selectedRef.current?.id === requestedId) showToast(err instanceof Error ? err.message : '移动笔记失败')
+      const message = err instanceof Error ? err.message : '移动笔记失败'
+      showToast(message)
+      return message
     }
+  }
+
+  async function moveSelected(folder: string): Promise<void> {
+    if (externalRef.current) return
+    const current = selectedRef.current
+    if (!current || folder === current.folder) return
+    await moveNoteToFolder(current.id, folder)
+  }
+
+  /** 右键“改名”入口：当前打开的笔记走草稿保存链，其余笔记按标题原子更新。 */
+  async function renameNoteById(noteId: string, rawTitle: string): Promise<string | null> {
+    const title = rawTitle.replace(/[\r\n]+/g, ' ').trim()
+    if (!title) {
+      showToast('笔记标题不能为空')
+      return '笔记标题不能为空'
+    }
+    const current = selectedRef.current
+    if (current?.id === noteId && !externalRef.current) {
+      if (titleRef.current !== title) markDirty(title, contentRef.current)
+      if (dirtyRef.current) {
+        const saved = await saveNow()
+        if (!saved) {
+          const message = '改名未能保存，请检查当前笔记的保存状态'
+          showToast(message)
+          return message
+        }
+      }
+      return null
+    }
+    try {
+      const listed = notes.find((item) => item.id === noteId)
+      if (!listed) return '笔记不存在'
+      if (listed.title === title) return null
+      await window.api.updateNote({ id: noteId, title, baseUpdatedAt: listed.updatedAt })
+      void refresh()
+      return null
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '改名失败'
+      showToast(message)
+      return message
+    }
+  }
+
+  /** 目录树右键“删除”入口：任意笔记均可移入回收站；当前笔记先落盘草稿，避免静默丢稿。 */
+  async function deleteNoteById(noteId: string): Promise<void> {
+    const selectedNow = selectedRef.current
+    const isSelected = selectedNow?.id === noteId
+    if (isSelected && externalRef.current) return
+    const seq = isSelected ? ++navigationSeqRef.current : navigationSeqRef.current
+    // 先保存并确认成功再删除；保存失败 / 冲突时绝不能把未落盘的草稿一起移进回收站。
+    if (isSelected && (!(await settleBeforeLeave()) || seq !== navigationSeqRef.current)) return
+    const current = selectedRef.current?.id === noteId ? selectedRef.current : null
+    const listed = notes.find((item) => item.id === noteId)
+    const title = current?.title || listed?.title || '未命名笔记'
+    if (!window.confirm('把《' + title + '》移到回收站？')) return
+    try {
+      const deleted = await window.api.deleteNote(noteId)
+      if (!deleted) {
+        showToast('笔记已不存在')
+        void refresh()
+        return
+      }
+      if (selectedRef.current?.id === noteId) applySelected(null, false)
+      void refresh()
+      showToast('已移到回收站')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除笔记失败')
+    }
+  }
+
+  async function deleteSelected(): Promise<void> {
+    if (externalRef.current) return
+    const current = selectedRef.current
+    if (!current) return
+    await deleteNoteById(current.id)
   }
 
   async function createFolderPath(path: string): Promise<string | null> {
@@ -1616,6 +1680,9 @@ export default function NotesManager({
           onOpenNote={handleSelectNote}
           onCreateNote={(folder) => void createNote(folder)}
           onCreateFolder={createFolderPath}
+          onMoveNote={moveNoteToFolder}
+          onRenameNote={renameNoteById}
+          onDeleteNote={deleteNoteById}
           onOpenTrash={() => void openTrash()}
           onExitTrash={exitTrash}
           onRestoreTrash={(id) => void restoreTrash(id)}

@@ -552,3 +552,247 @@
 .nm-settings-dialog__path { margin: 0; color: var(--notes-text-tertiary); font-family: var(--font-mono); font-size: 12px; font-weight: 400; line-height: 1.5; word-break: break-all; }
 .nm-settings-dialog__links { display: flex; flex-wrap: wrap; gap: 6px; }
 .nm-settings-dialog__error { margin: 4px 0 0; color: var(--notes-danger); font-size: 12px; font-weight: 400; }
+
+/* 笔记目录：右键菜单、就地改名、拖动移动与移动面板 */
+.nm-explorer__tree .nm-x-leaf { user-select: none; }
+.nm-x-leaf.is-dragging { opacity: 0.42; }
+.nm-x-leaf.is-renaming { background: var(--ne-active); cursor: text; }
+.nm-x-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--ne-focus);
+  border-radius: 4px;
+  background: var(--ne-input);
+  color: var(--ne-ink);
+  font: inherit;
+  outline: none;
+  user-select: text;
+}
+.nm-x-rename-input.is-invalid { border-color: var(--ne-danger); }
+.nm-x-rename-input:disabled { opacity: 0.65; }
+.nm-x-folder-row.is-drop-target {
+  background: var(--ne-active);
+  box-shadow: inset 0 0 0 1px var(--ne-focus);
+  color: var(--ne-ink);
+}
+.nm-x-folder-row.is-drop-target .nm-x-chevron { color: var(--ne-focus); }
+.nm-x-root-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  margin: 2px 2px 6px;
+  box-sizing: border-box;
+  border: 1px dashed var(--ne-line-strong);
+  border-radius: 6px;
+  color: var(--ne-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  animation: nm-x-pop 140ms ease-out;
+}
+.nm-x-root-drop.is-drop-target {
+  border-color: var(--ne-focus);
+  background: var(--ne-active);
+  color: var(--ne-ink);
+}
+.nm-x-note-menu {
+  position: fixed;
+  z-index: 75;
+  width: 172px;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--ne-line-strong);
+  border-radius: 10px;
+  background: var(--ne-popover-bg);
+  color: var(--ne-ink);
+  box-shadow: var(--ne-shadow);
+  font-family: var(--font-body);
+  font-size: 13px;
+  animation: nm-x-pop 130ms ease-out;
+}
+.nm-x-note-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ne-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nm-x-note-menu__item:hover,
+.nm-x-note-menu__item:focus-visible {
+  background: var(--ne-hover);
+  outline: none;
+}
+.nm-x-note-menu__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ne-tertiary);
+}
+.nm-x-note-menu__item.is-danger { color: var(--ne-danger); }
+.nm-x-note-menu__item.is-danger .nm-x-note-menu__icon { color: inherit; }
+.nm-x-note-menu__item.is-danger:hover,
+.nm-x-note-menu__item.is-danger:focus-visible {
+  background: color-mix(in srgb, var(--ne-danger) 12%, transparent);
+}
+.nm-x-move-panel {
+  position: fixed;
+  z-index: 76;
+  display: flex;
+  flex-direction: column;
+  width: 284px;
+  max-width: calc(100vw - 16px);
+  max-height: min(408px, calc(100vh - 16px));
+  box-sizing: border-box;
+  padding: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ne-line-strong);
+  border-radius: 10px;
+  background: var(--ne-popover-bg);
+  color: var(--ne-ink);
+  box-shadow: var(--ne-shadow);
+  font-family: var(--font-body);
+  font-size: 13px;
+  animation: nm-x-pop 150ms ease-out;
+}
+.nm-x-move-panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+.nm-x-move-panel__heading { min-width: 0; }
+.nm-x-move-panel__eyebrow {
+  margin: 0;
+  color: var(--ne-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+.nm-x-move-panel__note {
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--ne-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-x-move-panel__head .nm-x-tool { width: 32px; height: 32px; margin: -4px -4px 0 0; }
+.nm-x-move-panel__search {
+  flex: none;
+  height: 32px;
+  padding: 0 8px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.nm-x-move-panel__list {
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  margin-top: 8px;
+  padding: 2px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nm-x-move-panel__item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ne-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nm-x-move-panel__item:hover:not(:disabled),
+.nm-x-move-panel__item:focus-visible {
+  background: var(--ne-hover);
+  outline: none;
+}
+.nm-x-move-panel__item.is-current {
+  background: var(--ne-active);
+  color: var(--ne-secondary);
+  box-shadow: var(--ne-active-inset);
+  cursor: default;
+}
+.nm-x-move-panel__item:disabled:not(.is-current) { opacity: 0.55; cursor: progress; }
+.nm-x-move-panel__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ne-tertiary);
+}
+.nm-x-move-panel__item.is-current .nm-x-move-panel__icon { color: var(--ne-accent); }
+.nm-x-move-panel__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-x-move-panel__badge {
+  flex: none;
+  margin-left: auto;
+  color: var(--ne-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.nm-x-move-panel__empty {
+  margin: 0;
+  padding: 16px 8px;
+  color: var(--ne-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+.nm-x-move-panel__error {
+  flex: none;
+  margin: 6px 0 0;
+  color: var(--ne-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.nm-x-move-panel__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ne-line);
+}
+.nm-x-move-panel__hint {
+  color: var(--ne-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.nm-x-move-panel__foot .nm-x-btn { min-height: 30px; padding: 0 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .nm-x-note-menu,
+  .nm-x-move-panel,
+  .nm-x-root-drop { animation: none !important; }
+}

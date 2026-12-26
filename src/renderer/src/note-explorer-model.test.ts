@@ -3,6 +3,8 @@ import type { NoteMeta } from '../../shared/notes'
 import {
   UNCATEGORIZED,
   buildFolderTree,
+  buildMoveDestinations,
+  clampFloatingPosition,
   collectFolderPaths,
   explorerFolderPath,
   folderAncestors,
@@ -76,5 +78,25 @@ describe('note explorer model', () => {
     expect(matchesLocalSearch(notes[0]!, 'tag:ai path:产品设计')).toBe(true)
     expect(matchesLocalSearch(notes[3]!, 'tag:设计')).toBe(false)
     expect(sortNames('项目 2', '项目 10')).toBeLessThan(0)
+  })
+
+  it('移动目标：未分类置顶，保留空目录并按真实路径去重、按层级缩进', () => {
+    const tree = buildFolderTree(notes, ['docs/未白/草稿箱'])
+    const destinations = buildMoveDestinations(tree)
+    expect(destinations[0]).toMatchObject({ path: '', name: '未分类', depth: 0, isRoot: true })
+    const paths = destinations.map((item) => item.path)
+    expect(paths).toContain('docs')
+    expect(paths).toContain('docs/未白/产品设计')
+    expect(paths).toContain('docs/未白/草稿箱')
+    expect(paths).toContain('阅读/论文')
+    expect(new Set(paths).size).toBe(paths.length)
+    expect(destinations.find((item) => item.path === 'docs/未白/草稿箱')?.depth).toBe(2)
+    expect(destinations.find((item) => item.path === '阅读/论文')?.pathLabel).toBe('阅读/论文')
+  })
+
+  it('浮层位置被钳制在视口内，正常位置不偏移', () => {
+    expect(clampFloatingPosition(2000, -5, 1280, 720, 284, 408)).toEqual({ left: 988, top: 8 })
+    expect(clampFloatingPosition(20, 30, 1280, 720, 284, 408)).toEqual({ left: 20, top: 30 })
+    expect(clampFloatingPosition(2, 2, 200, 120, 284, 408)).toEqual({ left: 8, top: 8 })
   })
 })

@@ -63,6 +63,36 @@ function setInput(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+async function openNoteMenu(container: HTMLDivElement, leaf: Element): Promise<HTMLElement> {
+  await act(async () => {
+    leaf.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 180, clientY: 240 }))
+    await tick()
+  })
+  return container.querySelector<HTMLElement>('[role="menu"]')!
+}
+
+function menuButton(scope: ParentNode, label: string): HTMLButtonElement {
+  const button = Array.from(scope.querySelectorAll<HTMLButtonElement>('button'))
+    .find((item) => item.textContent?.trim() === label)
+  if (!button) throw new Error('button not found: ' + label)
+  return button
+}
+
+function dragEvent(type: string): Event & { dataTransfer: Record<string, unknown> } {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', {
+    value: {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '')
+    }
+  })
+  return event as Event & { dataTransfer: Record<string, unknown> }
+}
+
 beforeEach(() => {
   ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 })
@@ -124,5 +154,116 @@ describe('NoteExplorer', () => {
     await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await new Promise((resolve) => setTimeout(resolve, 0)) })
     expect(onCreateFolder).toHaveBeenCalledWith('docs/未白/草稿')
     expect(container.querySelector('[role="tree"]')?.textContent).toContain('草稿')
+  })
+
+  it('右键笔记弹出菜单：移动、改名、删除三项齐全，删除直接回调', async () => {
+    const onDeleteNote = vi.fn()
+    const container = await mount({ onDeleteNote })
+    const leaf = container.querySelector('.nm-note')!
+    const menu = await openNoteMenu(container, leaf)
+    expect(menu).not.toBeNull()
+    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())
+    expect(labels).toEqual(['移动', '改名', '删除'])
+    await act(async () => { menuButton(menu, '删除').click(); await tick() })
+    expect(onDeleteNote).toHaveBeenCalledWith('c')
+    expect(container.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('移动面板：当前目录标记为当前位置，选择目标目录后调用 onMoveNote', async () => {
+    const onMoveNote = vi.fn(async () => null)
+    const container = await mount({ onMoveNote })
+    const menu = await openNoteMenu(container, container.querySelector('.nm-note')!)
+    await act(async () => { menuButton(menu, '移动').click(); await tick() })
+    const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="移动笔记"]')!
+    expect(panel).not.toBeNull()
+    expect(panel.querySelector('[data-move-path="__root__"]')?.textContent).toContain('当前位置')
+    expect(panel.querySelector<HTMLButtonElement>('[data-move-path="__root__"]')?.disabled).toBe(true)
+    const target = panel.querySelector<HTMLButtonElement>('[data-move-path="docs"]')!
+    expect(target.disabled).toBe(false)
+    await act(async () => { target.click(); await tick(); await tick() })
+    expect(onMoveNote).toHaveBeenCalledWith('c', 'docs')
+    expect(container.querySelector('[aria-label="移动笔记"]')).toBeNull()
+  })
+
+  it('改名：菜单触发就地输入，回车提交并调用 onRenameNote', async () => {
+    const onRenameNote = vi.fn(async () => null)
+    const container = await mount({ onRenameNote })
+    const menu = await openNoteMenu(container, container.querySelector('.nm-note')!)
+    await act(async () => { menuButton(menu, '改名').click(); await tick() })
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="笔记新名称"]')!
+    expect(input.value).toBe('没有归属的一句话')
+    await act(async () => {
+      setInput(input, '新的名字')
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await tick()
+      await tick()
+    })
+    expect(onRenameNote).toHaveBeenCalledTimes(1)
+    expect(onRenameNote).toHaveBeenCalledWith('c', '新的名字')
+    expect(container.querySelector('input[aria-label="笔记新名称"]')).toBeNull()
+  })
+
+  it('改名：Esc 取消且不触发改名回调', async () => {
+    const onRenameNote = vi.fn(async () => null)
+    const container = await mount({ onRenameNote })
+    const menu = await openNoteMenu(container, container.querySelector('.nm-note')!)
+    await act(async () => { menuButton(menu, '改名').click(); await tick() })
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="笔记新名称"]')!
+    await act(async () => {
+      setInput(input, '不应提交')
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await tick()
+    })
+    expect(onRenameNote).not.toHaveBeenCalled()
+    expect(container.querySelector('input[aria-label="笔记新名称"]')).toBeNull()
+  })
+
+  it('拖拽：左键拖动笔记到目录行，高亮目标并在落下时移动', async () => {
+    const onMoveNote = vi.fn(async () => null)
+    const container = await mount({ onMoveNote })
+    const leaf = container.querySelector('.nm-note')!
+    await act(async () => {
+      leaf.dispatchEvent(dragEvent('dragstart'))
+      await tick()
+    })
+    expect(container.querySelector('.nm-x-root-drop')).not.toBeNull()
+    const docsRow = Array.from(container.querySelectorAll<HTMLElement>('.nm-x-folder-row'))
+      .find((row) => row.querySelector('.nm-x-folder-row__name')?.textContent === 'docs')!
+    await act(async () => {
+      docsRow.dispatchEvent(dragEvent('dragover'))
+      await tick()
+    })
+    expect(docsRow.classList.contains('is-drop-target')).toBe(true)
+    await act(async () => {
+      docsRow.dispatchEvent(dragEvent('drop'))
+      await tick()
+      await tick()
+    })
+    expect(onMoveNote).toHaveBeenCalledWith('c', 'docs')
+  })
+
+  it('拖拽：可把目录内笔记拖到“移到未分类”根目录投放区', async () => {
+    const onMoveNote = vi.fn(async () => null)
+    const withDirect = [...notes, meta('e', '直接放在阅读', '阅读', [])]
+    const container = await mount({ notes: withDirect, onMoveNote })
+    const leaf = Array.from(container.querySelectorAll('.nm-note'))
+      .find((item) => item.textContent?.includes('直接放在阅读'))!
+    await act(async () => {
+      leaf.dispatchEvent(dragEvent('dragstart'))
+      await tick()
+    })
+    const rootDrop = container.querySelector<HTMLElement>('.nm-x-root-drop')!
+    expect(rootDrop).not.toBeNull()
+    await act(async () => {
+      rootDrop.dispatchEvent(dragEvent('dragover'))
+      await tick()
+    })
+    expect(rootDrop.classList.contains('is-drop-target')).toBe(true)
+    await act(async () => {
+      rootDrop.dispatchEvent(dragEvent('drop'))
+      await tick()
+      await tick()
+    })
+    expect(onMoveNote).toHaveBeenCalledWith('e', '')
   })
 })
