@@ -32,8 +32,16 @@ if (-not $ShortcutOnly) {
   # 先在“同卷、但不在低标签工作区内”的中转目录复制（新文件获得正常的 Medium 标签），
   # 再用同卷 Move-Item 替换安装副本；NTFS 同卷移动会保留文件的安全描述符/标签。
   $targetRoot = [System.IO.Path]::GetPathRoot($installedDir)
+  # 重要：中转目录必须在 Low 完整性工作区之外。不能只按脚本自身位置推断：
+  # 从 .tmp 下的干净快照/工作树执行打包时，旧算法会把中转目录也放进 test1（Low），
+  # 复制出的 exe 仍带 Low 标签，启动即被 Electron/Chromium 以 0x80000003 终止。
+  # 以稳定安装空间为准：<test1>/未白本地版 → 它的祖父目录 <test1 的父目录> 为正常 Medium。
+  $installedParent = Split-Path -Parent $installedDir
+  $installGrandParent = if ($installedParent) { Split-Path -Parent $installedParent } else { $null }
   $workspaceParent = Split-Path -Parent (Split-Path -Parent $root)
   $stageCandidates = @()
+  if ($env:WEIBAI_DEPLOY_STAGE_ROOT) { $stageCandidates += $env:WEIBAI_DEPLOY_STAGE_ROOT }
+  if ($installGrandParent) { $stageCandidates += (Join-Path $installGrandParent '.weibai-deploy-stage') }
   if ($workspaceParent) { $stageCandidates += (Join-Path $workspaceParent '.weibai-deploy-stage') }
   if ($env:TEMP) { $stageCandidates += (Join-Path $env:TEMP 'weibai-deploy-stage') }
   $stageRoot = $null
@@ -42,11 +50,16 @@ if (-not $ShortcutOnly) {
     if ([System.IO.Path]::GetPathRoot($candidate) -ne $targetRoot) { continue }
     try {
       if (-not (Test-Path -LiteralPath $candidate)) { New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop | Out-Null }
+      # icacls 在英文系统显示 Low Mandatory Level；中文系统可能显示本地化名称。命中任一即跳过。
+      $aclText = (& icacls.exe $candidate 2>$null | Out-String)
+      if ($aclText -match 'Low Mandatory Level|低强制级别|低完整性|S-1-16-4096') { continue }
       $stageRoot = $candidate
       break
     } catch {}
   }
-  if (-not $stageRoot) { $stageRoot = $installedDir }
+  if (-not $stageRoot) {
+    throw '找不到与安装空间同卷且非 Low 完整性的中转目录。请把 WEIBAI_DEPLOY_STAGE_ROOT 设到工作区外的正常目录后重试。'
+  }
 
   $stageDir = Join-Path $stageRoot ('.deploy-' + [Guid]::NewGuid().ToString('N'))
   $staged = Join-Path $stageDir ($name + '-portable.exe')
