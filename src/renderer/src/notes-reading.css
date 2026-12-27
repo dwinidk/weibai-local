@@ -988,34 +988,6 @@
   line-height: 1.6;
 }
 
-/* ── 空间不足时，优先保护 700px 正文净宽：四栏下的左两栏自动退出并排 ── */
-@media (max-width: 1599px) {
-  .notes-manager[data-note-layout='inspect'] .nm-body {
-    grid-template-columns: minmax(0, 1fr) var(--nm-inspector-w);
-  }
-
-  .notes-manager[data-note-layout='inspect'] .nm-sidebar,
-  .notes-manager[data-note-layout='inspect'] .nm-list {
-    display: none !important;
-  }
-
-  .notes-manager[data-note-layout='inspect'] .nm-main {
-    grid-column: 1;
-  }
-
-  .notes-manager[data-note-layout='inspect'] .nm-outline {
-    grid-column: 2;
-  }
-
-  .notes-manager.is-graph-open[data-note-layout='inspect'] .nm-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .notes-manager.is-graph-open[data-note-layout='inspect'] .nm-main {
-    grid-column: 1;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .notes-manager .nm-outline__item,
   .notes-manager .nm-outline__tool,

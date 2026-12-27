@@ -68,15 +68,15 @@ describe('notes reading design stylesheet', () => {
     expect(css).toContain('text-decoration: underline;')
   })
 
-  it('大纲 44px 点击区、两行标题、当前章节浅绿底与 2px 定位线，并保护四栏空间', () => {
+  it('大纲 44px 点击区、两行标题、当前章节浅绿底与 2px 定位线；旧左两栏隐藏规则已移除', () => {
     expect(css).toContain('min-height: 44px;')
     expect(css).toContain('-webkit-line-clamp: 2;')
     expect(css).toContain('white-space: normal;')
     expect(css).toContain('var(--reading-outline-active-bg)')
     expect(css).toContain('width: 2px;')
-    expect(css).toContain('@media (max-width: 1599px)')
-    expect(css).toContain(".notes-manager[data-note-layout='inspect'] .nm-sidebar,")
-    expect(css).toContain('display: none !important;')
+    expect(css).not.toContain('@media (max-width: 1599px)')
+    expect(css).not.toContain('.nm-sidebar')
+    expect(css).not.toContain('.nm-list')
   })
   it('阅读提示条与 700px 正文同宽并居中，不铺满整个主区', () => {
     const rule = /\.notes-manager \.nm-banner \{([^}]*)\}/.exec(css)?.[1] ?? ''

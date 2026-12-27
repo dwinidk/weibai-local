@@ -4,6 +4,7 @@
 .notes-manager {
   --nm-workrail-w: 60px;
   --nm-explorer-w: 296px;
+  --nm-outline-w: 248px;
   --ne-surface: var(--notes-surface);
   --ne-elevated: var(--notes-elevated);
   --ne-input: var(--notes-editor);
@@ -29,6 +30,7 @@
 /* ── 列布局：第一栏 60 / 第二栏 296 / 正文 / 可选右栏 ── */
 .notes-manager .nm-body {
   display: grid;
+  flex: 1;
   min-height: 0;
   grid-template-columns: var(--nm-workrail-w) var(--nm-explorer-w) minmax(0, 1fr);
   transition: none;
@@ -70,6 +72,10 @@
 
 @media (max-width: 1180px) {
   .notes-manager { --nm-explorer-w: 272px; }
+}
+
+@media (max-width: 959px) {
+  .notes-manager { --nm-outline-w: 220px; }
 }
 
 /* 在窄桌面下，不压缩正文去硬塞知识面板：隐藏右栏，保留第一、二栏。 */
@@ -149,7 +155,8 @@
   font-family: var(--font-body);
   font-size: 13px;
 }
-.nm-explorer__top { position: relative; z-index: 20; flex: none; padding: 4px 14px 0; }
+/* 搜索框与目录容器之间保留留白，避免搜索框贴住目录标题栏的分隔线。 */
+.nm-explorer__top { position: relative; z-index: 20; flex: none; padding: 4px 14px 12px; }
 
 /* 工具栏 */
 .nm-explorer__toolbar { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 4px; }
@@ -477,10 +484,13 @@
 .nm-x-group { margin-left: 13px; padding-left: 1px; border-left: 1px solid var(--ne-line); }
 .nm-x-branch:focus-visible { outline: none; }
 .nm-x-branch:focus-visible > .nm-x-row { outline: 2px solid var(--ne-focus); outline-offset: -2px; }
+/* 叶子仍保留语义类名 .nm-note；显式声明行布局与最小高度，避免未来任何旧列表规则误伤 28px 单行密度。 */
 .nm-x-leaf {
   position: relative;
   display: flex;
+  flex-direction: row;
   min-width: 0;
+  min-height: 0;
   height: 28px;
   align-items: center;
   gap: 2px;
