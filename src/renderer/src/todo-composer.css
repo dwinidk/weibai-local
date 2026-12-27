@@ -757,3 +757,10 @@
   font: inherit;
   text-align: center;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-backdrop,
+  .composer {
+    animation: none;
+  }
+}

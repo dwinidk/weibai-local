@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon, CloseIcon, SearchIcon } from './icons'
 import {
   buildOutlineTree,
@@ -27,7 +27,7 @@ export interface NoteOutlineProps {
  * - 短中篇（≤15 节）：舒展阅读版，44px 可点击行、两行标题、浅绿当前项；
  * - 长文（≥16 节）：自动切到紧凑树，单行省略、可折叠、可筛选、可跟随当前章节。
  */
-export function NoteOutline({ items, activeId, onSelect, className, scopeKey = '' }: NoteOutlineProps) {
+function NoteOutlineView({ items, activeId, onSelect, className, scopeKey = '' }: NoteOutlineProps) {
   const mode = resolveOutlineMode(items.length)
   if (mode === 'compact') {
     return (
@@ -49,6 +49,8 @@ export function NoteOutline({ items, activeId, onSelect, className, scopeKey = '
     />
   )
 }
+
+export const NoteOutline = memo(NoteOutlineView)
 
 function ComfortableOutline({ items, activeId, onSelect, className }: NoteOutlineProps) {
   return (

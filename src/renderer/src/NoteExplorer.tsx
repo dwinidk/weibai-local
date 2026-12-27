@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -251,7 +252,7 @@ export interface NoteExplorerProps {
 
 type NoteFolderNodeLike = import('../../shared/notes').NoteFolderNode
 
-export default function NoteExplorer({
+function NoteExplorerView({
   notes,
   folderNodes,
   trash,
@@ -1589,6 +1590,8 @@ export default function NoteExplorer({
     </div>
   )
 }
+
+export default memo(NoteExplorerView)
 
 // 供外部类型对齐，避免重复声明文件夹节点类型。
 export type { NoteFolderNode } from '../../shared/notes'

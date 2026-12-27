@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import dayjs from 'dayjs'
 import type { NoteConnections, NoteHistoryEntry, NoteRecord } from '../../shared/notes'
 import { NoteOutline, type OutlineItemView } from './NoteOutline'
@@ -29,7 +30,7 @@ const TABS: ReadonlyArray<{ id: InspectorTab; label: string }> = [
   { id: 'history', label: '历史' }
 ]
 
-export default function NoteInspector({
+function NoteInspectorView({
   note,
   connections,
   connectionsLoading,
@@ -313,6 +314,8 @@ function LinksPanel({
     </div>
   )
 }
+
+export default memo(NoteInspectorView)
 
 function linkMeta(link: NoteConnections['outgoing'][number]): string {
   const parts: string[] = []

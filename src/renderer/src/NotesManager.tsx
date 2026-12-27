@@ -45,6 +45,7 @@ import {
   SunIcon,
 } from './icons'
 import { useNotes } from './useNotes'
+import { useStableHandlers } from './useStableHandlers'
 import { SyncIcon } from './SyncIcon'
 import { syncButtonLabel, useSyncState } from './useSyncState'
 import NoteInspector, { type InspectorTab } from './NoteInspector'
@@ -243,7 +244,6 @@ export default function NotesManager({
   const mainRef = useRef<HTMLElement | null>(null)
   const outlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollAnimRef = useRef<number | null>(null)
-  const selectNoteRef = useRef<(id: string) => void>(() => undefined)
   // 递增后只有最后一次选择 / 打开请求可以改写编辑器，防止快速切换时较慢的旧响应反超。
   const navigationSeqRef = useRef(0)
   const defaultFolderSeqRef = useRef(0)
@@ -1436,14 +1436,6 @@ export default function NotesManager({
     setSourceModeNoteId((value) => toggleSourceNoteId(current.id, value))
   }
 
-  selectNoteRef.current = (id) => {
-    void selectNote(id)
-  }
-  const handleSelectNote = useCallback((id: string) => {
-    selectNoteRef.current(id)
-  }, [])
-
-
   const saveText =
     saveState === 'saving'
       ? '正在保存…'
@@ -1530,6 +1522,31 @@ export default function NotesManager({
     }
     setSettingsOpen(false)
   }
+
+  // 草稿键入只改 draft*，这些面板的数据 props 不变；稳定回调让 memo 真正生效。
+  const explorerHandlers = useStableHandlers({
+    onSearchChange: setQuery,
+    onOpenNote: (id: string) => { void selectNote(id) },
+    onCreateNote: (folder: string) => { void createNote(folder) },
+    onCreateFolder: createFolderPath,
+    onOpenTrash: () => { void openTrash() },
+    onExitTrash: exitTrash,
+    onRestoreTrash: (id: string) => { void restoreTrash(id) },
+    onPurgeTrash: (item: NoteTrashItem) => { void purgeTrash(item) },
+    onMoveNote: moveNoteToFolder,
+    onRenameNote: renameNoteById,
+    onDeleteNote: deleteNoteById,
+  })
+
+  const inspectorHandlers = useStableHandlers({
+    onTabChange: (tab: InspectorTab) => setInspectorTab(tab),
+    onOutlineSelect: handleOutlineSelect,
+    onOpenNote: (id: string) => { void selectNote(id) },
+    onCreateLink: (target: string) => { void openWikilinkTarget(target) },
+    onRestoreHistory: (file: string) => { void restoreHistoryFile(file) },
+    onFilterTag: chooseTag,
+  })
+
   return (
     <div
       className={`notes-manager${focusMode ? ' is-focus' : ''}${graphOpen ? ' is-graph-open' : ''}`}
@@ -1704,17 +1721,7 @@ export default function NotesManager({
           defaultFolder={defaultFolder}
           autoFolder={autoFolder}
           externalTopic={externalTopic}
-          onSearchChange={setQuery}
-          onOpenNote={handleSelectNote}
-          onCreateNote={(folder) => void createNote(folder)}
-          onCreateFolder={createFolderPath}
-          onMoveNote={moveNoteToFolder}
-          onRenameNote={renameNoteById}
-          onDeleteNote={deleteNoteById}
-          onOpenTrash={() => void openTrash()}
-          onExitTrash={exitTrash}
-          onRestoreTrash={(id) => void restoreTrash(id)}
-          onPurgeTrash={(item) => void purgeTrash(item)}
+          {...explorerHandlers}
         />
 
         <main
@@ -1954,7 +1961,7 @@ export default function NotesManager({
               <NoteOutline
                 items={outline}
                 activeId={activeHeading}
-                onSelect={handleOutlineSelect}
+                onSelect={inspectorHandlers.onOutlineSelect}
                 scopeKey={selected?.id ?? ''}
               />
             </div>
@@ -1964,16 +1971,16 @@ export default function NotesManager({
               connections={connections}
               connectionsLoading={connectionsLoading}
               tab={inspectorTab}
-              onTabChange={setInspectorTab}
+              onTabChange={inspectorHandlers.onTabChange}
               outline={outline}
               activeHeading={activeHeading}
-              onOutlineSelect={handleOutlineSelect}
+              onOutlineSelect={inspectorHandlers.onOutlineSelect}
               history={history}
               historyLoading={historyLoading}
-              onOpenNote={(id) => void selectNote(id)}
-              onCreateLink={(target) => void openWikilinkTarget(target)}
-              onRestoreHistory={(file) => void restoreHistoryFile(file)}
-              onFilterTag={chooseTag}
+              onOpenNote={inspectorHandlers.onOpenNote}
+              onCreateLink={inspectorHandlers.onCreateLink}
+              onRestoreHistory={inspectorHandlers.onRestoreHistory}
+              onFilterTag={inspectorHandlers.onFilterTag}
             />
           ) : (
             <div className="nm-inspector__inner nm-inspector__placeholder">
