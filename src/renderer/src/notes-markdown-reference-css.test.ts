@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const styles = readFileSync(join(here, 'styles.css'), 'utf8')
-const quickref = readFileSync(join(here, 'notes-markdown-reference.css'), 'utf8')
-const reading = readFileSync(join(here, 'notes-reading.css'), 'utf8')
+// Windows CI（core.autocrlf=true）检出的是 CRLF；断言前统一换行，避免测试依赖工作区行尾。
+const readCss = (file: string): string => readFileSync(join(here, file), 'utf8').replace(/\r\n/g, '\n')
+const styles = readCss('styles.css')
+const quickref = readCss('notes-markdown-reference.css')
+const reading = readCss('notes-reading.css')
 
 describe('语法速查图标按钮交互样式', () => {
   it('纸张 / 雾蓝 / 荧石 × 白天 / 黑夜六套主题都定义 --rail-hover 与 --rail-active-bg', () => {
