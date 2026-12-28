@@ -386,3 +386,46 @@ describe('NotesManager 目录栏右键操作', () => {
     expect(container.querySelector<HTMLTextAreaElement>('.nm-title')!.value).toBe('笔记 A')
   })
 })
+
+describe('NotesManager 笔记编辑页语法速查入口', () => {
+  it('把移到回收站改为图标，旁边紧邻语法速查图标；按住显示、松开隐藏', async () => {
+    const api = makeApi()
+    const container = await mountManager(api)
+    const actions = container.querySelector<HTMLElement>('.nm-doc-actions')!
+    expect(actions).not.toBeNull()
+
+    const deleteButton = actions.querySelector<HTMLButtonElement>('button.nm-delete')!
+    expect(deleteButton).not.toBeNull()
+    expect(deleteButton.textContent?.trim()).toBe('')
+    expect(deleteButton.getAttribute('aria-label')).toBe('移到回收站')
+    expect(deleteButton.querySelector('svg')).not.toBeNull()
+
+    const trigger = actions.querySelector<HTMLButtonElement>('.nm-quickref__trigger')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.getAttribute('aria-label')).toBe('语法速查')
+    expect(trigger.previousElementSibling).toBe(deleteButton)
+    expect(trigger.classList.contains('nm-doc-action')).toBe(true)
+
+    const svg = trigger.querySelector('svg')!
+    expect(svg.getAttribute('width')).toBe('19')
+    expect(svg.getAttribute('height')).toBe('19')
+    expect(svg.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(svg.querySelector('rect')?.getAttribute('rx')).toBe('2.5')
+    expect(svg.querySelectorAll('path')).toHaveLength(2)
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', altKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(trigger.dataset.held).toBe('true')
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toContain('语法速查')
+    expect(dialog.textContent).toContain('[[笔记|别名]]')
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt', code: 'AltLeft', bubbles: true }))
+    })
+    expect(trigger.dataset.held).toBe('false')
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+})

@@ -1,0 +1,646 @@
+/* 未白本地版 · 语法速查：按住查看，松开即收起。
+   组件位于 .notes-manager 内，颜色全部来自阅读 Token 与全局 --rail-* 交互 Token。 */
+
+.notes-manager {
+  --nm-quickref-scrim: rgb(8 15 11 / 46%);
+  --nm-quickref-shadow: 0 30px 82px rgb(7 14 10 / 34%), 0 4px 18px rgb(7 14 10 / 16%);
+  --nm-quickref-highlight: inset 0 1px 0 rgb(255 255 255 / 46%);
+}
+
+[data-theme='night'] .notes-manager {
+  --nm-quickref-scrim: rgb(2 6 4 / 62%);
+  --nm-quickref-shadow: 0 30px 82px rgb(0 0 0 / 52%), 0 4px 18px rgb(0 0 0 / 28%);
+  --nm-quickref-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+.nm-quickref__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: var(--nm-quickref-scrim);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+  animation: nm-quickref-scrim-in 140ms ease-out;
+}
+
+.nm-quickref__dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, calc(100vw - 40px));
+  box-sizing: border-box;
+  border: 1px solid var(--reading-rule);
+  border-radius: 16px;
+  background: var(--reading-page);
+  color: var(--reading-body);
+  box-shadow: var(--nm-quickref-shadow), var(--nm-quickref-highlight);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  animation: nm-quickref-panel-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nm-quickref__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px 28px 16px;
+  border-bottom: 1px solid var(--reading-rule);
+}
+
+.nm-quickref__heading {
+  min-width: 0;
+}
+
+.nm-quickref__eyebrow {
+  margin: 0 0 4px;
+  color: var(--reading-sage);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.14em;
+}
+
+.nm-quickref__title {
+  margin: 0;
+  color: var(--reading-ink);
+  font-family: var(--font-title);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
+.nm-quickref__aside {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.nm-quickref__desc {
+  margin: 0;
+  color: var(--reading-meta);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.nm-quickref__keys {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--reading-meta);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nm-quickref__keys-label {
+  margin-right: 2px;
+  font-family: var(--font-body);
+  font-size: 11.5px;
+}
+
+.nm-quickref__keys kbd,
+.nm-quickref__foot kbd {
+  display: inline-block;
+  min-width: 20px;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--reading-rule);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--reading-outline);
+  color: var(--reading-ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  text-align: center;
+}
+
+.nm-quickref__keys-sep {
+  opacity: 0.66;
+}
+
+.nm-quickref__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0 28px 16px;
+}
+
+.nm-quickref__group {
+  min-width: 0;
+  padding: 16px 22px 4px;
+}
+
+.nm-quickref__group:first-child {
+  padding-left: 0;
+}
+
+.nm-quickref__group:last-child {
+  padding-right: 0;
+}
+
+.nm-quickref__group + .nm-quickref__group {
+  border-left: 1px solid color-mix(in srgb, var(--reading-rule) 78%, transparent);
+}
+
+.nm-quickref__group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.nm-quickref__group-index {
+  color: var(--reading-sage);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.08em;
+}
+
+.nm-quickref__group-title {
+  margin: 0;
+  color: var(--reading-ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+
+.nm-quickref__rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.nm-quickref__row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 0;
+  box-sizing: border-box;
+  border-bottom: 1px solid color-mix(in srgb, var(--reading-rule) 62%, transparent);
+}
+
+.nm-quickref__row:last-child {
+  border-bottom: 0;
+}
+
+.nm-quickref__md {
+  display: block;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--reading-code-bg);
+  color: var(--reading-code-fg);
+  font-family: var(--reading-code-font);
+  font-size: 0.885em;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.nm-quickref__preview {
+  min-width: 0;
+  color: var(--reading-body);
+  font-size: 1em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.nm-mdref-h1 {
+  display: block;
+  color: var(--reading-ink);
+  font-family: var(--font-title);
+  font-size: 1.6em;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+.nm-mdref-h2 {
+  display: block;
+  color: var(--reading-section);
+  font-family: var(--font-title);
+  font-size: 1.3em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+.nm-mdref-h3 {
+  display: block;
+  color: var(--reading-body);
+  font-size: 1.08em;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.nm-mdref-strong {
+  color: var(--reading-ink);
+  font-weight: 600;
+}
+
+.nm-mdref-em {
+  font-style: italic;
+}
+
+.nm-mdref-del {
+  color: var(--reading-meta);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.nm-mdref-inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--reading-code-bg);
+  color: var(--reading-code-fg);
+  font-family: var(--reading-code-font);
+  font-size: 0.92em;
+  line-height: 1.4;
+}
+
+.nm-mdref-list {
+  margin: 0;
+  padding-left: 1.35em;
+  color: inherit;
+  font-size: 1em;
+  line-height: 1.4;
+}
+
+.nm-mdref-list li {
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.nm-mdref-list li::marker {
+  color: var(--reading-sage);
+}
+
+.nm-mdref-task {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  color: var(--reading-body);
+  font-size: 1em;
+  line-height: 1.4;
+}
+
+.nm-mdref-task.is-done {
+  color: var(--reading-meta);
+  text-decoration: line-through;
+  text-decoration-color: var(--reading-rule);
+}
+
+.nm-mdref-check {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.08em;
+  height: 1.08em;
+  box-sizing: border-box;
+  border: 1.4px solid var(--reading-sage);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--reading-page);
+}
+
+.nm-mdref-check.is-checked {
+  border-color: var(--reading-sage);
+  background: var(--reading-sage);
+}
+
+.nm-mdref-check svg {
+  display: block;
+  width: 0.78em;
+  height: 0.78em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: none;
+}
+
+.nm-mdref-quote {
+  display: block;
+  margin: 0;
+  padding: 0.1em 0 0.1em 0.75em;
+  border-left: 2px solid var(--reading-sage);
+  color: var(--reading-meta);
+  font-size: 1em;
+  line-height: 1.4;
+}
+
+.nm-mdref-hr {
+  display: block;
+  width: 100%;
+  height: 0;
+  border-top: 1px solid var(--reading-rule);
+}
+
+.nm-mdref-link {
+  color: var(--reading-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.nm-mdref-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  color: var(--reading-meta);
+  font-size: 1em;
+  line-height: 1.4;
+}
+
+.nm-mdref-image__glyph {
+  flex: none;
+  width: 1.75em;
+  height: 1.45em;
+  fill: none;
+  stroke: var(--reading-sage);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nm-mdref-pre {
+  margin: 0;
+  padding: 0.35em 0.65em;
+  border: 1px solid var(--reading-rule);
+  border-radius: 6px;
+  background: var(--reading-code-bg);
+  color: var(--reading-code-fg);
+  font-family: var(--reading-code-font);
+  font-size: 0.885em;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.nm-mdref-pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.nm-mdref-table {
+  border-collapse: collapse;
+  color: var(--reading-body);
+  font-size: 0.885em;
+  line-height: 1.35;
+}
+
+.nm-mdref-table th,
+.nm-mdref-table td {
+  padding: 0.2em 0.55em;
+  border: 1px solid var(--reading-rule);
+  text-align: left;
+}
+
+.nm-mdref-table th {
+  background: var(--reading-outline);
+  color: var(--reading-ink);
+  font-weight: 600;
+}
+
+.nm-quickref__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 18px;
+  padding: 11px 28px 12px;
+  border-top: 1px solid var(--reading-rule);
+  color: var(--reading-meta);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.nm-quickref__foot-hint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+}
+
+.nm-quickref__foot kbd {
+  min-width: 16px;
+  padding: 1px 4px;
+  border-bottom-width: 1px;
+  font-size: 9.5px;
+}
+
+.nm-quickref__foot-support {
+  color: var(--reading-meta);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* 矮窗口：压缩留白与字号，保证所有语法仍在一屏内完整显示，不需要滚动。 */
+@media (max-height: 700px) {
+  .nm-quickref__overlay {
+    padding: 10px;
+  }
+
+  .nm-quickref__dialog {
+    width: min(1120px, calc(100vw - 20px));
+    border-radius: 14px;
+    font-size: 12px;
+  }
+
+  .nm-quickref__head {
+    gap: 16px;
+    padding: 14px 22px 10px;
+  }
+
+  .nm-quickref__eyebrow {
+    margin-bottom: 2px;
+    font-size: 9px;
+  }
+
+  .nm-quickref__title {
+    font-size: 22px;
+  }
+
+  .nm-quickref__aside {
+    gap: 5px;
+  }
+
+  .nm-quickref__desc {
+    font-size: 11.5px;
+  }
+
+  .nm-quickref__keys {
+    gap: 4px;
+    font-size: 9.5px;
+  }
+
+  .nm-quickref__keys-label {
+    font-size: 10.5px;
+  }
+
+  .nm-quickref__keys kbd {
+    padding: 2px 5px;
+    font-size: 9px;
+  }
+
+  .nm-quickref__grid {
+    padding: 0 22px 8px;
+  }
+
+  .nm-quickref__group {
+    padding: 10px 16px 2px;
+  }
+
+  .nm-quickref__group-head {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .nm-quickref__group-index {
+    font-size: 9px;
+  }
+
+  .nm-quickref__group-title {
+    font-size: 12.5px;
+  }
+
+  .nm-quickref__row {
+    gap: 8px;
+    min-height: 34px;
+    padding: 3px 0;
+  }
+
+  .nm-quickref__md {
+    padding: 2px 6px;
+    border-radius: 5px;
+  }
+
+  .nm-quickref__foot {
+    gap: 4px 14px;
+    padding: 7px 22px 8px;
+    font-size: 10.5px;
+  }
+
+  .nm-quickref__foot kbd {
+    font-size: 9px;
+  }
+
+  .nm-quickref__foot-support {
+    font-size: 9.5px;
+  }
+}
+
+/* 窄窗口：保留三栏，但收紧列内留白，720px 最小窗口宽度下也能完整阅读。 */
+@media (max-width: 960px) {
+  .nm-quickref__dialog {
+    width: calc(100vw - 24px);
+  }
+
+  .nm-quickref__head {
+    padding: 16px 20px 12px;
+  }
+
+  .nm-quickref__title {
+    font-size: 24px;
+  }
+
+  .nm-quickref__grid {
+    padding: 0 18px 8px;
+  }
+
+  .nm-quickref__group {
+    padding: 12px 13px 2px;
+  }
+
+  .nm-quickref__row {
+    gap: 8px;
+  }
+
+  .nm-quickref__foot {
+    padding: 9px 20px 10px;
+  }
+}
+
+@media (max-width: 960px) and (max-height: 700px) {
+  .nm-quickref__dialog {
+    width: calc(100vw - 20px);
+  }
+
+  .nm-quickref__head {
+    padding: 12px 18px 8px;
+  }
+
+  .nm-quickref__title {
+    font-size: 21px;
+  }
+
+  .nm-quickref__grid {
+    padding: 0 16px 6px;
+  }
+
+  .nm-quickref__group {
+    padding: 9px 12px 2px;
+  }
+
+  .nm-quickref__foot {
+    padding: 6px 18px 7px;
+  }
+}
+
+@keyframes nm-quickref-scrim-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes nm-quickref-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.994);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nm-doc-action,
+  .nm-quickref__overlay,
+  .nm-quickref__dialog {
+    animation: none;
+    transition: none;
+  }
+}

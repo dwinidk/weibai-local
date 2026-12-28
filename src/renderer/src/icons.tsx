@@ -249,3 +249,24 @@ export function HistoryIcon() {
     </svg>
   )
 }
+
+/** 语法速查：圆角外框里左侧 M、右侧向下箭头，整体读作 Markdown 标志。 */
+export function MarkdownQuickReferenceIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      <path d="M6 15V9l3 3 3-3v6" />
+      <path d="M16 9v6m-2-2 2 2 2-2" />
+    </svg>
+  )
+}

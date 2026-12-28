@@ -266,7 +266,6 @@
 
 .notes-manager .nm-move,
 .notes-manager .nm-move select,
-.notes-manager .nm-delete,
 .notes-manager .nm-reveal {
   color: var(--reading-meta);
   font-family: var(--font-body);
@@ -293,12 +292,10 @@
   color: var(--reading-body);
 }
 
-.notes-manager .nm-delete,
 .notes-manager .nm-reveal {
   padding: 4px 0;
 }
 
-.notes-manager .nm-delete:hover,
 .notes-manager .nm-reveal:hover {
   color: var(--reading-ink);
   opacity: 1;

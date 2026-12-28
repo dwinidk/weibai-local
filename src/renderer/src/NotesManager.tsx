@@ -43,6 +43,7 @@ import {
   RestoreIcon,
   SourceModeIcon,
   SunIcon,
+  TrashIcon
 } from './icons'
 import { useNotes } from './useNotes'
 import { useStableHandlers } from './useStableHandlers'
@@ -61,6 +62,7 @@ import {
 } from './note-outline'
 import NoteExplorer, { ExplorerIcon } from './NoteExplorer'
 import { NoteLayoutToggle } from './NoteLayoutToggle'
+import { MarkdownQuickReference } from './MarkdownQuickReference'
 import { resolveEditorMode, toggleSourceNoteId } from './editor-mode'
 import {
   LAYOUT_MOTION,
@@ -78,6 +80,7 @@ import {
 import './notes-knowledge.css'
 import './notes-reading.css'
 import './notes-explorer.css'
+import './notes-markdown-reference.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
@@ -1786,15 +1789,22 @@ export default function NotesManager({
                             ))}
                           </select>
                         </label>
-                        <button
-                          type="button"
-                          className="nm-delete"
-                          onClick={() => void deleteSelected()}
-                        >
-                          移到回收站
-                        </button>
                       </>
                     )}
+                    <div className="nm-doc-actions" role="group" aria-label="笔记操作">
+                      {!externalDoc && (
+                        <button
+                          type="button"
+                          className="nm-delete nm-doc-action"
+                          aria-label="移到回收站"
+                          title="移到回收站"
+                          onClick={() => void deleteSelected()}
+                        >
+                          <TrashIcon />
+                        </button>
+                      )}
+                      <MarkdownQuickReference suspended={settingsOpen} />
+                    </div>
                     <button
                       type="button"
                       className="nm-reveal"
