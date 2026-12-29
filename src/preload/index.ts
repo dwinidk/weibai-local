@@ -10,6 +10,7 @@ import type {
   NoteImageResult,
   NoteListPayload,
   NoteRecord,
+  NoteSearchOptions,
   NoteSearchPayload,
   NoteTrashItem,
   NoteUpdateInput,
@@ -126,8 +127,11 @@ const api: AppApi = {
     ipcRenderer.invoke('notes:move', { id, folder }) as Promise<NoteRecord>,
   createNoteFolder: (folder: string) =>
     ipcRenderer.invoke('notes:folder-create', folder) as Promise<NoteFolderNode[]>,
-  searchNotes: (query: string) =>
-    ipcRenderer.invoke('notes:search', query) as Promise<NoteSearchPayload>,
+  searchNotes: (query: string, options?: NoteSearchOptions) =>
+    ipcRenderer.invoke(
+      'notes:search',
+      options ? { query, limit: options.limit, offset: options.offset } : query
+    ) as Promise<NoteSearchPayload>,
   getNoteConnections: (id: string) =>
     ipcRenderer.invoke('notes:connections', id) as Promise<NoteConnections | null>,
   getNoteGraph: () => ipcRenderer.invoke('notes:graph') as Promise<NoteGraphPayload>,

@@ -150,6 +150,7 @@ describe('UpdateService', () => {
       progress: 100,
       error: null,
       errorStage: null,
+      errorKind: null,
       installMode: 'portable',
       canCheck: false,
       canInstall: true
@@ -219,6 +220,7 @@ describe('UpdateService', () => {
     expect(failed).toMatchObject({
       status: 'error',
       errorStage: 'check',
+      errorKind: 'http',
       canCheck: true,
       canInstall: false
     })
@@ -239,7 +241,7 @@ describe('UpdateService', () => {
 
     await service.checkForUpdates()
     const failed = await waitForState(service, (state) => state.status === 'error')
-    expect(failed).toMatchObject({ errorStage: 'download', canCheck: true })
+    expect(failed).toMatchObject({ errorStage: 'download', errorKind: 'http', canCheck: true })
     expect(failed.error).toContain('下载更新失败（HTTP 500）')
     expect(failed.latestVersion).toBe('0.2.0')
 
@@ -248,6 +250,7 @@ describe('UpdateService', () => {
     expect(['downloading', 'ready']).toContain(retry.status)
     const ready = await waitForState(service, (state) => state.status === 'ready')
     expect(ready.error).toBeNull()
+    expect(ready.errorKind).toBeNull()
     expect(ready.progress).toBe(100)
     expect(feed.metadataRequests()).toBe(1)
     expect(feed.assetRequests()).toBe(2)
@@ -370,5 +373,134 @@ describe('UpdateService', () => {
     const service = createService('C:\\not-used', { justUpdatedFrom: '0.1.0' })
     expect(service.getState().justUpdatedFrom).toBe('0.1.0')
     expect(service.getState().status).toBe('idle')
+  })
+
+  it('autoDownload:false 时自动检查只报告 available，用户确认后才开始下载', async () => {
+    const dir = await tempDir()
+    const bytes = Buffer.from('manual-download-binary')
+    const feed = createFeed('0.2.0', bytes)
+    const service = createService(dir, { fetchImpl: feed.fetchImpl, autoDownload: false })
+
+    const available = await service.checkForUpdates()
+    expect(available).toMatchObject({
+      status: 'available',
+      currentVersion: '0.1.0',
+      latestVersion: '0.2.0',
+      progress: null,
+      downloadedBytes: 0,
+      canCheck: true,
+      canInstall: false
+    })
+    expect(feed.metadataRequests()).toBe(1)
+    expect(feed.assetRequests()).toBe(0)
+
+    const started = await service.retryDownload()
+    expect(['downloading', 'ready']).toContain(started.status)
+    const ready = await waitForState(service, (state) => state.status === 'ready')
+    expect(ready).toMatchObject({ progress: 100, canInstall: true, error: null, errorKind: null })
+    expect(feed.assetRequests()).toBe(1)
+  })
+
+  it('checkIfDue 只在到达下一次检查时间后才联网，可用于恢复/前台补检', async () => {
+    const dir = await tempDir()
+    let now = 1_000
+    const feed = createFeed('0.2.0', Buffer.from('due-binary'))
+    const service = createService(dir, {
+      currentVersion: '0.2.0',
+      fetchImpl: feed.fetchImpl,
+      autoCheckDelayMs: 60_000,
+      autoCheckIntervalMs: 60_000,
+      autoCheckJitter: 0,
+      now: () => now
+    })
+    service.start()
+    expect(await service.checkIfDue()).toMatchObject({ status: 'idle' })
+    expect(feed.metadataRequests()).toBe(0)
+
+    now += 60_001
+    const checked = await service.checkIfDue()
+    expect(checked.status).toBe('up-to-date')
+    expect(feed.metadataRequests()).toBe(1)
+
+    // 刚检查完，马上再次前台聚焦不会重复请求。
+    await service.checkIfDue()
+    expect(feed.metadataRequests()).toBe(1)
+  })
+
+  it('自动检查失败后按指数退避推迟下一次检查，成功后恢复正常间隔', async () => {
+    const dir = await tempDir()
+    let now = 0
+    const feed = createFeed('0.2.0', Buffer.from('backoff-binary'))
+    feed.setMetadataStatus(503)
+    const service = createService(dir, {
+      currentVersion: '0.2.0',
+      fetchImpl: feed.fetchImpl,
+      autoCheckDelayMs: 1,
+      autoCheckIntervalMs: 1_000,
+      autoCheckMaxBackoffMs: 4_000,
+      autoCheckJitter: 0,
+      now: () => now
+    })
+    service.start()
+    await waitForState(service, (state) => state.status === 'error')
+    expect(feed.metadataRequests()).toBe(1)
+
+    // 第一次失败把间隔翻倍为 2s；超过普通 1s 间隔但未到退避期限时不补检。
+    now = 1_500
+    await service.checkIfDue()
+    expect(feed.metadataRequests()).toBe(1)
+
+    feed.setMetadataStatus(200)
+    now = 2_001
+    const recovered = await service.checkIfDue()
+    expect(recovered.status).toBe('up-to-date')
+    expect(feed.metadataRequests()).toBe(2)
+
+    // 成功后回到 1s 标准间隔。
+    now = 3_002
+    await service.checkIfDue()
+    expect(feed.metadataRequests()).toBe(3)
+  })
+
+  it('下载中途长时间无响应会超时进入可重试错误，而不是让界面永久停在 downloading', async () => {
+    const dir = await tempDir()
+    const bytes = Buffer.from('stalled-then-recovered-binary')
+    const feed = createFeed('0.2.0', bytes)
+    let firstAssetAttempt = true
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url !== UPDATE_LATEST_METADATA_URL && firstAssetAttempt) {
+        firstAssetAttempt = false
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1]))
+            }
+          }),
+          { status: 200, headers: { 'content-length': String(bytes.byteLength) } }
+        )
+      }
+      return feed.fetchImpl(url, init)
+    }
+    const service = createService(dir, {
+      currentVersion: '0.1.0',
+      fetchImpl,
+      downloadIdleTimeoutMs: 25
+    })
+
+    await service.checkForUpdates()
+    const failed = await waitForState(service, (state) => state.status === 'error')
+    expect(failed).toMatchObject({
+      errorStage: 'download',
+      errorKind: 'timeout',
+      canCheck: true,
+      canInstall: false
+    })
+    expect(failed.error).toContain('超时')
+
+    const retry = await service.retryDownload()
+    expect(['downloading', 'ready']).toContain(retry.status)
+    const ready = await waitForState(service, (state) => state.status === 'ready')
+    expect(ready).toMatchObject({ error: null, errorKind: null, progress: 100, canInstall: true })
+    expect(firstAssetAttempt).toBe(false)
   })
 })

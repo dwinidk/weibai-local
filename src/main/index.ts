@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage, shell as electronShell } from 'electron'
+import { app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, safeStorage, shell as electronShell } from 'electron'
 import { copyFile, mkdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { registerAppIpc, type AppIpcHandle } from './app-ipc'
@@ -203,6 +203,8 @@ async function bootstrap(): Promise<void> {
     target: installTarget,
     updatesDir: join(app.getPath('userData'), 'updates'),
     fetchImpl: (input, init) => net.fetch(input, init),
+    // 借鉴 Harness：自动检查版本，但大型安装包由用户确认后再下载，避免启动即占用带宽与磁盘。
+    autoDownload: false,
     quit: () => app.quit(),
     beforeInstall: () => flushNotesBeforeUpdate(shell?.notesWindow ?? null),
     justUpdatedFrom: parseUpdatedFromArg(process.argv, app.getVersion()),
@@ -217,6 +219,12 @@ async function bootstrap(): Promise<void> {
     () => shell?.win ?? null,
     () => shell?.notesWindow ?? null
   )
+  // 休眠恢复或窗口回到前台时，仅在已经到达下一次检查时间后才补检。
+  const checkUpdatesIfDue = (): void => {
+    void updates?.checkIfDue().catch(() => undefined)
+  }
+  powerMonitor.on('resume', checkUpdatesIfDue)
+  app.on('browser-window-focus', checkUpdatesIfDue)
   todoIpc = registerTodoIpc(store, () => shell?.win ?? null)
   reminders = new ReminderService({
     store,

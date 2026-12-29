@@ -84,6 +84,22 @@ import './notes-markdown-reference.css'
 
 const NoteEditor = lazy(() => import('./NoteEditor'))
 const AUTOSAVE_DELAY = 700
+const NOTE_SEARCH_PAGE_SIZE = 30
+
+// 同一窗口内，相同（笔记、库版本）的关联读取共用一次进行中的主进程请求；请求结束即释放，不跨版本缓存。
+const connectionsInFlight = new Map<string, Promise<NoteConnections | null>>()
+function getConnectionsCoalesced(noteId: string, revision: number): Promise<NoteConnections | null> {
+  const key = `${noteId}:${revision}`
+  const existing = connectionsInFlight.get(key)
+  if (existing) return existing
+  const request = window.api
+    .getNoteConnections(noteId)
+    .finally(() => {
+      if (connectionsInFlight.get(key) === request) connectionsInFlight.delete(key)
+    })
+  connectionsInFlight.set(key, request)
+  return request
+}
 const OUTLINE_LINE = 84
 
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error'
@@ -201,6 +217,12 @@ export default function NotesManager({
   const [query, setQuery] = useState('')
   const [searchHits, setSearchHits] = useState<NoteSearchHit[] | null>(null)
   const [searching, setSearching] = useState(false)
+  const [searchTotal, setSearchTotal] = useState<number | null>(null)
+  const [searchHasMore, setSearchHasMore] = useState(false)
+  const [searchNextOffset, setSearchNextOffset] = useState<number | null>(null)
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searchRetryToken, setSearchRetryToken] = useState(0)
   const [selected, setSelected] = useState<NoteRecord | null>(null)
   const [connections, setConnections] = useState<NoteConnections | null>(null)
   const [connectionsLoading, setConnectionsLoading] = useState(false)
@@ -250,6 +272,9 @@ export default function NotesManager({
   // 递增后只有最后一次选择 / 打开请求可以改写编辑器，防止快速切换时较慢的旧响应反超。
   const navigationSeqRef = useRef(0)
   const defaultFolderSeqRef = useRef(0)
+  const searchSeqRef = useRef(0)
+  const searchRevisionRef = useRef<number | null>(null)
+  const mdStateSeqRef = useRef(0)
 
   const [layout, setLayout] = useState<NoteLayout>(() =>
     typeof window === 'undefined'
@@ -273,6 +298,9 @@ export default function NotesManager({
   const settingsDialogRef = useRef<HTMLDialogElement | null>(null)
   const settingsSelectRef = useRef<HTMLSelectElement | null>(null)
   const focusMode = layout === 'focus'
+  const inspectorVisible = layout === 'inspect' && !graphOpen
+  const connectionsVisible = inspectorVisible && inspectorTab === 'links' && Boolean(selected) && !externalDoc
+  const historyVisible = inspectorVisible && inspectorTab === 'history' && Boolean(selected) && !externalDoc
   const outlineVisible = layout === 'focus' || (layout === 'inspect' && inspectorTab === 'outline')
 
   const notes = data?.notes ?? []
@@ -285,44 +313,128 @@ export default function NotesManager({
 
 
   useEffect(() => {
+    const seq = ++searchSeqRef.current
+    setSearchLoadingMore(false)
+    setSearchError(null)
     if (!searchingQuery) {
       setSearchHits(null)
       setSearching(false)
+      setSearchTotal(null)
+      setSearchHasMore(false)
+      setSearchNextOffset(null)
+      searchRevisionRef.current = null
       return
     }
-    let cancelled = false
     setSearching(true)
     setSearchHits(null)
+    setSearchTotal(null)
+    setSearchHasMore(false)
+    setSearchNextOffset(null)
+    searchRevisionRef.current = null
     const timer = setTimeout(() => {
       void window.api
-        .searchNotes(searchingQuery)
+        .searchNotes(searchingQuery, { limit: NOTE_SEARCH_PAGE_SIZE, offset: 0 })
         .then((payload) => {
-          if (cancelled) return
+          if (seq !== searchSeqRef.current) return
+          const total = typeof payload.total === 'number' ? payload.total : payload.hits.length
+          const nextOffset =
+            typeof payload.nextOffset === 'number' || payload.nextOffset === null
+              ? payload.nextOffset
+              : payload.hits.length < total
+                ? payload.hits.length
+                : null
           setSearchHits(payload.hits)
+          setSearchTotal(total)
+          setSearchNextOffset(nextOffset)
+          setSearchHasMore(
+            typeof payload.hasMore === 'boolean' ? payload.hasMore : nextOffset !== null
+          )
           setSearching(false)
+          searchRevisionRef.current =
+            typeof payload.revision === 'number' ? payload.revision : (data?.revision ?? null)
         })
-        .catch(() => {
-          if (cancelled) return
-          setSearchHits([])
+        .catch((err) => {
+          if (seq !== searchSeqRef.current) return
+          // 失败不能伪装成“0 条命中”：保留可重试的错误态。
+          setSearchHits(null)
+          setSearchError(err instanceof Error ? err.message : '搜索失败，请重试')
           setSearching(false)
         })
     }, 160)
     return () => {
-      cancelled = true
       clearTimeout(timer)
     }
-  }, [searchingQuery, data?.revision])
+  }, [searchingQuery, data?.revision, searchRetryToken])
+
+  async function loadMoreSearch(): Promise<void> {
+    const queryAtRequest = searchingQuery
+    const offset = searchNextOffset
+    if (!queryAtRequest || offset === null || searching || searchLoadingMore) return
+    const seq = searchSeqRef.current
+    const expectedRevision = searchRevisionRef.current
+    setSearchLoadingMore(true)
+    setSearchError(null)
+    try {
+      const payload = await window.api.searchNotes(queryAtRequest, {
+        limit: NOTE_SEARCH_PAGE_SIZE,
+        offset
+      })
+      if (seq !== searchSeqRef.current) return
+      if (typeof payload.query === 'string' && payload.query !== queryAtRequest) return
+      if (
+        expectedRevision !== null &&
+        typeof payload.revision === 'number' &&
+        payload.revision !== expectedRevision
+      ) {
+        // 翻页期间库版本已变化：丢弃旧页并拉取最新列表，让搜索效应按新 revision 从第一页重来。
+        void refresh()
+        return
+      }
+      setSearchHits((previous) => {
+        const merged = previous ? [...previous] : []
+        const seen = new Set(merged.map((hit) => hit.note.id))
+        for (const hit of payload.hits) {
+          if (seen.has(hit.note.id)) continue
+          seen.add(hit.note.id)
+          merged.push(hit)
+        }
+        return merged
+      })
+      setSearchTotal((previous) =>
+        typeof payload.total === 'number' ? payload.total : (previous ?? payload.hits.length)
+      )
+      const nextOffset =
+        typeof payload.nextOffset === 'number' || payload.nextOffset === null
+          ? payload.nextOffset
+          : payload.hasMore
+            ? offset + payload.hits.length
+            : null
+      setSearchNextOffset(nextOffset)
+      setSearchHasMore(
+        typeof payload.hasMore === 'boolean' ? payload.hasMore : nextOffset !== null
+      )
+      if (typeof payload.revision === 'number') searchRevisionRef.current = payload.revision
+    } catch (err) {
+      if (seq === searchSeqRef.current) {
+        setSearchError(err instanceof Error ? err.message : '加载更多失败，请重试')
+      }
+    } finally {
+      if (seq === searchSeqRef.current) setSearchLoadingMore(false)
+    }
+  }
 
   useEffect(() => {
-    if (!selected || externalDoc) {
+    // 关联计算只在右侧知识面板的“链接”页真正可见时请求；浏览、专注、历史等布局不抢算。
+    if (!connectionsVisible || !selected) {
       setConnections(null)
       setConnectionsLoading(false)
       return
     }
     let cancelled = false
+    const revision = data?.revision ?? 0
+    setConnections(null)
     setConnectionsLoading(true)
-    void window.api
-      .getNoteConnections(selected.id)
+    void getConnectionsCoalesced(selected.id, revision)
       .then((result) => {
         if (cancelled) return
         setConnections(result)
@@ -336,10 +448,13 @@ export default function NotesManager({
     return () => {
       cancelled = true
     }
-  }, [selected?.id, selected?.updatedAt, externalDoc?.id, externalDoc?.updatedAt, data?.revision])
+  }, [connectionsVisible, selected?.id, data?.revision])
 
   useEffect(() => {
-    if (inspectorTab !== 'history' || !selected || externalDoc) return
+    if (!historyVisible || !selected) {
+      setHistoryLoading(false)
+      return
+    }
     let cancelled = false
     setHistory([])
     setHistoryLoading(true)
@@ -358,7 +473,7 @@ export default function NotesManager({
     return () => {
       cancelled = true
     }
-  }, [inspectorTab, selected?.id, externalDoc, externalDoc?.id, data?.revision])
+  }, [historyVisible, selected?.id, data?.revision])
 
   useEffect(() => {
     if (!graphOpen) return
@@ -410,12 +525,15 @@ export default function NotesManager({
   }, [])
 
   useEffect(() => {
+    // 默认应用状态只在设置面板打开时才展示；普通阅读来回切窗不启动 reg.exe。
+    if (!settingsOpen) return
     let active = true
     const refreshDefaultState = (): void => {
+      const seq = ++mdStateSeqRef.current
       void window.api
         .getMarkdownDefaultState()
         .then((state) => {
-          if (active) setMdDefault(state)
+          if (active && seq === mdStateSeqRef.current) setMdDefault(state)
         })
         .catch(() => undefined)
     }
@@ -423,15 +541,16 @@ export default function NotesManager({
       if (document.visibilityState === 'visible') refreshDefaultState()
     }
     refreshDefaultState()
-    // 用户会从系统「默认应用」设置返回未白，回到窗口时重新读取一次真实状态。
+    // 用户会从系统「默认应用」设置返回未白，设置面板仍打开时重新读取真实状态。
     window.addEventListener('focus', refreshDefaultState)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       active = false
+      mdStateSeqRef.current += 1
       window.removeEventListener('focus', refreshDefaultState)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [])
+  }, [settingsOpen])
 
   useEffect(() => {
     return window.api.onExternalDocChanged((event) => {
@@ -641,7 +760,7 @@ export default function NotesManager({
         content: '',
         folder: target
       })
-      void refresh()
+      // 新建必发 notes:changed；已订阅的 useNotes 只走通知刷新一次，避免显式 refresh 造成双读。
       if (seq !== navigationSeqRef.current) return
       setMode('notes')
       applySelected(note, true)
@@ -860,7 +979,6 @@ export default function NotesManager({
     const folder = parts.length > 0 ? parts.join('/') : current ? current.folder : defaultFolder
     try {
       const created = await window.api.createNote({ title, content: '', folder })
-      void refresh()
       if (seq !== navigationSeqRef.current) return
       applySelected(created, true)
       showToast(`已创建并打开《${created.title}》`)
@@ -987,7 +1105,6 @@ export default function NotesManager({
         folder: defaultFolder,
         fromExternalDocId: external.id
       })
-      void refresh()
       // 导入请求期间若用户继续改了外部草稿，副本已保存但不要强行切走而丢掉后续修改。
       if (seq !== navigationSeqRef.current || contentRef.current !== content) {
         showToast('已导入到笔记库，原文件仍保留')
@@ -1018,7 +1135,6 @@ export default function NotesManager({
         folder: current.folder,
         copyAssetsFrom: current.id
       })
-      void refresh()
       if (
         seq !== navigationSeqRef.current ||
         titleRef.current !== sentTitle ||
@@ -1418,9 +1534,10 @@ export default function NotesManager({
   }, [data])
 
   async function registerAsDefaultMarkdown(): Promise<void> {
+    const seq = ++mdStateSeqRef.current
     try {
       const result = await window.api.registerMarkdownAssociation()
-      setMdDefault(result.state)
+      if (seq === mdStateSeqRef.current) setMdDefault(result.state)
       if (result.state.status === 'default') {
         showToast('未白已是 .md 的默认打开方式')
       } else if (result.settingsOpened) {
@@ -1508,6 +1625,8 @@ export default function NotesManager({
   function openSettingsDialog(): void {
     setSettingsAutoDraft(autoFolder)
     setSettingsFolderDraft(defaultFolder)
+    setMdDefault(null)
+    mdStateSeqRef.current += 1
     setSettingsOpen(true)
   }
 
@@ -1721,6 +1840,12 @@ export default function NotesManager({
           searchQuery={searchingQuery}
           searching={searching}
           searchHits={searchHits}
+          searchTotal={searchTotal}
+          searchHasMore={searchHasMore}
+          searchLoadingMore={searchLoadingMore}
+          searchError={searchError}
+          onLoadMoreSearch={() => void loadMoreSearch()}
+          onRetrySearch={() => setSearchRetryToken((value) => value + 1)}
           defaultFolder={defaultFolder}
           autoFolder={autoFolder}
           externalTopic={externalTopic}

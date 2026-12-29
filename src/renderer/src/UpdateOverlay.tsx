@@ -43,6 +43,43 @@ function formatCheckedAt(timestamp: number | null): string {
   return dayjs(timestamp).format('MM-DD HH:mm')
 }
 
+function errorHeroCopy(state: UpdateState): { title: string; desc: string } {
+  if (state.errorStage === 'download') {
+    switch (state.errorKind) {
+      case 'disk-full':
+        return { title: '磁盘空间不足', desc: '清理磁盘空间后重新下载即可；当前版本不受影响。' }
+      case 'permission':
+        return { title: '无法写入更新目录', desc: '请检查更新目录权限或安全软件拦截后重试；当前版本不受影响。' }
+      case 'busy':
+        return { title: '更新文件被占用', desc: '请关闭占用更新目录的程序后重试；当前版本不受影响。' }
+      case 'checksum':
+        return { title: '更新包校验失败', desc: '下载内容与发布清单不一致，已停止使用。请重新下载。' }
+      case 'timeout':
+        return { title: '下载更新超时', desc: '连接长时间没有响应，已停止等待。当前版本不受影响，请检查网络后重试。' }
+      case 'network':
+        return { title: '下载连接中断', desc: '更新包尚未下载完成，当前版本不受影响。请检查网络后重试。' }
+      case 'aborted':
+        return { title: '下载已取消', desc: '更新包尚未下载完成，当前版本不受影响。需要时可重新开始。' }
+      case 'invalid':
+        return { title: '更新包无效', desc: '更新包大小或内容与发布清单不一致，已停止使用。请重新下载。' }
+      default:
+        return { title: '下载更新失败', desc: '更新包还没有下载完成，当前版本不受影响。请检查网络和磁盘空间后重试。' }
+    }
+  }
+  switch (state.errorKind) {
+    case 'network':
+      return { title: '检查更新失败', desc: '暂时无法连接 GitHub，当前版本不受影响。请检查网络后重试。' }
+    case 'timeout':
+      return { title: '检查更新超时', desc: '连接 GitHub 长时间没有响应，当前版本不受影响。请稍后重试。' }
+    case 'http':
+      return { title: '检查更新失败', desc: 'GitHub 暂时无法提供版本信息，当前版本不受影响。请稍后再试。' }
+    case 'invalid':
+      return { title: '更新清单异常', desc: '收到的版本信息不符合预期，当前版本不受影响。请稍后重试或前往发布页查看。' }
+    default:
+      return { title: '检查更新失败', desc: '暂时无法获取最新版本信息，当前版本不受影响。请检查网络后重试。' }
+  }
+}
+
 function heroFor(state: UpdateState): HeroCopy {
   switch (state.status) {
     case 'checking':
@@ -90,26 +127,21 @@ function heroFor(state: UpdateState): HeroCopy {
         desc: '未白即将退出，替换程序后会自动重新打开。',
         tone: 'ready'
       }
-    case 'error':
-      return state.errorStage === 'download'
-        ? {
-            eyebrow: 'DOWNLOAD FAILED',
-            title: '下载更新失败',
-            desc: '更新包还没有下载完成，当前版本不受影响。请检查网络和磁盘空间后重试。',
-            tone: 'error'
-          }
-        : {
-            eyebrow: 'CHECK FAILED',
-            title: '检查更新失败',
-            desc: '暂时无法获取最新版本信息，当前版本不受影响。请检查网络后重试。',
-            tone: 'error'
-          }
+    case 'error': {
+      const copy = errorHeroCopy(state)
+      return {
+        eyebrow: state.errorStage === 'download' ? 'DOWNLOAD FAILED' : 'CHECK FAILED',
+        title: copy.title,
+        desc: copy.desc,
+        tone: 'error'
+      }
+    }
     case 'idle':
     default:
       return {
         eyebrow: 'CURRENT VERSION',
         title: `未白 ${versionLabel(state.currentVersion)}`,
-        desc: '从 GitHub Releases 检查新版本。更新包会先校验 SHA-256，再等待你确认重启。',
+        desc: '从 GitHub Releases 检查新版本。发现新版本后由你确认再下载；更新包校验通过并再次确认后才替换程序。',
         tone: 'idle'
       }
   }
@@ -403,7 +435,7 @@ export default function UpdateOverlay({
 
         <p className="update-wait-note">
           {portable
-            ? '未白会在启动后自动检查，并每 6 小时检查一次；只有点击「重启并更新」才会替换程序。'
+            ? '未白会在启动后自动检查，并每 6 小时检查一次；下载更新与重启替换都需要你确认。'
             : state.installMode === 'development'
               ? '当前是开发模式，只检查版本信息，不会自动替换程序。'
               : '当前运行方式不支持应用内替换程序，请从 GitHub Releases 手动下载新版。'}

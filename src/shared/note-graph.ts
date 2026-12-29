@@ -14,6 +14,19 @@ export interface GraphLayoutOptions {
   iterations?: number
 }
 
+/** 传给图谱排版 Worker 的完整输入；坐标规则只在 layoutGraph 一处实现。 */
+export interface GraphLayoutTask {
+  requestId: number
+  nodes: NoteGraphNode[]
+  edges: NoteGraphEdge[]
+  options: GraphLayoutOptions
+}
+
+export interface GraphLayoutTaskResult {
+  requestId: number
+  positions: Record<string, GraphPoint>
+}
+
 export interface GraphPoint {
   x: number
   y: number

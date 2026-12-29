@@ -146,3 +146,39 @@ describe('外部 Markdown 导入到笔记库', () => {
     expect(vault.getListPayload().notes).toHaveLength(0)
   })
 })
+
+
+describe('notes:search IPC 分页契约', () => {
+  it('兼容旧字符串查询并返回 total / offset / hasMore / nextOffset / revision', async () => {
+    await vault.create({ title: '搜索一', content: 'common-marker 一' })
+    await vault.create({ title: '搜索二', content: 'common-marker 二' })
+    await vault.create({ title: '搜索三', content: 'common-marker 三' })
+    const search = mocks.handlers.get('notes:search')!
+    const revision = vault.currentRevision()
+
+    const legacy = search({ sender: mocks.shellWin.webContents }, 'common-marker')
+    expect(legacy).toMatchObject({
+      query: 'common-marker',
+      total: 3,
+      offset: 0,
+      limit: 30,
+      hasMore: false,
+      nextOffset: null,
+      revision
+    })
+    expect(legacy.hits).toHaveLength(3)
+
+    const first = search({ sender: mocks.shellWin.webContents }, { query: 'common-marker', limit: 2, offset: 0 })
+    expect(first).toMatchObject({ total: 3, offset: 0, limit: 2, hasMore: true, nextOffset: 2, revision })
+    expect(first.hits).toHaveLength(2)
+    const second = search({ sender: mocks.shellWin.webContents }, { query: 'common-marker', limit: 2, offset: 2 })
+    expect(second).toMatchObject({ total: 3, offset: 2, limit: 2, hasMore: false, nextOffset: null, revision })
+    expect(second.hits).toHaveLength(1)
+    expect(new Set([...first.hits, ...second.hits].map((hit: { note: { id: string } }) => hit.note.id)).size).toBe(3)
+
+    const empty = search({ sender: mocks.shellWin.webContents }, { query: '   ', limit: 2, offset: 0 })
+    expect(empty).toMatchObject({ query: '', hits: [], total: 0, hasMore: false, nextOffset: null })
+    const clamped = search({ sender: mocks.shellWin.webContents }, { query: 'common-marker', limit: 0, offset: -4 })
+    expect(clamped).toMatchObject({ limit: 1, offset: 0 })
+  })
+})

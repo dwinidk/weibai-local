@@ -124,12 +124,20 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
     return vault.createFolder(requireString(folder, '文件夹名称不正确'))
   })
 
-  ipcMain.handle('notes:search', (event, query: unknown): NoteSearchPayload => {
+  ipcMain.handle('notes:search', (event, args: unknown): NoteSearchPayload => {
     assertAllowed(event.sender)
-    const keyword = typeof query === 'string' ? query.trim() : ''
+    const { query, limit, offset } = parseNoteSearchRequest(args)
+    const page = query ? vault.searchPage(query, limit, offset) : { hits: [], total: 0 }
+    const hasMore = offset + page.hits.length < page.total
     return {
-      query: keyword,
-      hits: keyword ? vault.search(keyword) : []
+      query,
+      hits: page.hits,
+      total: page.total,
+      offset,
+      limit,
+      hasMore,
+      nextOffset: hasMore ? offset + page.hits.length : null,
+      revision: vault.currentRevision()
     }
   })
 
@@ -291,6 +299,28 @@ export function registerNoteIpc(options: NoteIpcOptions): NoteIpcHandle {
       ipcMain.removeAllListeners('notes:close-manager')
     }
   }
+}
+
+const DEFAULT_NOTE_SEARCH_LIMIT = 30
+const MAX_NOTE_SEARCH_LIMIT = 200
+
+/** 兼容旧的纯字符串查询，同时接受界面翻页传入的 { query, limit, offset }。 */
+function parseNoteSearchRequest(value: unknown): { query: string; limit: number; offset: number } {
+  if (typeof value === 'string') return { query: value.trim(), limit: DEFAULT_NOTE_SEARCH_LIMIT, offset: 0 }
+  if (typeof value !== 'object' || value === null) {
+    return { query: '', limit: DEFAULT_NOTE_SEARCH_LIMIT, offset: 0 }
+  }
+  const record = value as Record<string, unknown>
+  const query = typeof record.query === 'string' ? record.query.trim() : ''
+  const limit =
+    typeof record.limit === 'number' && Number.isFinite(record.limit)
+      ? Math.min(MAX_NOTE_SEARCH_LIMIT, Math.max(1, Math.trunc(record.limit)))
+      : DEFAULT_NOTE_SEARCH_LIMIT
+  const offset =
+    typeof record.offset === 'number' && Number.isFinite(record.offset)
+      ? Math.max(0, Math.trunc(record.offset))
+      : 0
+  return { query, limit, offset }
 }
 
 function sanitizeManagerRequest(value: unknown): NotesManagerRequest | null {

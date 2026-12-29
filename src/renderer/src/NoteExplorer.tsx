@@ -230,6 +230,14 @@ export interface NoteExplorerProps {
   searchQuery: string
   searching: boolean
   searchHits: NoteSearchHit[] | null
+  /** 后端全文命中的完整总数；null 表示当前不可用。 */
+  searchTotal?: number | null
+  /** 是否还有未取回的全文命中页。 */
+  searchHasMore?: boolean
+  searchLoadingMore?: boolean
+  searchError?: string | null
+  onLoadMoreSearch?: () => void
+  onRetrySearch?: () => void
   defaultFolder: string
   autoFolder: boolean
   externalTopic: { name: string; token: number } | null
@@ -265,6 +273,12 @@ function NoteExplorerView({
   searchQuery,
   searching,
   searchHits,
+  searchTotal = null,
+  searchHasMore = false,
+  searchLoadingMore = false,
+  searchError = null,
+  onLoadMoreSearch,
+  onRetrySearch,
   defaultFolder,
   autoFolder,
   externalTopic,
@@ -358,11 +372,20 @@ function NoteExplorerView({
 
   const searchIds = useMemo(() => new Set((searchHits ?? []).map((hit) => hit.note.id)), [searchHits])
   const backendSettled = !searching && keyword.length > 0 && keyword === searchQuery && searchHits !== null
+  // 后端搜索失败时不能用本地粗筛冒充完整结果，也不能显示成 0 条命中。
+  const searchSettledError =
+    !trashMode &&
+    keyword.length > 0 &&
+    keyword === searchQuery &&
+    !searching &&
+    Boolean(searchError) &&
+    searchHits === null
 
   const matches = useMemo(() => {
     if (trashMode) return []
     return notes.filter((note) => {
       if (keyword) {
+        if (searchSettledError) return false
         if (backendSettled) {
           if (!searchIds.has(note.id)) return false
         } else if (!matchesLocalSearch(note, keyword)) {
@@ -373,7 +396,7 @@ function NoteExplorerView({
       if (!matchesDateFilter(note, date)) return false
       return true
     })
-  }, [notes, trashMode, keyword, backendSettled, searchIds, topics, anyTopic, date])
+  }, [notes, trashMode, keyword, backendSettled, searchSettledError, searchIds, topics, anyTopic, date])
 
   const branches = useMemo(
     () => (trashMode ? [] : buildFolderTree(matches, active ? [] : visibleFolderPaths)),
@@ -1362,9 +1385,13 @@ function NoteExplorerView({
         )}
       </div>
 
-      {active && (
+      {active && !searchSettledError && (
         <div className="nm-explorer__resultbar">
-          <span aria-live="polite" className="nm-x-mono">筛选结果 · {matches.length} 篇</span>
+          <span aria-live="polite" className="nm-x-mono">
+            {keyword && backendSettled && searchHasMore
+              ? `筛选结果 · 已加载页内 ${matches.length} 篇 · 全文命中 ${searchTotal ?? 0} 篇（已取 ${searchHits?.length ?? 0} 篇）`
+              : `筛选结果 · ${matches.length} 篇`}
+          </span>
           <Action onClick={clearFilters} className="nm-explorer__clear">清除全部</Action>
         </div>
       )}
@@ -1372,7 +1399,17 @@ function NoteExplorerView({
       <div className="nm-explorer__titlebar">
         <span className="nm-explorer__title-label">{trashMode ? '回收站' : '目录'}</span>
         <div className="nm-explorer__title-actions">
-          <span className="nm-x-mono">{active ? '命中计数' : trashMode ? `${trash.length} 项` : `${notes.length} 篇笔记`}</span>
+          <span className="nm-x-mono">
+            {active
+              ? searchSettledError
+                ? '搜索失败'
+                : keyword && backendSettled && searchHasMore
+                  ? `已取 ${searchHits?.length ?? 0} / 全文 ${searchTotal ?? 0}`
+                  : '命中计数'
+              : trashMode
+                ? `${trash.length} 项`
+                : `${notes.length} 篇笔记`}
+          </span>
           {!trashMode && (
             <ExplorerTool
               icon="folder"
@@ -1436,6 +1473,15 @@ function NoteExplorerView({
           <div className="nm-explorer__empty"><p>{error}</p></div>
         ) : loading && notes.length === 0 ? (
           <div className="nm-explorer__empty"><p>正在读取…</p></div>
+        ) : searchSettledError ? (
+          <div className="nm-explorer__empty nm-explorer__search-error" role="alert">
+            <span className="nm-explorer__empty-icon"><ExplorerIcon name="search" /></span>
+            <p className="nm-explorer__empty-title">搜索失败</p>
+            <p className="nm-explorer__empty-desc">{searchError}</p>
+            {onRetrySearch && (
+              <Action className="nm-explorer__empty-clear" onClick={onRetrySearch}>重试搜索</Action>
+            )}
+          </div>
         ) : branches.length > 0 ? (
           <div role="tree" aria-label="笔记目录" className="nm-x-tree">
             {draggingNoteId && (
@@ -1456,7 +1502,11 @@ function NoteExplorerView({
         ) : showNoMatches && active ? (
           <div className="nm-explorer__empty">
             <span className="nm-explorer__empty-icon"><ExplorerIcon name="search" /></span>
-            <p className="nm-explorer__empty-title">没有同时满足这些条件的笔记</p>
+            <p className="nm-explorer__empty-title">
+              {searchHasMore
+                ? '已加载的结果里没有同时满足这些条件的笔记'
+                : '没有同时满足这些条件的笔记'}
+            </p>
             <p className="nm-explorer__empty-desc">{conditions}</p>
             <Action className="nm-explorer__empty-clear" onClick={clearFilters}>清除全部</Action>
           </div>
@@ -1469,6 +1519,22 @@ function NoteExplorerView({
             <Action className="nm-x-btn nm-x-btn--primary" onClick={createNote}>写一条</Action>
           </div>
         ) : null}
+        {!trashMode && keyword && backendSettled && searchHasMore && (
+          <div className="nm-explorer__search-foot">
+            <span className="nm-x-mono" aria-live="polite">
+              {searchError
+                ? `加载更多失败：${searchError}`
+                : `已显示 ${searchHits?.length ?? 0} / 共 ${searchTotal ?? 0} 篇`}
+            </span>
+            <Action
+              className="nm-explorer__search-more"
+              disabled={searchLoadingMore}
+              onClick={() => onLoadMoreSearch?.()}
+            >
+              {searchLoadingMore ? '正在加载…' : searchError ? '重试加载更多' : '加载更多'}
+            </Action>
+          </div>
+        )}
       </div>
 
       <div className="nm-explorer__foot" title={focusTitle || undefined}>

@@ -21,6 +21,7 @@ import type {
   NoteImageResult,
   NoteListPayload,
   NoteRecord,
+  NoteSearchOptions,
   NoteSearchPayload,
   NoteTrashItem,
   NoteUpdateInput,
@@ -85,7 +86,7 @@ export interface AppApi {
   deleteNote(id: string): Promise<boolean>
   moveNote(id: string, folder: string): Promise<NoteRecord>
   createNoteFolder(folder: string): Promise<NoteFolderNode[]>
-  searchNotes(query: string): Promise<NoteSearchPayload>
+  searchNotes(query: string, options?: NoteSearchOptions): Promise<NoteSearchPayload>
   getNoteConnections(id: string): Promise<NoteConnections | null>
   getNoteGraph(): Promise<NoteGraphPayload>
   listNoteHistory(id: string): Promise<NoteHistoryEntry[]>

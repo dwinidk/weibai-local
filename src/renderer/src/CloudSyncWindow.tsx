@@ -137,6 +137,8 @@ function connectionText(connection: SyncConnection): string {
   return '未连接'
 }
 
+const SYNC_ROW_PAGE_SIZE = 50
+
 export default function CloudSyncWindow() {
   const [state, setState] = useState<SyncUiState | null>(null)
   const [loadError, setLoadError] = useState(false)
@@ -146,6 +148,7 @@ export default function CloudSyncWindow() {
   const [selectedId, setSelectedId] = useState<string>()
   const [decision, setDecision] = useState<Decision | null>(null)
   const [lastView, setLastView] = useState<Page>('main')
+  const [visibleCount, setVisibleCount] = useState(SYNC_ROW_PAGE_SIZE)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -277,6 +280,7 @@ export default function CloudSyncWindow() {
   function resetFilters(): void {
     setStatus('全部')
     setType('全部类型')
+    setVisibleCount(SYNC_ROW_PAGE_SIZE)
   }
 
   async function submitAndMain(run: () => Promise<SyncUiState>): Promise<void> {
@@ -340,6 +344,9 @@ export default function CloudSyncWindow() {
   const pending = view.pendingTodos + view.pendingNotes
   const narrowed = view.rows.filter((row) => type === '全部类型' || row.type === type)
   const shown = narrowed.filter((row) => status === '全部' || row.status === status)
+  // 计数始终基于完整筛选结果；只限制一次性渲染的行数，避免千行 DOM 阻塞低性能设备。
+  const visibleShown = shown.slice(0, visibleCount)
+  const remainingRows = Math.max(0, shown.length - visibleShown.length)
   const excludedRows = view.rows.filter((row) => row.status === '不同步')
   const excludedGroups = groupExcluded(excludedRows)
   const retryableFailures = view.rows.filter(
@@ -414,6 +421,7 @@ export default function CloudSyncWindow() {
               onClick={() => {
                 setStatus('需处理')
                 setType('全部类型')
+                setVisibleCount(SYNC_ROW_PAGE_SIZE)
                 setPage('main')
               }}
             >
@@ -616,7 +624,10 @@ export default function CloudSyncWindow() {
                 <select
                   className="cs-select"
                   value={type}
-                  onChange={(event) => setType(event.target.value as TypeFilter)}
+                  onChange={(event) => {
+                    setType(event.target.value as TypeFilter)
+                    setVisibleCount(SYNC_ROW_PAGE_SIZE)
+                  }}
                 >
                   {TYPE_FILTERS.map((value) => <option key={value}>{value}</option>)}
                 </select>
@@ -631,7 +642,10 @@ export default function CloudSyncWindow() {
                     key={value}
                     aria-pressed={status === value}
                     className="cs-filter-btn"
-                    onClick={() => setStatus(value)}
+                    onClick={() => {
+                      setStatus(value)
+                      setVisibleCount(SYNC_ROW_PAGE_SIZE)
+                    }}
                   >
                     {value}<span className="cs-filter-btn__count">{count}</span>
                   </button>
@@ -642,16 +656,36 @@ export default function CloudSyncWindow() {
               {shown.length === 0 ? (
                 <p className="cs-empty">没有符合此筛选的条目。</p>
               ) : status === '不同步' ? (
-                groupExcluded(shown).map((group) => (
-                  <details key={group.reason} className="cs-group">
-                    <summary>
-                      {group.reason}<span className="cs-group__count">{group.count} 项</span>
-                    </summary>
-                    {shown.filter((row) => row.reason === group.reason).map(rowButton)}
-                  </details>
-                ))
+                groupExcluded(shown).map((group) => {
+                  const rows = visibleShown.filter((row) => row.reason === group.reason)
+                  if (rows.length === 0) return null
+                  return (
+                    <details key={group.reason} className="cs-group">
+                      <summary>
+                        {group.reason}
+                        <span className="cs-group__count">
+                          {rows.length === group.count
+                            ? `${group.count} 项`
+                            : `已显示 ${rows.length} / ${group.count} 项`}
+                        </span>
+                      </summary>
+                      {rows.map(rowButton)}
+                    </details>
+                  )
+                })
               ) : (
-                shown.map(rowButton)
+                visibleShown.map(rowButton)
+              )}
+              {remainingRows > 0 && (
+                <div className="cs-list-more">
+                  <button
+                    type="button"
+                    className="cs-btn cs-btn--secondary"
+                    onClick={() => setVisibleCount((count) => count + SYNC_ROW_PAGE_SIZE)}
+                  >
+                    显示更多（已显示 {visibleShown.length} / {shown.length} 项，还有 {remainingRows} 项）
+                  </button>
+                </div>
               )}
             </div>
           </section>

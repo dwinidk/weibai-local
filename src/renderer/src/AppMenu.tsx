@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import type { Skin } from '../../shared/types'
-import type { UpdateState } from '../../shared/update'
+import { presentUpdateState, type UpdateState } from '../../shared/update'
 import type { SyncUiState } from '../../shared/sync'
 import { SyncIcon } from './SyncIcon'
 import { syncMenuEntry } from './useSyncState'
@@ -18,23 +18,6 @@ interface AppMenuProps {
   onOpenUpdates: () => void
   onRefresh: () => void
   onQuit: () => void
-}
-
-function updateMenuLabel(state: UpdateState | null): string {
-  switch (state?.status) {
-    case 'checking':
-      return '正在检查更新…'
-    case 'downloading':
-      return '正在下载更新'
-    case 'ready':
-      return '重启并更新'
-    case 'available':
-      return '发现新版本'
-    case 'installing':
-      return '正在重启更新…'
-    default:
-      return '检查更新'
-  }
 }
 
 export default function AppMenu({
@@ -102,8 +85,8 @@ export default function AppMenu({
 
   const syncEntry = syncMenuEntry(syncState)
   const updateStatus = updateState?.status
-  const updateAttention =
-    updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'ready'
+  const updatePresentation = presentUpdateState(updateState)
+  const updateAttention = updatePresentation.attention
   const updateMeta = updateState
     ? updateAttention && updateState.latestVersion
       ? `v${updateState.latestVersion}`
@@ -162,7 +145,7 @@ export default function AppMenu({
         <button
           type="button"
           className={`app-menu__item app-menu__item--update${
-            updateStatus === 'ready' ? ' is-ready' : ''
+            updateStatus === 'ready' ? ' is-ready' : updateStatus === 'error' ? ' is-error' : ''
           }`}
           role="menuitem"
           ref={(node) => {
@@ -172,7 +155,7 @@ export default function AppMenu({
         >
           <span className="app-menu__item-label">
             {updateAttention && <i className="app-menu__dot" aria-hidden="true" />}
-            <span>{updateMenuLabel(updateState)}</span>
+            <span>{updatePresentation.menuLabel}</span>
           </span>
           {updateMeta ? <span className="app-menu__meta">{updateMeta}</span> : null}
         </button>

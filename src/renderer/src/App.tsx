@@ -17,6 +17,7 @@ import {
 } from '../../shared/module-cycle'
 import type { Todo, TodoStatus } from '../../shared/todo'
 import type { HomeView, ShellState, Skin } from '../../shared/types'
+import { presentUpdateState } from '../../shared/update'
 import AppMenu from './AppMenu'
 import DayEmpty from './DayEmpty'
 import DayList from './DayList'
@@ -32,6 +33,7 @@ import ViewToolbar from './ViewToolbar'
 import WeekStrip from './WeekStrip'
 import {
   BrandMark,
+  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -39,7 +41,8 @@ import {
   MoonIcon,
   MoreIcon,
   PlusIcon,
-  SunIcon
+  SunIcon,
+  UpdateIcon
 } from './icons'
 import { useDayTodos } from './useDayTodos'
 import { useMcpState } from './useMcpState'
@@ -345,10 +348,8 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
   const shownComplete = view === 'month' ? monthComplete : complete
   const mcpState = mcp.state
   const updateState = updates.state
-  const updateAttention =
-    updateState?.status === 'available' ||
-    updateState?.status === 'downloading' ||
-    updateState?.status === 'ready'
+  const updatePresentation = presentUpdateState(updateState)
+  const updateAttention = updatePresentation.attention
   const statusText = flash?.text ?? (
     mcpState ? mcpStatusText(mcpState.status, mcpState.lastSyncAt, now.valueOf()) : 'MCP 正在读取状态…'
   )
@@ -847,10 +848,18 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
           type="button"
           ref={stripRef}
           className={`strip${tileStealth ? ' is-stealth' : ''}`}
-          aria-label={tileStealth ? '未白锻炼进行中，点击展开；拖动可切换吸附边' : '点击展开未白待办；拖动可选择吸附边缘'}
+          aria-label={
+            tileStealth
+              ? '未白锻炼进行中，点击展开；拖动可切换吸附边'
+              : `点击展开未白待办；拖动可选择吸附边缘${updatePresentation.attention ? `；${updatePresentation.label}` : ''}`
+          }
           aria-expanded={expanded}
           aria-controls="main-dock-panel"
-          title="点击展开，拖动可切换吸附边"
+          title={
+            updatePresentation.attention && !tileStealth
+              ? `${updatePresentation.label}：${updatePresentation.detail} 点击展开，拖动可切换吸附边`
+              : '点击展开，拖动可切换吸附边'
+          }
           onPointerDown={tile.onPointerDown}
           onKeyDown={onStripKeyDown}
         >
@@ -860,6 +869,12 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
             percent={todayProgress.percent}
             stealth={tileStealth}
           />
+          {updatePresentation.attention && !tileStealth && (
+            <span
+              className={`strip__update-dot strip__update-dot--${updatePresentation.tone}`}
+              aria-hidden="true"
+            />
+          )}
         </button>
 
       <section
@@ -908,6 +923,28 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               >
                 <SyncIcon name="cloud" size={17} />
               </button>
+              {updatePresentation.attention && !focusGameOpen && (
+                <button
+                  type="button"
+                  className={`update-pill update-pill--${updatePresentation.tone}`}
+                  aria-label={`${updatePresentation.label}：${updatePresentation.detail}`}
+                  title={updatePresentation.detail}
+                  onClick={openUpdates}
+                >
+                  <span className="update-pill__icon" aria-hidden="true">
+                    {updatePresentation.tone === 'progress' ? (
+                      <span className="update-pill__spinner" />
+                    ) : updatePresentation.tone === 'ready' ? (
+                      <CheckIcon />
+                    ) : updatePresentation.tone === 'error' ? (
+                      <span className="update-pill__bang">!</span>
+                    ) : (
+                      <UpdateIcon />
+                    )}
+                  </span>
+                  <span className="update-pill__label">{updatePresentation.label}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-btn theme-toggle"
@@ -921,10 +958,22 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
                 type="button"
                 ref={moreRef}
                 className={`icon-btn more-toggle${menuOpen ? ' is-open' : ''}`}
-                aria-label={updateAttention ? '更多操作，有可用更新' : '更多操作'}
+                aria-label={
+                  updateAttention
+                    ? updatePresentation.tone === 'error'
+                      ? '更多操作，更新需要处理'
+                      : '更多操作，有可用更新'
+                    : '更多操作'
+                }
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                title={updateAttention ? '更多 · 有可用更新' : '更多'}
+                title={
+                  updateAttention
+                    ? updatePresentation.tone === 'error'
+                      ? '更多 · 更新需要处理'
+                      : '更多 · 有可用更新'
+                    : '更多'
+                }
                 onClick={() => {
                   setCalendarOpen(false)
                   setMenuOpen((value) => !value)
@@ -933,7 +982,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
                 <MoreIcon />
                 {updateAttention && (
                   <span
-                    className={`more-toggle__dot${updateState?.status === 'ready' ? ' is-ready' : ''}`}
+                    className={`more-toggle__dot${updatePresentation.tone === 'ready' ? ' is-ready' : updatePresentation.tone === 'error' ? ' is-error' : ''}`}
                     aria-hidden="true"
                   />
                 )}
@@ -1101,6 +1150,7 @@ export default function App({ initialShell = null }: { initialShell?: ShellState
               active={expanded}
               onOpenNote={(noteId) => window.api.openNotesManager({ noteId, create: false })}
               onCreate={() => window.api.openNotesManager({ noteId: null, create: true })}
+              onOpenAll={() => window.api.openNotesManager({ noteId: null, create: false })}
             />
           ) : searchOpen ? (
             <SearchPanel onClose={() => closeSearch(true)} onPick={openSearchResult} />

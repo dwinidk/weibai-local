@@ -56,39 +56,86 @@ export function parseWikilinks(content: string): ParsedWikilink[] {
   return links
 }
 
+export type WikilinkResolver = (
+  rawTarget: string,
+  source?: { id: string; folder: string }
+) => WikiResolvableNote | null
+
+interface WikilinkLookup {
+  byId: Map<string, WikiResolvableNote>
+  byPath: Map<string, WikiResolvableNote[]>
+  byTitle: Map<string, WikiResolvableNote[]>
+  byFileStem: Map<string, WikiResolvableNote[]>
+  byAlias: Map<string, WikiResolvableNote[]>
+}
+
+/**
+ * 为一次查询（关联、图谱或改名回写）建立内存中的候选表。
+ * 仅在一次同步调用内复用，不跨请求持有，因此改名、移动与外部编辑都不需要失效管理。
+ * 匹配优先级与 resolveWikilink 完全一致：显式路径 → 标题 → 文件名主干 → 别名。
+ */
+export function createWikilinkResolver(notes: readonly WikiResolvableNote[]): WikilinkResolver {
+  const lookup: WikilinkLookup = {
+    byId: new Map(),
+    byPath: new Map(),
+    byTitle: new Map(),
+    byFileStem: new Map(),
+    byAlias: new Map()
+  }
+  for (const note of notes) {
+    if (!lookup.byId.has(note.id)) lookup.byId.set(note.id, note)
+    addCandidate(lookup.byPath, normalizeLinkTarget(note.file).toLowerCase(), note)
+    addCandidate(lookup.byTitle, comparableLabel(note.title), note)
+    const base = note.file.replace(/\\/g, '/').split('/').pop() ?? note.file
+    addCandidate(lookup.byFileStem, normalizeLinkTarget(base).toLowerCase(), note)
+    for (const alias of note.aliases) {
+      addCandidate(lookup.byAlias, comparableLabel(alias), note)
+    }
+  }
+  // 每个桶按「短路径 → 文件路径 → id」预先排序；来源目录优先只需在该顺序中找首位同目录项。
+  for (const bucket of [
+    ...lookup.byPath.values(),
+    ...lookup.byTitle.values(),
+    ...lookup.byFileStem.values(),
+    ...lookup.byAlias.values()
+  ]) {
+    bucket.sort(compareCandidates)
+  }
+
+  return (rawTarget, source) => {
+    const target = normalizeLinkTarget(rawTarget)
+    if (!target) {
+      if (!source) return null
+      return lookup.byId.get(source.id) ?? null
+    }
+    const lower = target.toLowerCase()
+    const pick = (candidates: readonly WikiResolvableNote[] | undefined): WikiResolvableNote | null => {
+      if (!candidates || candidates.length === 0) return null
+      if (source && candidates.length > 1) {
+        for (const candidate of candidates) {
+          if (candidate.folder === source.folder) return candidate
+        }
+      }
+      return candidates[0] ?? null
+    }
+    if (target.includes('/')) {
+      const byPath = pick(lookup.byPath.get(lower))
+      if (byPath) return byPath
+    }
+    return (
+      pick(lookup.byTitle.get(lower)) ??
+      pick(lookup.byFileStem.get(lower)) ??
+      pick(lookup.byAlias.get(lower))
+    )
+  }
+}
+
 export function resolveWikilink(
   rawTarget: string,
   notes: readonly WikiResolvableNote[],
   source?: { id: string; folder: string }
 ): WikiResolvableNote | null {
-  const target = normalizeLinkTarget(rawTarget)
-  if (!target) {
-    if (!source) return null
-    return notes.find((note) => note.id === source.id) ?? null
-  }
-  const lower = target.toLowerCase()
-  const hasPath = target.includes('/')
-  const tiers: WikiResolvableNote[][] = []
-  if (hasPath) {
-    tiers.push(
-      notes.filter((note) => normalizeLinkTarget(note.file).toLowerCase() === lower)
-    )
-  }
-  tiers.push(
-    notes.filter((note) => note.title.normalize('NFC').trim().toLowerCase() === lower),
-    notes.filter((note) => {
-      const base = note.file.replace(/\\/g, '/').split('/').pop() ?? note.file
-      return normalizeLinkTarget(base).toLowerCase() === lower
-    }),
-    notes.filter((note) =>
-      note.aliases.some((alias) => alias.normalize('NFC').trim().toLowerCase() === lower)
-    )
-  )
-  for (const candidates of tiers) {
-    if (candidates.length === 0) continue
-    return pickBest(candidates, source)
-  }
-  return null
+  return createWikilinkResolver(notes)(rawTarget, source)
 }
 
 export function rewriteWikilinks(
@@ -114,7 +161,8 @@ export function rewriteWikilinks(
 
 export function findUnlinkedMentions(
   content: string,
-  rawTerms: readonly string[]
+  rawTerms: readonly string[],
+  precomputedLinks?: readonly ParsedWikilink[]
 ): UnlinkedMention[] {
   const seenTerms = new Set<string>()
   const terms: string[] = []
@@ -127,7 +175,10 @@ export function findUnlinkedMentions(
     terms.push(term)
   }
   if (terms.length === 0) return []
-  const links = parseWikilinks(content)
+  // 原文中没有出现任何一个候选词时，屏蔽代码/链接后也不可能出现；避免为每条笔记建掩码。
+  const rawLower = content.toLowerCase()
+  if (!terms.some((term) => rawLower.includes(term.toLowerCase()))) return []
+  const links = precomputedLinks ?? parseWikilinks(content)
   const ranges: TextRange[] = [
     ...collectProseMaskRanges(content),
     ...links.map((link) => ({ start: link.start, end: link.end }))
@@ -203,21 +254,30 @@ function normalizeLinkTarget(raw: string): string {
     .replace(/\/+$/, '')
 }
 
-function pickBest(
-  candidates: WikiResolvableNote[],
-  source?: { id: string; folder: string }
-): WikiResolvableNote {
-  return [...candidates].sort((a, b) => {
-    if (source) {
-      const sameA = a.folder === source.folder ? 0 : 1
-      const sameB = b.folder === source.folder ? 0 : 1
-      if (sameA !== sameB) return sameA - sameB
-    }
-    if (a.file.length !== b.file.length) return a.file.length - b.file.length
-    const byFile = a.file.localeCompare(b.file, 'zh-CN')
-    if (byFile !== 0) return byFile
-    return a.id.localeCompare(b.id)
-  })[0]!
+function addCandidate(
+  map: Map<string, WikiResolvableNote[]>,
+  key: string,
+  note: WikiResolvableNote
+): void {
+  if (!key) return
+  let bucket = map.get(key)
+  if (!bucket) {
+    bucket = []
+    map.set(key, bucket)
+  }
+  // 同一笔记可能重复声明同一个别名；按输入顺序处理时重复项紧邻。
+  if (bucket[bucket.length - 1] !== note) bucket.push(note)
+}
+
+function comparableLabel(value: string): string {
+  return value.normalize('NFC').trim().toLowerCase()
+}
+
+function compareCandidates(a: WikiResolvableNote, b: WikiResolvableNote): number {
+  if (a.file.length !== b.file.length) return a.file.length - b.file.length
+  const byFile = a.file.localeCompare(b.file, 'zh-CN')
+  if (byFile !== 0) return byFile
+  return a.id.localeCompare(b.id)
 }
 
 function parseInner(inner: string): {

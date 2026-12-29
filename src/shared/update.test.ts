@@ -6,7 +6,9 @@ import {
   isNewerVersion,
   normalizeVersion,
   parseSemver,
-  parseUpdatedFromArg
+  parseUpdatedFromArg,
+  presentUpdateState,
+  type UpdateState
 } from './update'
 
 describe('semver helpers', () => {
@@ -55,5 +57,100 @@ describe('semver helpers', () => {
     expect(UPDATE_LATEST_METADATA_URL).toBe(
       'https://github.com/dwinidk/weibai-local/releases/latest/download/latest.json'
     )
+  })
+})
+describe('presentUpdateState', () => {
+  const base: UpdateState = {
+    status: 'idle',
+    installMode: 'portable',
+    installHint: null,
+    currentVersion: '0.9.1',
+    latestVersion: null,
+    releaseName: null,
+    releaseNotes: null,
+    releaseUrl: null,
+    publishedAt: null,
+    assetName: null,
+    assetSize: null,
+    downloadedBytes: 0,
+    progress: null,
+    checkedAt: null,
+    error: null,
+    errorStage: null,
+    errorKind: null,
+    canCheck: true,
+    canInstall: false,
+    justUpdatedFrom: null
+  }
+
+  it('发现新版、下载中、就绪分别生成可操作的常驻提示', () => {
+    const available = presentUpdateState({ ...base, status: 'available', latestVersion: '0.9.2' })
+    expect(available).toMatchObject({
+      attention: true,
+      tone: 'available',
+      label: '更新 v0.9.2',
+      menuLabel: '发现新版本 · 查看',
+      busy: false
+    })
+    const downloading = presentUpdateState({
+      ...base,
+      status: 'downloading',
+      latestVersion: '0.9.2',
+      progress: 42.6
+    })
+    expect(downloading).toMatchObject({
+      attention: true,
+      tone: 'progress',
+      label: '下载 43%',
+      busy: true
+    })
+    expect(downloading.detail).toContain('v0.9.2')
+    const ready = presentUpdateState({ ...base, status: 'ready', latestVersion: '0.9.2' })
+    expect(ready).toMatchObject({ attention: true, tone: 'ready', label: '重启更新', busy: false })
+  })
+
+  it('下载失败需要提示；自动检查失败保持安静但菜单仍是诚实文案', () => {
+    const failedDownload = presentUpdateState({
+      ...base,
+      status: 'error',
+      errorStage: 'download',
+      errorKind: 'disk-full',
+      error: '磁盘空间不足'
+    })
+    expect(failedDownload).toMatchObject({
+      attention: true,
+      tone: 'error',
+      label: '下载失败',
+      menuLabel: '更新下载失败 · 重试',
+      detail: '磁盘空间不足'
+    })
+    const failedCheck = presentUpdateState({
+      ...base,
+      status: 'error',
+      errorStage: 'check',
+      errorKind: 'network',
+      error: '无法连接 GitHub'
+    })
+    expect(failedCheck).toMatchObject({
+      attention: false,
+      tone: 'error',
+      label: '检查失败',
+      menuLabel: '检查更新失败 · 重试'
+    })
+  })
+
+  it('空闲、检查中与已是最新不触发常驻提醒', () => {
+    expect(presentUpdateState(null).attention).toBe(false)
+    expect(presentUpdateState({ ...base, status: 'checking' })).toMatchObject({
+      attention: false,
+      busy: true,
+      menuLabel: '正在检查更新…'
+    })
+    expect(presentUpdateState({ ...base, status: 'up-to-date', latestVersion: '0.9.1' })).toMatchObject({
+      attention: false,
+      tone: 'neutral',
+      label: '已是最新',
+      busy: false
+    })
   })
 })

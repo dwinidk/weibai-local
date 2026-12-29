@@ -49,8 +49,22 @@ function unsupported(message: string, launcherPath: string | null): MarkdownDefa
   return { status: 'unsupported', progId: null, launcherPath, message }
 }
 
-/** 读取当前 .md 的默认应用状态，以及未白是否已注册为候选应用。 */
-export async function getMarkdownDefaultState(): Promise<MarkdownDefaultState> {
+let markdownDefaultInFlight: Promise<MarkdownDefaultState> | null = null
+
+/**
+ * 读取当前 .md 的默认应用状态，以及未白是否已注册为候选应用。
+ * 同一时刻的并发调用共享一次 reg.exe 查询；结果不做长期缓存，用户切换默认应用后仍能读到新值。
+ */
+export function getMarkdownDefaultState(): Promise<MarkdownDefaultState> {
+  if (markdownDefaultInFlight) return markdownDefaultInFlight
+  const request = readMarkdownDefaultState().finally(() => {
+    if (markdownDefaultInFlight === request) markdownDefaultInFlight = null
+  })
+  markdownDefaultInFlight = request
+  return request
+}
+
+async function readMarkdownDefaultState(): Promise<MarkdownDefaultState> {
   const launcherPath = currentLauncherPath()
   if (process.platform !== 'win32') return unsupported('文件关联当前仅支持 Windows', launcherPath)
   if (!launcherPath) return unsupported('开发模式不写入系统关联，请使用打包版', null)
@@ -92,6 +106,8 @@ export async function registerMarkdownAssociation(): Promise<MarkdownDefaultStat
     }
   }
   await notifyShellAssociationsChanged()
+  // 注册完成后的状态必须重新查询，不能复用注册前偶然仍在进行的读取。
+  markdownDefaultInFlight = null
   return getMarkdownDefaultState()
 }
 

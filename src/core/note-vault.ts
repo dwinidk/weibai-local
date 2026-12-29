@@ -41,11 +41,12 @@ import {
 } from '../shared/note-format'
 import {
   contextAround,
+  createWikilinkResolver,
   findUnlinkedMentions,
   parseWikilinks,
-  resolveWikilink,
   rewriteWikilinks,
-  type WikiResolvableNote
+  type WikiResolvableNote,
+  type WikilinkResolver
 } from '../shared/note-links'
 import {
   matchesNoteQuery,
@@ -252,15 +253,20 @@ export class NoteVault {
   getConnections(id: string): NoteConnections | null {
     const target = this.entries.get(id)
     if (!target) return null
-    const resolvable = this.resolvableNotes()
+    // 候选表只服务本次查询：遍历正文时不再为每条链接重复扫描整库。
+    const resolve = createWikilinkResolver(this.resolvableNotes())
     const outgoing = parseWikilinks(target.content).map((link) =>
-      this.resolveLinkForEntry(link, target, resolvable)
+      this.resolveLinkForEntry(link, target, resolve)
     )
     const backlinks: NoteBacklink[] = []
+    const terms = [target.meta.title, ...target.meta.aliases]
+    const unlinkedMentions: NoteMention[] = []
     for (const entry of this.entries.values()) {
       if (entry.meta.id === id) continue
-      for (const occurrence of parseWikilinks(entry.content)) {
-        const link = this.resolveLinkForEntry(occurrence, entry, resolvable)
+      // 每篇正文只解析一次 wikilink，同时用于反链解析与未链接提及排除，避免重复建掩码。
+      const occurrences = parseWikilinks(entry.content)
+      for (const occurrence of occurrences) {
+        const link = this.resolveLinkForEntry(occurrence, entry, resolve)
         if (link.resolvedId !== id) continue
         backlinks.push({
           sourceId: entry.meta.id,
@@ -271,12 +277,7 @@ export class NoteVault {
           link
         })
       }
-    }
-    const terms = [target.meta.title, ...target.meta.aliases]
-    const unlinkedMentions: NoteMention[] = []
-    for (const entry of this.entries.values()) {
-      if (entry.meta.id === id) continue
-      for (const mention of findUnlinkedMentions(entry.content, terms)) {
+      for (const mention of findUnlinkedMentions(entry.content, terms, occurrences)) {
         unlinkedMentions.push({
           sourceId: entry.meta.id,
           sourceTitle: entry.meta.title,
@@ -306,7 +307,7 @@ export class NoteVault {
 
   getGraph(): NoteGraphPayload {
     const entries = [...this.entries.values()]
-    const resolvable = this.resolvableNotes(entries)
+    const resolve = createWikilinkResolver(this.resolvableNotes(entries))
     const nodes = new Map<string, NoteGraphNode>()
     for (const entry of entries) {
       nodes.set(entry.meta.id, {
@@ -323,7 +324,7 @@ export class NoteVault {
     const unresolved = new Map<string, { target: string; sources: Set<string>; count: number }>()
     for (const entry of entries) {
       for (const occurrence of parseWikilinks(entry.content)) {
-        const link = this.resolveLinkForEntry(occurrence, entry, resolvable)
+        const link = this.resolveLinkForEntry(occurrence, entry, resolve)
         if (link.resolvedId) {
           if (link.resolvedId === entry.meta.id) continue
           const sourceNode = nodes.get(entry.meta.id)
@@ -740,8 +741,16 @@ export class NoteVault {
   }
 
   search(query: string, limit = 30): NoteSearchHit[] {
+    return this.searchPage(query, limit, 0).hits
+  }
+
+  /**
+   * 全文检索分页：total 是截断前的全部命中数，hits 是当前页。
+   * 供界面、MCP / DSH 诚实汇报是否还有更多结果，避免静默截断。
+   */
+  searchPage(query: string, limit = 30, offset = 0): { hits: NoteSearchHit[]; total: number } {
     const parsed = parseNoteQuery(query)
-    if (parsed.clauses.length === 0) return []
+    if (parsed.clauses.length === 0) return { hits: [], total: 0 }
     const needle = querySnippetNeedle(parsed)
     const hits: NoteSearchHit[] = []
     for (const entry of this.entries.values()) {
@@ -761,9 +770,15 @@ export class NoteVault {
         score: scoreNoteQuery(doc, parsed)
       })
     }
-    return hits
-      .sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt)
-      .slice(0, limit)
+    // 同分同时间时用笔记 id 兜底，保证同一库版本下翻页顺序稳定、不重不漏。
+    hits.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.note.updatedAt - a.note.updatedAt ||
+        a.note.id.localeCompare(b.note.id)
+    )
+    const start = Math.max(0, offset)
+    return { hits: hits.slice(start, start + Math.max(0, limit)), total: hits.length }
   }
 
   async grep(pattern: string, limit = 30): Promise<NoteSearchHit[]> {
@@ -1311,10 +1326,10 @@ export class NoteVault {
   private resolveLinkForEntry(
     link: NoteLinkRef,
     source: NoteEntry,
-    resolvable: readonly WikiResolvableNote[]
+    resolve: WikilinkResolver
   ): NoteLinkRef {
     const hit = link.target.trim()
-      ? resolveWikilink(link.target, resolvable, {
+      ? resolve(link.target, {
           id: source.meta.id,
           folder: source.meta.folder
         })
@@ -1350,11 +1365,12 @@ export class NoteVault {
     const nextStem = basename(nextMeta.file, extname(nextMeta.file))
     const nextPath = toPosix(nextMeta.file).replace(/\.md$/i, '')
     const oldStemDiffers = previousStem.toLowerCase() !== previousMeta.title.toLowerCase()
+    const resolveBefore = createWikilinkResolver(resolvableBefore)
     for (const other of [...this.entries.values()]) {
       if (other.meta.id === sourceId) continue
       const nextContent = rewriteWikilinks(other.content, (link) => {
         if (!link.target.trim()) return null
-        const hit = resolveWikilink(link.target, resolvableBefore, {
+        const hit = resolveBefore(link.target, {
           id: other.meta.id,
           folder: other.meta.folder
         })

@@ -554,9 +554,13 @@ export default function TodoPanel({
 
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 15000)
+    // 面板收起时不保留无消费者的刷新时钟；恢复可见时立即校准一次再恢复 15 秒节拍。
+    if (!active) return
+    const tick = (): void => setNow(Date.now())
+    tick()
+    const timer = window.setInterval(tick, 15000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [active])
 
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')

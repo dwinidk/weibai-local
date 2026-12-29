@@ -7,7 +7,17 @@ import {
   type WheelEvent as ReactWheelEvent
 } from 'react'
 import type { NoteGraphNode, NoteGraphPayload } from '../../shared/notes'
-import { filterGraph, layoutGraph } from '../../shared/note-graph'
+import {
+  filterGraph,
+  layoutGraph,
+  type GraphLayoutTask,
+  type GraphLayoutTaskResult,
+  type GraphPoint
+} from '../../shared/note-graph'
+
+/** 小图继续同步排版（无额外启动成本）；超过阈值后把同样的纯函数交给专用 Worker。 */
+export const GRAPH_LAYOUT_WORKER_MIN_NODES = 80
+const GRAPH_LAYOUT_ITERATIONS = 120
 
 export interface NoteGraphProps {
   graph: NoteGraphPayload | null
@@ -72,12 +82,115 @@ export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose
     })
   }, [graph, mode, focusId, includeOrphans, query])
 
-  const nodes = filtered?.nodes ?? []
-  const edges = filtered?.edges ?? []
-  const positions = useMemo(
-    () => layoutGraph(nodes, edges, { width: size.width, height: size.height, iterations: 120 }),
-    [nodes, edges, size.width, size.height]
-  )
+  const nodes = useMemo(() => filtered?.nodes ?? [], [filtered])
+  const edges = useMemo(() => filtered?.edges ?? [], [filtered])
+  const [workerPositions, setWorkerPositions] = useState<Record<string, GraphPoint>>({})
+  const [layoutPending, setLayoutPending] = useState(false)
+  const layoutWorkerRef = useRef<Worker | null>(null)
+  const layoutInFlightRef = useRef(false)
+  const layoutLatestSeqRef = useRef(0)
+  const layoutPendingTaskRef = useRef<GraphLayoutTask | null>(null)
+  const layoutLatestTaskRef = useRef<GraphLayoutTask | null>(null)
+
+  // 小图同步重排，保持原有交互帧路径；大图直接复用上一次可用坐标，后台计算完成后再整体替换。
+  const directPositions = useMemo(() => {
+    if (typeof Worker !== 'undefined' && nodes.length >= GRAPH_LAYOUT_WORKER_MIN_NODES) return null
+    return layoutGraph(nodes, edges, {
+      width: size.width,
+      height: size.height,
+      iterations: GRAPH_LAYOUT_ITERATIONS
+    })
+  }, [nodes, edges, size.width, size.height])
+  const positions = directPositions ?? workerPositions
+  const hasUsablePositions = nodes.some((node) => positions[node.id] !== undefined)
+  const showLayoutPlaceholder = directPositions === null && !hasUsablePositions
+
+  function fallbackFromWorkerError(): void {
+    const task = layoutLatestTaskRef.current
+    layoutWorkerRef.current?.terminate()
+    layoutWorkerRef.current = null
+    layoutInFlightRef.current = false
+    layoutPendingTaskRef.current = null
+    if (!task || task.requestId !== layoutLatestSeqRef.current) return
+    setWorkerPositions(layoutGraph(task.nodes, task.edges, task.options))
+    setLayoutPending(false)
+  }
+
+  function dispatchLayoutTask(task: GraphLayoutTask): void {
+    if (!layoutWorkerRef.current) {
+      try {
+        const worker = new Worker(new URL('./note-graph.worker.ts', import.meta.url), {
+          type: 'module'
+        })
+        worker.onmessage = (event: MessageEvent<GraphLayoutTaskResult>) => {
+          const result = event.data
+          layoutInFlightRef.current = false
+          if (result.requestId === layoutLatestSeqRef.current) {
+            setWorkerPositions(result.positions)
+            setLayoutPending(false)
+          }
+          const pending = layoutPendingTaskRef.current
+          layoutPendingTaskRef.current = null
+          if (pending && pending.requestId === layoutLatestSeqRef.current) {
+            dispatchLayoutTask(pending)
+          }
+        }
+        worker.onerror = () => {
+          fallbackFromWorkerError()
+        }
+        layoutWorkerRef.current = worker
+      } catch {
+        fallbackFromWorkerError()
+        return
+      }
+    }
+    layoutInFlightRef.current = true
+    try {
+      layoutWorkerRef.current.postMessage(task)
+    } catch {
+      fallbackFromWorkerError()
+    }
+  }
+
+  useEffect(() => {
+    const seq = ++layoutLatestSeqRef.current
+    if (directPositions !== null) {
+      // 回到小图或卸载前停止旧 Worker 任务，不留下无人消费的积压计算。
+      if (layoutWorkerRef.current) {
+        layoutWorkerRef.current.terminate()
+        layoutWorkerRef.current = null
+      }
+      layoutInFlightRef.current = false
+      layoutPendingTaskRef.current = null
+      layoutLatestTaskRef.current = null
+      setLayoutPending(false)
+      return
+    }
+    const task: GraphLayoutTask = {
+      requestId: seq,
+      nodes,
+      edges,
+      options: { width: size.width, height: size.height, iterations: GRAPH_LAYOUT_ITERATIONS }
+    }
+    layoutLatestTaskRef.current = task
+    setLayoutPending(true)
+    if (layoutInFlightRef.current) {
+      // 只有一个进行中 + 一个最新待处理；后续尺寸/筛选变化覆盖旧等待项，避免积压。
+      layoutPendingTaskRef.current = task
+      return
+    }
+    dispatchLayoutTask(task)
+  }, [directPositions, nodes, edges, size.width, size.height])
+
+  useEffect(() => {
+    return () => {
+      layoutWorkerRef.current?.terminate()
+      layoutWorkerRef.current = null
+      layoutInFlightRef.current = false
+      layoutPendingTaskRef.current = null
+      layoutLatestTaskRef.current = null
+    }
+  }, [])
 
   const activeId = hoverId ?? focusId
   const neighbors = useMemo(() => {
@@ -147,7 +260,7 @@ export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose
   }
 
   return (
-    <div className="nm-graph">
+    <div className="nm-graph" aria-busy={layoutPending || undefined}>
       <header className="nm-graph__head">
         <div className="nm-graph__title-wrap">
           <span className="nm-graph__eyebrow">KNOWLEDGE MAP</span>
@@ -155,7 +268,7 @@ export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose
         </div>
         <div className="nm-graph__head-actions">
           <span className="nm-graph__stats">
-            {nodes.length} 个节点 · {references} 条引用
+            {layoutPending ? '正在排列图谱… · ' : ''}{nodes.length} 个节点 · {references} 条引用
           </span>
           <button type="button" className="nm-graph__back" onClick={onClose}>
             返回笔记
@@ -183,6 +296,8 @@ export default function NoteGraph({ graph, loading, focusId, onOpenNote, onClose
                     : '在正文里写下 [[另一篇笔记]]，连接会出现在这里。'}
               </span>
             </div>
+          ) : showLayoutPlaceholder ? (
+            <div className="nm-graph__empty" role="status">正在排列图谱…</div>
           ) : (
             <svg
               className="nm-graph__svg"

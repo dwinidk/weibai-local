@@ -55,9 +55,26 @@ export interface NoteSearchHit {
   score: number
 }
 
+export interface NoteSearchOptions {
+  /** 本页条数；缺省 30，主进程上限 200。 */
+  limit?: number
+  /** 从全部命中中的第几条开始；缺省 0。 */
+  offset?: number
+}
+
 export interface NoteSearchPayload {
   query: string
   hits: NoteSearchHit[]
+  /** 与同一查询、同一筛选条件对应的全部命中数（不是当前页数量）。 */
+  total: number
+  /** 本页起点；与请求的 offset 对应。 */
+  offset: number
+  /** 本页请求条数上限。 */
+  limit: number
+  hasMore: boolean
+  nextOffset: number | null
+  /** 返回这一页时主进程笔记库的版本；结合查询使用可丢弃跨版本旧页。 */
+  revision: number
 }
 
 export interface NoteCreateInput {

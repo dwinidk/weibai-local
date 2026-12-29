@@ -847,6 +847,30 @@ button:disabled {
   color: var(--text-secondary);
 }
 
+.strip__update-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--tile-docked-bg);
+  pointer-events: none;
+}
+
+.strip__update-dot--progress {
+  background: var(--green);
+}
+
+.strip__update-dot--ready {
+  background: var(--status-success);
+}
+
+.strip__update-dot--error {
+  background: var(--red);
+}
+
 .strip__gauge {
   position: relative;
   display: flex;
@@ -6314,6 +6338,55 @@ button:disabled {
   height: 16px;
 }
 
+.note-cards > li.note-more-row {
+  content-visibility: visible;
+}
+
+.note-more {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: var(--notes-card-radius);
+  background: transparent;
+  color: var(--notes-text-secondary);
+  font-family: var(--font-body);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.note-more:hover {
+  background: var(--notes-elevated);
+  color: var(--notes-ink);
+}
+
+.note-more:focus-visible {
+  outline: 2px solid var(--notes-focus);
+  outline-offset: -2px;
+}
+
+.note-more__label {
+  color: var(--notes-ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.note-more__count {
+  flex: 1;
+  min-width: 0;
+}
+
+.note-more .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 .notes-empty {
   flex: 1;
   display: flex;
@@ -7775,6 +7848,90 @@ button:disabled {
 
 /* ---- 应用更新（GitHub Releases） ---- */
 
+.update-pill {
+  height: 30px;
+  max-width: 112px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, var(--line));
+  border-radius: 999px;
+  background: var(--amber-soft);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.update-pill:hover {
+  background: color-mix(in srgb, var(--amber) 24%, var(--paper));
+}
+
+.update-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.update-pill__icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.update-pill__icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.update-pill__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-pill__spinner {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: update-spin 0.85s linear infinite;
+}
+
+.update-pill__bang {
+  font-family: var(--font-title);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.update-pill--progress {
+  border-color: color-mix(in srgb, var(--green) 38%, var(--line));
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.update-pill--ready {
+  border-color: color-mix(in srgb, var(--status-success) 48%, var(--line));
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.update-pill--error {
+  border-color: color-mix(in srgb, var(--red) 42%, var(--line));
+  background: var(--red-soft);
+  color: var(--red);
+}
+
 .more-toggle {
   position: relative;
 }
@@ -7794,6 +7951,10 @@ button:disabled {
 .more-toggle__dot.is-ready {
   background: var(--status-success);
   animation: update-ready-pulse 1.8s ease-in-out infinite;
+}
+
+.more-toggle__dot.is-error {
+  background: var(--red);
 }
 
 .app-menu__item-label {
@@ -7817,6 +7978,14 @@ button:disabled {
 
 .app-menu__item.is-ready .app-menu__dot {
   background: var(--status-success);
+}
+
+.app-menu__item.is-error {
+  color: var(--red);
+}
+
+.app-menu__item.is-error .app-menu__dot {
+  background: var(--red);
 }
 
 .app-menu__meta {

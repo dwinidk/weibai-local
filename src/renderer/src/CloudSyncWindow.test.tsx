@@ -291,4 +291,70 @@ describe('CloudSyncWindow 正式宿主界面', () => {
     expect(h.container.textContent).toContain('还有 2 项尚未上传或需处理')
     expect(h.container.textContent).toContain('已上传的云端内容也不会删除')
   })
+
+  it('300 条状态默认只渲染 50 行；筛选计数保持完整，显示更多可最终到达全部 250 条', async () => {
+    const rows = Array.from({ length: 300 }, (_, i) => row({
+      id: 'note:n' + i,
+      title: '同步条目 ' + String(i).padStart(3, '0'),
+      status: i < 250 ? '待同步' : '已同步',
+      reason: i < 250 ? '尚未同步' : '上次同步 14:32'
+    }))
+    const state = baseState({
+      connection: 'connected',
+      firstPreview: false,
+      pendingNotes: 250,
+      rows
+    })
+    const h = await mount(state)
+    expect(h.container.querySelectorAll('.cs-row')).toHaveLength(50)
+    expect(h.container.querySelector('.cs-list-head')?.textContent).toContain('300 项')
+    const initialFilters = Array.from(h.container.querySelectorAll<HTMLButtonElement>('[aria-label="同步状态筛选"] button'))
+    expect(initialFilters.map((button) => button.textContent)).toEqual(['全部300', '已同步50', '待同步250', '需处理0', '不同步0'])
+
+    await act(async () => buttonByText(h.container, '待同步250').click())
+    expect(h.container.querySelector('.cs-list-head')?.textContent).toContain('250 项')
+    expect(h.container.querySelectorAll('.cs-row')).toHaveLength(50)
+    expect(h.container.querySelector('.cs-list-more')?.textContent).toContain('已显示 50 / 250 项，还有 200 项')
+
+    for (const expected of [100, 150, 200, 250]) {
+      await act(async () => {
+        buttonByText(h.container, '显示更多').click()
+        await Promise.resolve()
+      })
+      expect(h.container.querySelectorAll('.cs-row')).toHaveLength(expected)
+    }
+    expect(h.container.querySelector('.cs-list-more')).toBeNull()
+    const titles = Array.from(h.container.querySelectorAll('.cs-row__title')).map((el) => el.textContent)
+    expect(new Set(titles).size).toBe(250)
+    expect(titles[0]).toBe('同步条目 000')
+    expect(titles.at(-1)).toBe('同步条目 249')
+
+    // 切换筛选回到第一页，但计数仍基于完整结果。
+    await act(async () => buttonByText(h.container, '已同步50').click())
+    expect(h.container.querySelectorAll('.cs-row')).toHaveLength(50)
+    expect(h.container.querySelector('.cs-list-more')).toBeNull()
+    expect(h.container.querySelector('.cs-list-head')?.textContent).toContain('50 项')
+  })
+
+  it('分页列表打开详情后按 id 绑定条目，状态更新不会丢失选中项', async () => {
+    const baseRows = Array.from({ length: 80 }, (_, i) => row({
+      id: 'note:n' + i,
+      title: '长列表条目 ' + i,
+      status: '待同步',
+      reason: '尚未同步'
+    }))
+    const initial = baseState({ connection: 'connected', firstPreview: false, pendingNotes: 80, rows: baseRows })
+    const h = await mount(initial)
+    await act(async () => buttonByText(h.container, '显示更多').click())
+    await act(async () => buttonByText(h.container, '长列表条目 70').click())
+    expect(h.container.textContent).toContain('长列表条目 70')
+
+    const updated = {
+      ...initial,
+      rows: baseRows.map((item) => item.id === 'note:n70' ? { ...item, title: '云端刷新后的第 70 条', status: '已同步' as const, reason: '上次同步 14:32' } : item)
+    }
+    await h.emit(updated)
+    expect(h.container.textContent).toContain('云端刷新后的第 70 条')
+    expect(h.container.textContent).not.toContain('长列表条目 70')
+  })
 })

@@ -1,15 +1,20 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
-import { CloseIcon, NoteIcon, PlusIcon, SearchIcon } from './icons'
+import { ChevronRightIcon, CloseIcon, NoteIcon, PlusIcon, SearchIcon } from './icons'
+
+/** 磁贴内的笔记卡片只列出最近更新的几条，完整列表交给独立笔记窗口。 */
+const LATEST_NOTE_LIMIT = 5
 import { useNotes } from './useNotes'
 
 interface NotesViewProps {
   active: boolean
   onOpenNote(noteId: string): void
   onCreate(): void
+  /** 打开完整笔记管理窗口（详细笔记扩展页）。 */
+  onOpenAll(): void
 }
 
-export default function NotesView({ active, onOpenNote, onCreate }: NotesViewProps) {
+export default function NotesView({ active, onOpenNote, onCreate, onOpenAll }: NotesViewProps) {
   const { data, loading, error } = useNotes(active)
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
@@ -28,6 +33,13 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
     if (!keyword) return notes
     return searchable.filter((item) => item.haystack.includes(keyword)).map((item) => item.note)
   }, [keyword, notes, searchable])
+  // 始终按最近更新时间展示；即使上游数据顺序变化，磁贴里也不会把旧笔记排到前面。
+  const ordered = useMemo(
+    () => [...filtered].sort((a, b) => b.updatedAt - a.updatedAt),
+    [filtered]
+  )
+  const visibleNotes = ordered.slice(0, LATEST_NOTE_LIMIT)
+  const hiddenCount = Math.max(0, ordered.length - visibleNotes.length)
 
   return (
     <div className="notes-view note-scrollbar-column">
@@ -85,7 +97,7 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
           <p className="empty__hint">没有匹配的笔记</p>
         ) : (
           <ul className="note-cards">
-            {filtered.map((note) => (
+            {visibleNotes.map((note) => (
               <li key={note.id}>
                 <button
                   type="button"
@@ -124,6 +136,20 @@ export default function NotesView({ active, onOpenNote, onCreate }: NotesViewPro
                 </button>
               </li>
             ))}
+            {hiddenCount > 0 && (
+              <li className="note-more-row">
+                <button
+                  type="button"
+                  className="note-more"
+                  onClick={onOpenAll}
+                  aria-label={`打开详细笔记，查看全部 ${ordered.length} 篇笔记`}
+                >
+                  <span className="note-more__label">更多笔记</span>
+                  <span className="note-more__count">还有 {hiddenCount} 篇</span>
+                  <ChevronRightIcon />
+                </button>
+              </li>
+            )}
           </ul>
         )}
       </div>

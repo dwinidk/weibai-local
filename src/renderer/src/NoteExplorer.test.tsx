@@ -342,4 +342,89 @@ describe('NoteExplorer', () => {
     })
     expect(onMoveNote).toHaveBeenCalledWith('e', '')
   })
+
+  it('全文搜索超过一页时明确展示总数与已加载页，仍可继续取回全部结果', async () => {
+    const many = Array.from({ length: 35 }, (_, i) =>
+      meta('s' + i, '搜索笔记 ' + i, i % 2 === 0 ? '阅读' : '项目', i === 0 ? ['设计'] : ['其他'], now - i * 1000, now - i * 1000)
+    )
+    const firstPage = many.slice(0, 30).map((note) => ({ note, snippet: '命中片段', score: 10 }))
+    const onLoadMoreSearch = vi.fn()
+    const container = await mount({
+      notes: many,
+      query: '搜索',
+      searchQuery: '搜索',
+      searching: false,
+      searchHits: firstPage,
+      searchTotal: 35,
+      searchHasMore: true,
+      searchLoadingMore: false,
+      searchError: null,
+      onLoadMoreSearch
+    })
+    expect(container.querySelectorAll('.nm-note')).toHaveLength(30)
+    const resultbar = container.querySelector('.nm-explorer__resultbar')?.textContent ?? ''
+    expect(resultbar).toContain('已加载页内 30 篇')
+    expect(resultbar).toContain('全文命中 35 篇')
+    expect(resultbar).toContain('已取 30 篇')
+    const loadMore = menuButton(container, '加载更多')
+    expect(loadMore.closest('.nm-explorer__search-foot')?.textContent).toContain('已显示 30 / 共 35 篇')
+    await act(async () => loadMore.click())
+    expect(onLoadMoreSearch).toHaveBeenCalledTimes(1)
+
+    // 组合话题筛选后，不把当前已加载页里的局部交集冒充整库交集。
+    const filterToggle = container.querySelector<HTMLButtonElement>('button[aria-controls="nm-explorer-filters"]')!
+    await act(async () => filterToggle.click())
+    const chip = Array.from(container.querySelectorAll<HTMLButtonElement>('.nm-x-topic')).find((button) => button.textContent?.includes('#设计'))!
+    await act(async () => {
+      chip.click()
+      await tick()
+    })
+    expect(container.querySelectorAll('.nm-note')).toHaveLength(1)
+    const filteredBar = container.querySelector('.nm-explorer__resultbar')?.textContent ?? ''
+    expect(filteredBar).toContain('已加载页内 1 篇')
+    expect(filteredBar).toContain('全文命中 35 篇')
+    expect(menuButton(container, '加载更多')).toBeTruthy()
+  })
+
+  it('全文搜索失败时显示错误与重试，不能伪装成 0 条命中', async () => {
+    const onRetrySearch = vi.fn()
+    const container = await mount({
+      query: '搜索',
+      searchQuery: '搜索',
+      searching: false,
+      searchHits: null,
+      searchTotal: null,
+      searchHasMore: false,
+      searchError: '笔记库暂时无法读取',
+      onRetrySearch
+    })
+    expect(container.textContent).toContain('搜索失败')
+    expect(container.textContent).toContain('笔记库暂时无法读取')
+    expect(container.textContent).not.toContain('没有同时满足这些条件的笔记')
+    expect(container.textContent).not.toContain('筛选结果 · 0 篇')
+    await act(async () => menuButton(container, '重试搜索').click())
+    expect(onRetrySearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('加载更多失败时保留已加载结果，并提供重试入口', async () => {
+    const many = Array.from({ length: 35 }, (_, i) => meta('r' + i, '保留结果 ' + i, '阅读', []))
+    const firstPage = many.slice(0, 30).map((note) => ({ note, snippet: '', score: 10 }))
+    const onLoadMoreSearch = vi.fn()
+    const container = await mount({
+      notes: many,
+      query: '保留',
+      searchQuery: '保留',
+      searching: false,
+      searchHits: firstPage,
+      searchTotal: 35,
+      searchHasMore: true,
+      searchLoadingMore: false,
+      searchError: '请求超时',
+      onLoadMoreSearch
+    })
+    expect(container.querySelectorAll('.nm-note')).toHaveLength(30)
+    expect(container.textContent).toContain('加载更多失败：请求超时')
+    await act(async () => menuButton(container, '重试加载更多').click())
+    expect(onLoadMoreSearch).toHaveBeenCalledTimes(1)
+  })
 })

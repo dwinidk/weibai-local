@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   UpdateDownloadError,
+  classifyDownloadFailure,
+  cleanupOldUpdatePackages,
   cleanupPartialDownloads,
   downloadVerifiedFile,
   verifyDownloadedFile
@@ -256,5 +258,72 @@ describe('downloadVerifiedFile', () => {
       ok: false,
       reason: 'missing'
     })
+  })
+
+  it('等待响应头静默超时会中止下载，而不是永久卡在 downloading', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'weibai.exe')
+    const started = Date.now()
+    const error = await downloadVerifiedFile({
+      url: 'https://example.test/update.exe',
+      destination,
+      expectedSize: 4,
+      expectedSha256: 'a'.repeat(64),
+      idleTimeoutMs: 25,
+      fetchImpl: () => new Promise<Response>(() => undefined)
+    }).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(UpdateDownloadError)
+    expect((error as UpdateDownloadError).kind).toBe('timeout')
+    expect((error as Error).message).toContain('超时')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('响应体中途静默超时会中止读取并清理未完成分片', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'weibai.exe')
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]))
+      }
+    })
+    const started = Date.now()
+    const error = await downloadVerifiedFile({
+      url: 'https://example.test/update.exe',
+      destination,
+      expectedSize: 4,
+      expectedSha256: 'a'.repeat(64),
+      idleTimeoutMs: 25,
+      fetchImpl: async () =>
+        new Response(stream, { status: 200, headers: { 'content-length': '4' } })
+    }).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(UpdateDownloadError)
+    expect((error as UpdateDownloadError).kind).toBe('timeout')
+    expect((error as Error).message).toContain('超时')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect((await readdir(dir)).filter((name) => name.includes('.part-'))).toEqual([])
+  })
+
+  it('识别磁盘写满、权限与占用错误', () => {
+    expect(classifyDownloadFailure(Object.assign(new Error('full'), { code: 'ENOSPC' }))).toBe('disk-full')
+    expect(classifyDownloadFailure(Object.assign(new Error('denied'), { code: 'EACCES' }))).toBe('permission')
+    expect(classifyDownloadFailure(Object.assign(new Error('locked'), { code: 'EBUSY' }))).toBe('busy')
+    expect(classifyDownloadFailure(new DOMException('timeout', 'TimeoutError'))).toBe('timeout')
+  })
+
+  it('启动缓存清理移除已安装版本的安装包，保留更新候选与辅助文件', async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, 'weibai-0.1.0-win-x64-portable.exe'), 'old')
+    await writeFile(join(dir, 'weibai-0.2.0-win-x64-portable.exe'), 'current-installed')
+    await writeFile(join(dir, 'weibai-0.3.0-win-x64-portable.exe'), 'newer-cache')
+    await writeFile(join(dir, 'apply-update.ps1'), 'helper')
+    await writeFile(join(dir, 'keep.txt'), 'keep')
+    await expect(cleanupOldUpdatePackages(dir, '0.2.0')).resolves.toBe(2)
+    expect((await readdir(dir)).sort()).toEqual([
+      'apply-update.ps1',
+      'keep.txt',
+      'weibai-0.3.0-win-x64-portable.exe'
+    ])
+    await expect(cleanupOldUpdatePackages(join(dir, 'missing'), '0.2.0')).resolves.toBe(0)
   })
 })

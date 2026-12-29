@@ -535,6 +535,13 @@
 .cs-filter-btn__count { margin-left: 4px; font-family: var(--font-mono); font-size: 12px; font-weight: 500; }
 
 .cs-list { overflow: hidden; }
+.cs-list-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 16px;
+  border-top: 1px solid var(--cs-border);
+}
+.cs-list-more .cs-btn { width: 100%; }
 
 .cs-row {
   display: grid;

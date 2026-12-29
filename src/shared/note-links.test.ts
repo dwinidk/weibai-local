@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   contextAround,
+  createWikilinkResolver,
   findUnlinkedMentions,
   parseWikilinks,
   resolveWikilink,
@@ -120,5 +121,127 @@ describe('wikilinkTargetAtOffset', () => {
     expect(wikilinkTargetAtOffset(text, text.indexOf('图片'))).toBe('folder/图片.png')
     expect(wikilinkTargetAtOffset(text, text.indexOf('后'))).toBeNull()
     expect(wikilinkTargetAtOffset('[[#仅本文]]', 3)).toBe('')
+  })
+})
+
+
+describe('createWikilinkResolver', () => {
+  // 保留旧实现作为测试参照：同样的优先级、同目录偏好与稳定排序，但每次逐条遍历全部候选。
+  function referenceResolve(
+    rawTarget: string,
+    notes: readonly WikiResolvableNote[],
+    source?: { id: string; folder: string }
+  ): WikiResolvableNote | null {
+    const normalize = (raw: string): string =>
+      raw
+        .normalize('NFC')
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .replace(/^\/+/, '')
+        .replace(/\/+/g, '/')
+        .replace(/\.md$/i, '')
+        .replace(/\/+$/, '')
+    const pickBest = (candidates: WikiResolvableNote[]): WikiResolvableNote =>
+      [...candidates].sort((a, b) => {
+        if (source) {
+          const sameA = a.folder === source.folder ? 0 : 1
+          const sameB = b.folder === source.folder ? 0 : 1
+          if (sameA !== sameB) return sameA - sameB
+        }
+        if (a.file.length !== b.file.length) return a.file.length - b.file.length
+        const byFile = a.file.localeCompare(b.file, 'zh-CN')
+        if (byFile !== 0) return byFile
+        return a.id.localeCompare(b.id)
+      })[0]!
+    const target = normalize(rawTarget)
+    if (!target) {
+      if (!source) return null
+      return notes.find((note) => note.id === source.id) ?? null
+    }
+    const lower = target.toLowerCase()
+    const tiers: WikiResolvableNote[][] = []
+    if (target.includes('/')) {
+      tiers.push(notes.filter((note) => normalize(note.file).toLowerCase() === lower))
+    }
+    tiers.push(
+      notes.filter((note) => note.title.normalize('NFC').trim().toLowerCase() === lower),
+      notes.filter((note) => {
+        const base = note.file.replace(/\\/g, '/').split('/').pop() ?? note.file
+        return normalize(base).toLowerCase() === lower
+      }),
+      notes.filter((note) =>
+        note.aliases.some((alias) => alias.normalize('NFC').trim().toLowerCase() === lower)
+      )
+    )
+    for (const candidates of tiers) {
+      if (candidates.length > 0) return pickBest(candidates)
+    }
+    return null
+  }
+
+  const notes: WikiResolvableNote[] = [
+    { id: 'a1', title: '同名', file: 'A/同名.md', folder: 'A', aliases: ['共享别名', 'alias-x'] },
+    { id: 'b1', title: '同名', file: 'B/同名.md', folder: 'B', aliases: ['共享别名'] },
+    { id: 'c1', title: '更长的文件名', file: 'A/名.md', folder: 'A', aliases: ['同名', '标题别名'] },
+    { id: 'd1', title: 'Café', file: '文档/Café.md', folder: '文档', aliases: ['☕', 'cafe'] },
+    { id: 'e1', title: 'Cafe\u0301', file: '文档/Cafe\u0301.md', folder: '文档', aliases: [] },
+    { id: 'f1', title: 'NotAFile', file: 'X/ActualStem.md', folder: 'X', aliases: ['ActualStem', 'path-alias'] },
+    { id: 'g1', title: 'Path Only', file: 'Deep/Path/Name.md', folder: 'Deep/Path', aliases: [] },
+    { id: 'h1', title: 'Upper Ext', file: 'Docs/Upper.md', folder: 'Docs', aliases: ['UpperAlias'] },
+    { id: 'i1', title: 'Dup', file: 'C/Dup.md', folder: 'C', aliases: ['dup-alias', 'dup-alias'] },
+    { id: 'j1', title: 'Dup', file: 'A/Dup.md', folder: 'A', aliases: [] },
+    { id: 'k1', title: 'Same Length', file: 'C/Same.md', folder: 'C', aliases: ['same-alias'] },
+    { id: 'l1', title: 'Same Length', file: 'A/Same.md', folder: 'A', aliases: [] }
+  ]
+  const targets = [
+    '',
+    '   ',
+    '同名',
+    ' 同名 ',
+    '同名.md',
+    'a/同名',
+    'A/同名.md',
+    './A/同名.md',
+    'A\\同名',
+    'B/同名.MD',
+    '共享别名',
+    '标题别名',
+    'cafe',
+    'café',
+    'CAFÉ',
+    'ActualStem',
+    'X/ActualStem',
+    'path-alias',
+    'Deep/Path/Name',
+    'Deep/Path/Name.md',
+    'Name',
+    'UpperAlias',
+    'dup-alias',
+    'Dup',
+    'same-alias',
+    'Same Length',
+    './不存在',
+    '不存在'
+  ]
+  const sources = [undefined, { id: 'z9', folder: 'B' }, { id: 'z9', folder: 'A' }, { id: 'c1', folder: 'A' }]
+
+  it('标题、文件名、显式路径、别名与同目录决策逐一与旧实现一致', () => {
+    const resolve = createWikilinkResolver(notes)
+    for (const target of targets) {
+      for (const source of sources) {
+        const expected = referenceResolve(target, notes, source)?.id ?? null
+        const actual = resolve(target, source)?.id ?? null
+        expect(actual, 'target=' + JSON.stringify(target) + ' source=' + JSON.stringify(source)).toBe(expected)
+        expect(resolveWikilink(target, notes, source)?.id ?? null).toBe(expected)
+      }
+    }
+  })
+
+  it('同一别名重复声明不会改变候选结果；空目标仍解析回来源笔记', () => {
+    const resolve = createWikilinkResolver(notes)
+    expect(resolve('dup-alias')).toMatchObject({ id: 'i1' })
+    expect(resolve('', { id: 'i1', folder: 'C' })).toMatchObject({ id: 'i1' })
+    expect(resolve('')).toBeNull()
   })
 })

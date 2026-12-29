@@ -535,6 +535,31 @@
 .nm-explorer__empty-title { color: var(--ne-ink); font-weight: 500; }
 .nm-explorer__empty-desc { font-family: var(--font-mono); font-size: 11px; word-break: break-word; }
 .nm-explorer__empty-clear { min-height: 36px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--ne-ink); font-size: 13px; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.nm-explorer__search-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 4px 4px;
+  border-top: 1px solid var(--ne-line);
+  color: var(--ne-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.nm-explorer__search-foot > span { min-width: 0; overflow-wrap: anywhere; }
+.nm-explorer__search-more {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--ne-line);
+  border-radius: 6px;
+  background: var(--notes-elevated);
+  color: var(--ne-ink);
+  font-size: 12px;
+}
+.nm-explorer__search-more:hover:not(:disabled) { background: var(--ne-hover); }
+.nm-explorer__search-error .nm-explorer__empty-title { color: var(--ne-danger); }
 
 /* 工作区设置弹窗 */
 .nm-settings-dialog {

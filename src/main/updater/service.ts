@@ -6,21 +6,32 @@ import {
   UPDATE_LATEST_METADATA_URL,
   isNewerVersion,
   normalizeVersion,
+  type UpdateErrorKind,
   type UpdateRestartResult,
   type UpdateState
 } from '../../shared/update'
-import { cleanupPartialDownloads, downloadVerifiedFile, verifyDownloadedFile } from './download'
+import {
+  classifyDownloadFailure,
+  cleanupOldUpdatePackages,
+  cleanupPartialDownloads,
+  downloadVerifiedFile,
+  verifyDownloadedFile
+} from './download'
 import {
   preparePortableSwap,
   type InstallTarget,
   type PreparePortableSwapOptions
 } from './installer'
 import {
+  UpdateFailure,
   fetchLatestRelease,
   updateErrorMessage,
   type FetchLike,
   type LatestRelease
 } from './release'
+
+const DEFAULT_UPDATE_MAX_BACKOFF_MS = 24 * 60 * 60 * 1000
+const DEFAULT_UPDATE_CHECK_JITTER = 0.2
 
 export interface BeforeInstallResult {
   ok: boolean
@@ -39,7 +50,14 @@ export interface UpdateServiceOptions {
   autoDownload?: boolean
   autoCheckDelayMs?: number
   autoCheckIntervalMs?: number
+  /** 连续检查失败时的最大退避间隔；默认至少为 24 小时。 */
+  autoCheckMaxBackoffMs?: number
+  /** 0–1 的随机抖动比例；默认 ±20%，避免所有设备在同一秒请求更新源。 */
+  autoCheckJitter?: number
+  random?: () => number
   checkTimeoutMs?: number
+  /** 下载等待响应头/相邻数据块的最大静默时间；默认由 downloadVerifiedFile 使用 60 秒。 */
+  downloadIdleTimeoutMs?: number
   justUpdatedFrom?: string | null
   beforeInstall?: () => Promise<BeforeInstallResult>
   pid?: number
@@ -50,6 +68,11 @@ export interface UpdateServiceOptions {
 
 type UpdateListener = (state: UpdateState) => void
 
+function classifyCheckFailure(error: unknown): UpdateErrorKind {
+  if (error instanceof UpdateFailure) return error.kind
+  return classifyDownloadFailure(error)
+}
+
 export class UpdateService {
   private current: UpdateState
   private latest: LatestRelease | null = null
@@ -59,17 +82,22 @@ export class UpdateService {
   private checkAbort: AbortController | null = null
   private downloadAbort: AbortController | null = null
   private initialTimer: ReturnType<typeof setTimeout> | null = null
-  private intervalTimer: ReturnType<typeof setInterval> | null = null
+  private autoTimer: ReturnType<typeof setTimeout> | null = null
   private quitTimer: ReturnType<typeof setTimeout> | null = null
   private started = false
   private restarting = false
   private disposed = false
   private readonly listeners = new Set<UpdateListener>()
   private readonly now: () => number
+  private readonly random: () => number
+  private autoBackoffMs = 0
+  private nextAutoCheckAt = Number.POSITIVE_INFINITY
 
   constructor(private readonly options: UpdateServiceOptions) {
     const currentVersion = normalizeVersion(options.currentVersion) ?? options.currentVersion
     this.now = options.now ?? (() => Date.now())
+    this.random = options.random ?? Math.random
+    this.autoBackoffMs = Math.max(0, options.autoCheckIntervalMs ?? UPDATE_CHECK_INTERVAL_MS)
     this.current = {
       status: 'idle',
       installMode: options.target.mode,
@@ -87,6 +115,7 @@ export class UpdateService {
       checkedAt: null,
       error: null,
       errorStage: null,
+      errorKind: null,
       canCheck: true,
       canInstall: false,
       justUpdatedFrom: options.justUpdatedFrom ?? null
@@ -107,27 +136,59 @@ export class UpdateService {
   start(): void {
     if (this.started || this.disposed) return
     this.started = true
-    void cleanupPartialDownloads(this.options.updatesDir)
-      .then((removed) => {
-        if (removed > 0) console.log(`[updates] 已清理 ${removed} 个未完成的下载临时文件`)
+    void Promise.all([
+      cleanupPartialDownloads(this.options.updatesDir),
+      cleanupOldUpdatePackages(this.options.updatesDir, this.current.currentVersion)
+    ])
+      .then(([partials, obsolete]) => {
+        if (partials > 0) console.log(`[updates] 已清理 ${partials} 个未完成的下载临时文件`)
+        if (obsolete > 0) console.log(`[updates] 已清理 ${obsolete} 个旧版本更新包`)
       })
       .catch(() => undefined)
-    if (this.options.autoCheck === false || this.current.installMode !== 'portable') return
+    if (this.options.autoCheck === false || this.current.installMode !== 'portable') {
+      this.nextAutoCheckAt = Number.POSITIVE_INFINITY
+      return
+    }
 
-    const delay = this.options.autoCheckDelayMs ?? UPDATE_INITIAL_DELAY_MS
+    const interval = Math.max(0, this.options.autoCheckIntervalMs ?? UPDATE_CHECK_INTERVAL_MS)
+    this.autoBackoffMs = interval
+    const delay = Math.max(0, this.options.autoCheckDelayMs ?? UPDATE_INITIAL_DELAY_MS)
+    this.nextAutoCheckAt = this.now() + delay
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null
       void this.autoCheck()
-    }, Math.max(0, delay))
+    }, delay)
     this.initialTimer.unref?.()
+  }
 
-    const interval = this.options.autoCheckIntervalMs ?? UPDATE_CHECK_INTERVAL_MS
-    if (interval > 0) {
-      this.intervalTimer = setInterval(() => {
-        void this.autoCheck()
-      }, interval)
-      this.intervalTimer.unref?.()
+  /**
+   * 系统从休眠恢复或窗口重新获得焦点时调用：只有到达下一次检查时间才真正联网。
+   * 这样长时间挂着应用也会在有网络时补检，而不会每次切窗都请求 GitHub。
+   */
+  async checkIfDue(): Promise<UpdateState> {
+    if (
+      this.disposed ||
+      this.options.autoCheck === false ||
+      this.current.installMode !== 'portable' ||
+      this.now() < this.nextAutoCheckAt ||
+      this.checkTask ||
+      this.downloadTask
+    ) {
+      return this.getState()
     }
+    if (this.autoTimer) {
+      clearTimeout(this.autoTimer)
+      this.autoTimer = null
+    }
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer)
+      this.initialTimer = null
+    }
+    const state = await this.checkForUpdates()
+    if (!this.disposed) {
+      this.scheduleNextAutoCheck(state.status === 'error' && state.errorStage === 'check')
+    }
+    return state
   }
 
   async checkForUpdates(): Promise<UpdateState> {
@@ -156,7 +217,8 @@ export class UpdateService {
       progress: 0,
       downloadedBytes: 0,
       error: null,
-      errorStage: null
+      errorStage: null,
+      errorKind: null
     })
     this.startDownload(this.latest)
     return this.getState()
@@ -208,7 +270,7 @@ export class UpdateService {
         launcherPid: this.options.launcherPid,
         spawnImpl: this.options.spawnImpl
       })
-      this.update({ status: 'installing', error: null, errorStage: null })
+      this.update({ status: 'installing', error: null, errorStage: null, errorKind: null })
       this.quitTimer = setTimeout(() => {
         this.quitTimer = null
         this.options.quit()
@@ -231,9 +293,9 @@ export class UpdateService {
       clearTimeout(this.initialTimer)
       this.initialTimer = null
     }
-    if (this.intervalTimer) {
-      clearInterval(this.intervalTimer)
-      this.intervalTimer = null
+    if (this.autoTimer) {
+      clearTimeout(this.autoTimer)
+      this.autoTimer = null
     }
     if (this.quitTimer) {
       clearTimeout(this.quitTimer)
@@ -270,10 +332,51 @@ export class UpdateService {
     if (this.disposed) return
     const status = this.current.status
     if (status === 'checking' || status === 'downloading' || status === 'ready' || status === 'installing') {
+      this.scheduleNextAutoCheck(false)
       return
     }
-    if (status === 'available' && this.current.installMode !== 'portable') return
-    await this.checkForUpdates()
+    if (status === 'available' && this.current.installMode !== 'portable') {
+      this.scheduleNextAutoCheck(false)
+      return
+    }
+    let failed = false
+    try {
+      const state = await this.checkForUpdates()
+      failed = state.status === 'error' && state.errorStage === 'check'
+    } catch {
+      failed = true
+    }
+    this.scheduleNextAutoCheck(failed)
+  }
+
+  /** 以上一次完成时间而非固定墙钟点调度；检查失败指数退避，成功恢复标准间隔。 */
+  private scheduleNextAutoCheck(failed: boolean): void {
+    if (this.disposed) return
+    if (this.autoTimer) {
+      clearTimeout(this.autoTimer)
+      this.autoTimer = null
+    }
+    const interval = Math.max(0, this.options.autoCheckIntervalMs ?? UPDATE_CHECK_INTERVAL_MS)
+    if (interval <= 0) {
+      this.nextAutoCheckAt = Number.POSITIVE_INFINITY
+      return
+    }
+    const maxBackoff = Math.max(
+      interval,
+      this.options.autoCheckMaxBackoffMs ?? Math.max(interval, DEFAULT_UPDATE_MAX_BACKOFF_MS)
+    )
+    const previous = this.autoBackoffMs > 0 ? this.autoBackoffMs : interval
+    this.autoBackoffMs = failed ? Math.min(maxBackoff, previous * 2) : interval
+    const jitter = Math.min(1, Math.max(0, this.options.autoCheckJitter ?? DEFAULT_UPDATE_CHECK_JITTER))
+    const lower = Math.max(1000, this.autoBackoffMs * (1 - jitter))
+    const upper = Math.max(lower, Math.min(maxBackoff, this.autoBackoffMs * (1 + jitter)))
+    const delay = Math.round(lower + (upper - lower) * this.random())
+    this.nextAutoCheckAt = this.now() + delay
+    this.autoTimer = setTimeout(() => {
+      this.autoTimer = null
+      void this.autoCheck()
+    }, delay)
+    this.autoTimer.unref?.()
   }
 
   private startCheck(): Promise<UpdateState> {
@@ -289,7 +392,7 @@ export class UpdateService {
   }
 
   private async performCheck(signal: AbortSignal): Promise<UpdateState> {
-    this.update({ status: 'checking', error: null, errorStage: null })
+    this.update({ status: 'checking', error: null, errorStage: null, errorKind: null })
     try {
       const release = await fetchLatestRelease({
         fetchImpl: this.options.fetchImpl,
@@ -312,6 +415,7 @@ export class UpdateService {
         checkedAt,
         error: null,
         errorStage: null,
+        errorKind: null,
         downloadedBytes: 0,
         progress: null
       }
@@ -335,6 +439,7 @@ export class UpdateService {
         status: 'error',
         error: updateErrorMessage(err, '检查更新失败，请稍后重试'),
         errorStage: 'check',
+        errorKind: classifyCheckFailure(err),
         checkedAt: this.now(),
         progress: null
       })
@@ -374,7 +479,8 @@ export class UpdateService {
           progress: 100,
           downloadedBytes: expectedSize,
           error: null,
-          errorStage: null
+          errorStage: null,
+          errorKind: null
         })
         return
       }
@@ -384,7 +490,8 @@ export class UpdateService {
         progress: 0,
         downloadedBytes: 0,
         error: null,
-        errorStage: null
+        errorStage: null,
+        errorKind: null
       })
       let lastProgressAt = Number.NEGATIVE_INFINITY
       await downloadVerifiedFile({
@@ -393,6 +500,7 @@ export class UpdateService {
         expectedSize,
         expectedSha256,
         signal,
+        idleTimeoutMs: this.options.downloadIdleTimeoutMs,
         fetchImpl: this.options.fetchImpl,
         onProgress: (received, total) => {
           if (this.disposed || signal.aborted) return
@@ -410,7 +518,8 @@ export class UpdateService {
         progress: 100,
         downloadedBytes: expectedSize,
         error: null,
-        errorStage: null
+        errorStage: null,
+        errorKind: null
       })
     } catch (err) {
       if (this.disposed || signal.aborted) return
@@ -418,6 +527,7 @@ export class UpdateService {
         status: 'error',
         error: updateErrorMessage(err, '下载更新失败，请检查网络和磁盘空间后重试'),
         errorStage: 'download',
+        errorKind: classifyDownloadFailure(err),
         progress: null
       })
     }
