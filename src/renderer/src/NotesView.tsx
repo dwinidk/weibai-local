@@ -1,9 +1,12 @@
-import { useDeferredValue, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { ChevronRightIcon, CloseIcon, NoteIcon, PlusIcon, SearchIcon } from './icons'
-
-/** 磁贴内的笔记卡片只列出最近更新的几条，完整列表交给独立笔记窗口。 */
-const LATEST_NOTE_LIMIT = 5
+import {
+  fitNotePreviewCount,
+  NOTE_PREVIEW_FALLBACK_MORE_HEIGHT,
+  NOTE_PREVIEW_MAX
+} from './note-preview-fit'
+import type { NoteMeta } from '../../shared/notes'
 import { useNotes } from './useNotes'
 
 interface NotesViewProps {
@@ -18,7 +21,8 @@ export default function NotesView({ active, onOpenNote, onCreate, onOpenAll }: N
   const { data, loading, error } = useNotes(active)
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
-  const notes = data?.notes ?? []
+  // 数据尚未加载时也保持空数组引用稳定，避免布局测量被无意义地反复触发。
+  const notes = useMemo(() => data?.notes ?? [], [data?.notes])
   const deferredQuery = useDeferredValue(query)
   const keyword = deferredQuery.trim().toLowerCase()
   const searchable = useMemo(
@@ -38,7 +42,97 @@ export default function NotesView({ active, onOpenNote, onCreate, onOpenAll }: N
     () => [...filtered].sort((a, b) => b.updatedAt - a.updatedAt),
     [filtered]
   )
-  const visibleNotes = ordered.slice(0, LATEST_NOTE_LIMIT)
+  // 不写死条数：按列表容器真实可用高度动态决定这一页展示多少条。
+  // 初始先按上限渲染候选行；useLayoutEffect 在绘制前量取真实行高并裁剪到刚好铺满一页。
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const rowHeightCacheRef = useRef<number[]>([])
+  const moreRowHeightRef = useRef(NOTE_PREVIEW_FALLBACK_MORE_HEIGHT)
+  const cacheWidthRef = useRef<number | null>(null)
+  const lastViewportRef = useRef({ width: -1, height: -1 })
+  const [layoutVersion, setLayoutVersion] = useState(0)
+  const [fitState, setFitState] = useState<{ list: NoteMeta[]; count: number }>({
+    list: ordered,
+    count: NOTE_PREVIEW_MAX
+  })
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    lastViewportRef.current = { width: scroller.clientWidth, height: scroller.clientHeight }
+    const syncViewport = () => {
+      const element = scrollRef.current
+      if (!element) return
+      const width = element.clientWidth
+      const height = element.clientHeight
+      const previous = lastViewportRef.current
+      if (Math.abs(previous.width - width) < 0.5 && Math.abs(previous.height - height) < 0.5) {
+        return
+      }
+      lastViewportRef.current = { width, height }
+      setLayoutVersion((value) => value + 1)
+    }
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(syncViewport)
+      observer.observe(scroller)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize', syncViewport)
+    return () => window.removeEventListener('resize', syncViewport)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!active) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const listChanged = fitState.list !== ordered
+    if (listChanged) {
+      rowHeightCacheRef.current = []
+      moreRowHeightRef.current = NOTE_PREVIEW_FALLBACK_MORE_HEIGHT
+    }
+    const width = scroller.clientWidth
+    if (cacheWidthRef.current !== width) {
+      cacheWidthRef.current = width
+      rowHeightCacheRef.current = []
+      moreRowHeightRef.current = NOTE_PREVIEW_FALLBACK_MORE_HEIGHT
+    }
+    const style = window.getComputedStyle(scroller)
+    const paddingTop = Number.parseFloat(style.paddingTop) || 0
+    const paddingBottom = Number.parseFloat(style.paddingBottom) || 0
+    const availableHeight = scroller.clientHeight - paddingTop - paddingBottom
+    if (!(availableHeight > 0)) return
+
+    let measuredAny = false
+    const rowElements = scroller.querySelectorAll<HTMLElement>('.note-cards > li[data-note-row]')
+    rowElements.forEach((element) => {
+      const index = Number(element.dataset.noteRow)
+      if (!Number.isInteger(index) || index < 0 || index >= NOTE_PREVIEW_MAX) return
+      const height = element.getBoundingClientRect().height
+      if (Number.isFinite(height) && height > 0) {
+        rowHeightCacheRef.current[index] = height
+        measuredAny = true
+      }
+    })
+    const moreRow = scroller.querySelector<HTMLElement>('.note-more-row')
+    if (moreRow) {
+      const height = moreRow.getBoundingClientRect().height
+      if (Number.isFinite(height) && height > 0) moreRowHeightRef.current = height
+    }
+    if (!measuredAny) return
+
+    const nextCount = fitNotePreviewCount({
+      totalNotes: ordered.length,
+      availableHeight,
+      rowHeights: rowHeightCacheRef.current,
+      moreRowHeight: moreRowHeightRef.current
+    })
+    if (fitState.list !== ordered || fitState.count !== nextCount) {
+      setFitState({ list: ordered, count: nextCount })
+    }
+  }, [active, fitState, layoutVersion, ordered])
+
+  const candidateLimit =
+    fitState.list === ordered ? Math.min(fitState.count, NOTE_PREVIEW_MAX) : NOTE_PREVIEW_MAX
+  const visibleNotes = ordered.slice(0, Math.min(candidateLimit, ordered.length))
   const hiddenCount = Math.max(0, ordered.length - visibleNotes.length)
 
   return (
@@ -73,7 +167,10 @@ export default function NotesView({ active, onOpenNote, onCreate, onOpenAll }: N
         ) : null}
       </div>
 
-      <div className="notes-view__scroll note-scrollbar note-scrollbar--list">
+      <div
+        ref={scrollRef}
+        className="notes-view__scroll note-scrollbar note-scrollbar--list"
+      >
         {error ? (
           <>
             <p className="empty__title">笔记读取失败</p>
@@ -97,8 +194,8 @@ export default function NotesView({ active, onOpenNote, onCreate, onOpenAll }: N
           <p className="empty__hint">没有匹配的笔记</p>
         ) : (
           <ul className="note-cards">
-            {visibleNotes.map((note) => (
-              <li key={note.id}>
+            {visibleNotes.map((note, index) => (
+              <li key={note.id} data-note-row={index}>
                 <button
                   type="button"
                   className="note-card"

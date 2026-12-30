@@ -6199,6 +6199,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  /* 始终预留滚动条槽位，避免“内容刚好放满”时因滚动条出现/消失导致宽度和行高来回抖动。 */
+  scrollbar-gutter: stable;
   margin: 0 -8px;
   padding: 8px 8px 20px;
 }
@@ -6207,11 +6209,6 @@ button:disabled {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.note-cards > li {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 78px;
 }
 
 .note-cards > li + li {
@@ -6336,10 +6333,6 @@ button:disabled {
 .note-card__thumb--empty .icon {
   width: 16px;
   height: 16px;
-}
-
-.note-cards > li.note-more-row {
-  content-visibility: visible;
 }
 
 .note-more {
@@ -6632,6 +6625,8 @@ button:disabled {
 
 .nm-main {
   --notes-gutter: clamp(24px, 3vw, 56px);
+  /* 正文栏随视口平滑伸展，宽屏封顶以避免行长失控；窄窗口仍由主区实际可用宽度约束。 */
+  --notes-reading-width: clamp(720px, 62vw, 1520px);
 
   display: flex;
   flex-direction: column;
@@ -6647,7 +6642,7 @@ button:disabled {
 
 .nm-doc-head__inner {
   width: 100%;
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto;
 }
 
@@ -6879,7 +6874,7 @@ button:disabled {
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto;
 }
 
@@ -7280,7 +7275,7 @@ button:disabled {
 .note-editor__lite-bar {
   flex: none;
   width: 100%;
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto;
   padding: 8px 12px;
   display: flex;
@@ -7319,7 +7314,7 @@ button:disabled {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto;
   padding: 4px 0 80px;
   border: 0;
@@ -7354,7 +7349,7 @@ button:disabled {
 .note-editor__content {
   flex: 1;
   width: 100%;
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto;
   outline: 0;
   color: var(--notes-ink);

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const css = readFileSync(join(here, 'notes-reading.css'), 'utf8')
+const stylesCss = readFileSync(join(here, 'styles.css'), 'utf8')
 const colorLines = css.split('\n').filter((line) => /#[0-9a-fA-F]{3,8}\b|\brgba?\(/.test(line))
 const nonTokenColorLines = colorLines.filter((line) => !/^\s*--reading-[a-z0-9-]+:/.test(line))
 
@@ -36,11 +37,11 @@ describe('notes reading design stylesheet', () => {
     expect(existsSync(join(here, 'assets/fonts/IBM-PLEX-MONO-OFL.txt'))).toBe(true)
   })
 
-  it('正文 17px / 无单位行高 29px、段后 14px、正文净宽 700px、标题 32px', () => {
+  it('正文 17px / 无单位行高 29px、段后 14px、正文栏使用随视口伸缩的宽度、标题 32px', () => {
     expect(css).toContain('font-size: 17px;')
     expect(css).toContain('line-height: 1.7059;')
     expect(css).toContain('margin: 0 0 14px;')
-    expect(css).toContain('max-width: 700px;')
+    expect(css).toContain('max-width: var(--notes-reading-width, 700px);')
     expect(css).toContain('font-size: 32px;')
     expect(css).toContain('letter-spacing: normal;')
     expect(css).toContain('overflow-wrap: anywhere;')
@@ -78,10 +79,20 @@ describe('notes reading design stylesheet', () => {
     expect(css).not.toContain('.nm-sidebar')
     expect(css).not.toContain('.nm-list')
   })
-  it('阅读提示条与 700px 正文同宽并居中，不铺满整个主区', () => {
+  it('阅读栏随视口平滑伸展并封顶，标题、正文、提示条与页脚共用同一宽度', () => {
+    expect(stylesCss).toContain('--notes-reading-width: clamp(720px, 62vw, 1520px);')
+    expect(stylesCss).not.toContain('max-width: 700px;')
+    expect(css).not.toContain('max-width: 700px;')
+    // styles.css：标题区、页脚、源码工具条、源码输入区、编辑器正文共 5 处。
+    expect(stylesCss.match(/max-width: var\(--notes-reading-width, 700px\);/g)).toHaveLength(5)
+    // notes-reading.css：阅读态正文与保存提示条共 2 处。
+    expect(css.match(/max-width: var\(--notes-reading-width, 700px\);/g)).toHaveLength(2)
+  })
+
+  it('阅读提示条与响应式正文栏同宽并居中，不铺满整个主区', () => {
     const rule = /\.notes-manager \.nm-banner \{([^}]*)\}/.exec(css)?.[1] ?? ''
     expect(rule).toContain('width: calc(100% - 2 * var(--notes-gutter));')
-    expect(rule).toContain('max-width: 700px;')
+    expect(rule).toContain('max-width: var(--notes-reading-width, 700px);')
     expect(rule).toContain('margin: 0 auto 8px;')
   })
 })

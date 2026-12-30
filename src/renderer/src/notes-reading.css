@@ -206,10 +206,10 @@
   color: var(--reading-ink);
 }
 
-/* ── 外部文件与保存提示条：与 700px 正文栏同宽并居中，不铺满整个主区 ── */
+/* ── 外部文件与保存提示条：与响应式正文栏同宽并居中，不铺满整个主区 ── */
 .notes-manager .nm-banner {
   width: calc(100% - 2 * var(--notes-gutter));
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   margin: 0 auto 8px;
 }
 
@@ -308,7 +308,7 @@
 
 /* ── 正文：17 / 29px，左对齐，段后 14px ── */
 .notes-manager .note-editor__content {
-  max-width: 700px;
+  max-width: var(--notes-reading-width, 700px);
   color: var(--reading-body);
   font-family: var(--font-body);
   font-size: 17px;
