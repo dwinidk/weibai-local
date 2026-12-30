@@ -1,16 +1,17 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ChildProcess, spawn } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildApplyUpdateScript,
   buildUpdateLauncherScript,
   encodeWscriptSource,
   preparePortableSwap,
-  resolveInstallTarget
+  resolveInstallTarget,
+  wrapCommandForCmdRelay
 } from './installer'
 
 const dirs: string[] = []
@@ -112,19 +113,109 @@ describe('buildApplyUpdateScript', () => {
 })
 
 describe('WScript launcher', () => {
-  it('生成隐藏运行 PowerShell 的 VBScript，并按 UTF-16LE BOM 编码', () => {
-    const script = buildUpdateLauncherScript(
+  it('生成经 cmd.exe /d /s /c 中转、带启动错误日志的 VBScript，并按 UTF-16LE BOM 编码', () => {
+    const powershellCommand =
       '"C:\\Program Files\\PowerShell.exe" -File "C:\\a\\b.ps1"'
-    )
-    expect(script).toContain(
-      'sh.Run """C:\\Program Files\\PowerShell.exe"" -File ""C:\\a\\b.ps1""", 0, False'
-    )
+    expect(wrapCommandForCmdRelay(powershellCommand)).toBe(`"${powershellCommand}"`)
+    expect(() => wrapCommandForCmdRelay('   ')).toThrow('为空')
+    expect(() => wrapCommandForCmdRelay('bad\nline')).toThrow('换行符')
+
+    const commandLine = `"C:\\Windows\\System32\\cmd.exe" /d /s /c ${wrapCommandForCmdRelay(powershellCommand)}`
+    const launchLogPath = 'C:\\updates\\launch-update.log'
+    const script = buildUpdateLauncherScript(commandLine, launchLogPath)
+    const escaped = commandLine.replace(/"/g, '""')
+    expect(script).toContain(`  rc = sh.Run("${escaped}", 0, False)`)
+    expect(script).toContain('On Error Resume Next')
     expect(script).toContain('CreateObject("WScript.Shell")')
+    expect(script).toContain('CreateObject("Scripting.FileSystemObject")')
+    expect(script).toContain('CreateTextFile("C:\\updates\\launch-update.log", True)')
+    expect(script).toContain('update launcher failed: rc=')
     const encoded = encodeWscriptSource(script)
     expect([...encoded.subarray(0, 2)]).toEqual([0xff, 0xfe])
     expect(encoded.subarray(2).toString('utf16le')).toBe(script)
     expect(() => buildUpdateLauncherScript('bad\nline')).toThrow('换行符')
+    expect(() => buildUpdateLauncherScript('ok', 'bad\nlog')).toThrow('换行符')
   })
+
+  it('启动命令失败时 VBScript 会把错误写入 launch-update.log', async () => {
+    if (process.platform !== 'win32') return
+    const dir = await tempDir()
+    const launcherPath = join(dir, 'launch-update.vbs')
+    const launchLogPath = join(dir, 'launch-update.log')
+    await writeFile(
+      launcherPath,
+      encodeWscriptSource(
+        buildUpdateLauncherScript('"C:\\__weibai_missing_update_cmd__.exe"', launchLogPath)
+      )
+    )
+    const child = spawn('C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', launcherPath], {
+      windowsHide: true,
+      stdio: 'ignore'
+    })
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      child.once('error', rejectPromise)
+      child.once('exit', () => resolvePromise())
+    })
+    let launchLog = ''
+    for (let i = 0; i < 50; i += 1) {
+      try {
+        launchLog = await readFile(launchLogPath, 'utf8')
+        if (launchLog.includes('update launcher failed:')) break
+      } catch {
+        // 启动器正在写日志，继续等待。
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+    }
+    expect(launchLog).toContain('update launcher failed:')
+  }, 10_000)
+
+  it('Windows 下经 wscript → cmd /d /s /c 可启动含空格和中文路径的 PowerShell 脚本', async () => {
+    if (process.platform !== 'win32') return
+    const dir = await mkdtemp(join(tmpdir(), 'weibai-update-launch-'))
+    dirs.push(dir)
+    const spacedDir = join(dir, '更新 & 测试 (x)')
+    await mkdir(spacedDir, { recursive: true })
+    const scriptPath = join(spacedDir, 'probe.ps1')
+    const outputPath = join(spacedDir, 'helper-ready.log')
+    const launchLogPath = join(dir, 'launch-update.log')
+    const launcherPath = join(dir, 'launch-update.vbs')
+    await writeFile(
+      scriptPath,
+      [
+        'param([string]$Out)',
+        "Set-Content -LiteralPath $Out -Value 'helper started run=probe' -Encoding UTF8"
+      ].join('\r\n'),
+      'utf8'
+    )
+    const systemRoot = process.env.SystemRoot ?? 'C:\\Windows'
+    const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const cmd = join(systemRoot, 'System32', 'cmd.exe')
+    const powershellCommand = `"${powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${scriptPath}" -Out "${outputPath}"`
+    const commandLine = `"${cmd}" /d /s /c ${wrapCommandForCmdRelay(powershellCommand)}`
+    await writeFile(
+      launcherPath,
+      encodeWscriptSource(buildUpdateLauncherScript(commandLine, launchLogPath))
+    )
+    const child = spawn(join(systemRoot, 'System32', 'wscript.exe'), ['//B', '//Nologo', launcherPath], {
+      windowsHide: true,
+      stdio: 'ignore'
+    })
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      child.once('error', rejectPromise)
+      child.once('exit', () => resolvePromise())
+    })
+    let output = ''
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        output = await readFile(outputPath, 'utf8')
+        if (output.includes('helper started run=probe')) break
+      } catch {
+        // PowerShell 尚未写出结果，继续等待。
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+    }
+    expect(output).toContain('helper started run=probe')
+  }, 15_000)
 })
 
 describe('preparePortableSwap', () => {
@@ -143,7 +234,6 @@ describe('preparePortableSwap', () => {
     const targetPath = join(installDir, '未白-portable.exe')
     const downloadedPath = join(updatesDir, 'weibai-0.2.0.exe')
     const bytes = Buffer.from('new-portable-binary')
-    const { mkdir } = await import('node:fs/promises')
     await mkdir(installDir, { recursive: true })
     await mkdir(updatesDir, { recursive: true })
     await writeFile(targetPath, 'old-portable-binary')
@@ -173,12 +263,17 @@ describe('preparePortableSwap', () => {
     expect(result.launcherPath).toBe(join(updatesDir, 'launch-update.vbs'))
     expect(result.backupPath).toBe(`${targetPath}.bak`)
     expect(result.logPath).toBe(join(updatesDir, 'apply-update.log'))
+    expect(result.launchLogPath).toBe(join(updatesDir, 'launch-update.log'))
     const helper = await readFile(result.helperPath, 'utf8')
     expect(helper).toMatch(/^[\x00-\x7F]*$/)
     const launcherBytes = await readFile(result.launcherPath)
     expect([...launcherBytes.subarray(0, 2)]).toEqual([0xff, 0xfe])
     const launcher = launcherBytes.subarray(2).toString('utf16le')
-    expect(launcher).toContain('sh.Run ')
+    expect(launcher).toContain('sh.Run(')
+    expect(launcher).toContain('On Error Resume Next')
+    expect(launcher).toContain('cmd.exe')
+    expect(launcher).toContain('/d /s /c')
+    expect(launcher).toContain('launch-update.log')
     expect(launcher).toContain('powershell.exe')
     expect(launcher).toContain(result.helperPath)
     expect(launcher).toContain(targetPath)
@@ -203,6 +298,67 @@ describe('preparePortableSwap', () => {
     })
     expect(mock.children[0]!.unref).toHaveBeenCalledTimes(1)
   })
+
+  it('真实 launcher 经 cmd.exe 中转可启动完整替换参数中的辅助脚本', async () => {
+    if (process.platform !== 'win32') return
+    const { targetPath, downloadedPath, updatesDir, bytes } = await setup()
+    const mock = mockSpawn('spawn')
+    const result = await preparePortableSwap({
+      targetPath,
+      downloadedPath,
+      expectedSha256: sha256(bytes),
+      version: '0.2.0',
+      fromVersion: '0.1.0',
+      updatesDir,
+      pid: 4321,
+      launcherPid: 8765,
+      systemRoot: 'C:\\Windows',
+      spawnImpl: mock.impl
+    })
+    // 用探针脚本替换真实替换脚本：仍然由生产代码生成的 launcher/VBS 和完整参数启动。
+    await writeFile(
+      result.helperPath,
+      [
+        'param(',
+        '  [int]$WaitPid,',
+        '  [string]$Target,',
+        '  [string]$Staged,',
+        '  [string]$Backup,',
+        '  [int]$LauncherPid,',
+        '  [string]$RunId,',
+        '  [string]$AbortFile,',
+        '  [string]$LaunchArgs,',
+        '  [string]$LogPath',
+        ')',
+        "Set-Content -LiteralPath $LogPath -Value ('helper started run=' + $RunId + ' target=' + $Target + ' args=' + $LaunchArgs) -Encoding UTF8"
+      ].join('\r\n'),
+      'utf8'
+    )
+    const child = spawn('C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', result.launcherPath], {
+      cwd: updatesDir,
+      windowsHide: true,
+      stdio: 'ignore'
+    })
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      child.once('error', rejectPromise)
+      child.once('exit', () => resolvePromise())
+    })
+    let helperLog = ''
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        helperLog = await readFile(result.logPath, 'utf8')
+        if (helperLog.includes('helper started run=')) break
+      } catch {
+        // 辅助脚本尚未启动，继续等待。
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+    }
+    expect(helperLog).toContain('helper started run=')
+    expect(helperLog).toContain('target=' + targetPath)
+    expect(helperLog).toContain('--weibai-updated-from=0.1.0')
+    const launchLog = await readFile(result.launchLogPath, 'utf8').catch(() => null)
+    expect(launchLog).toBeNull()
+  }, 15_000)
 
   it('暂存副本哈希不符时中止，不启动替换进程', async () => {
     const { targetPath, downloadedPath, updatesDir } = await setup()

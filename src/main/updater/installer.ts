@@ -40,6 +40,7 @@ export interface PreparedPortableSwap {
   stagedPath: string
   backupPath: string
   logPath: string
+  launchLogPath: string
 }
 
 const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]+)?$/
@@ -212,7 +213,9 @@ export function buildApplyUpdateScript(): string {
 
 /**
  * Windows PowerShell 5.1 在 DETACHED_PROCESS 下会直接退出而不执行脚本；
- * 因此用 GUI 子系统的 wscript.exe 作为独立启动器，再由 WScript.Shell.Run 隐藏启动替换脚本。
+ * 因此用 GUI 子系统的 wscript.exe 作为独立启动器。部分终端安全策略会拦截
+ * WScript.Shell.Run 直接拉起 powershell.exe，所以命令再经 cmd.exe /d /s /c 中转。
+ * 启动失败时写入 launch-update.log，避免等待超时后没有任何诊断线索。
  * 启动器以 UTF-16LE + BOM 写入，确保中文安装路径不依赖系统代码页。
  */
 function quoteCommandArg(value: string): string {
@@ -220,14 +223,50 @@ function quoteCommandArg(value: string): string {
   return `"${value}"`
 }
 
-export function buildUpdateLauncherScript(commandLine: string): string {
+function escapeVbsLiteral(value: string): string {
+  if (/[\r\n]/.test(value)) throw new Error('更新启动器参数包含换行符')
+  return value.replace(/"/g, '""')
+}
+
+/**
+ * cmd.exe /S 会剥掉 /C 后命令首尾的一对引号；给整段 PowerShell 命令再套一层引号，
+ * 这样内部可执行文件与参数各自的引号会被保留，空格和中文路径都能正常传递。
+ */
+export function wrapCommandForCmdRelay(commandLine: string): string {
+  if (!commandLine.trim()) throw new Error('更新启动命令为空')
   if (/[\r\n]/.test(commandLine)) throw new Error('更新启动命令包含换行符')
-  const escaped = commandLine.replace(/"/g, '""')
+  return `"${commandLine}"`
+}
+
+export function buildUpdateLauncherScript(commandLine: string, launchLogPath = ''): string {
+  if (/[\r\n]/.test(commandLine)) throw new Error('更新启动命令包含换行符')
+  if (/[\r\n]/.test(launchLogPath)) throw new Error('更新启动日志路径包含换行符')
+  const escaped = escapeVbsLiteral(commandLine)
+  const escapedLogPath = escapeVbsLiteral(launchLogPath)
   return [
     'Option Explicit',
-    'Dim sh',
+    'On Error Resume Next',
+    'Dim sh, rc, errNumber, errDescription, fso, logFile',
+    'rc = 0',
     'Set sh = CreateObject("WScript.Shell")',
-    `sh.Run "${escaped}", 0, False`,
+    'If Err.Number = 0 Then',
+    `  rc = sh.Run("${escaped}", 0, False)`,
+    'End If',
+    'errNumber = Err.Number',
+    'errDescription = Err.Description',
+    'If errNumber <> 0 Or rc <> 0 Then',
+    '  Err.Clear',
+    '  Set fso = CreateObject("Scripting.FileSystemObject")',
+    '  If Err.Number = 0 Then',
+    `    If "${escapedLogPath}" <> "" Then`,
+    `      Set logFile = fso.CreateTextFile("${escapedLogPath}", True)`,
+    '      If Err.Number = 0 Then',
+    '        logFile.WriteLine "update launcher failed: rc=" & rc & " err=" & errNumber & " " & errDescription',
+    '        logFile.Close',
+    '      End If',
+    '    End If',
+    '  End If',
+    'End If',
     ''
   ].join('\r\n')
 }
@@ -296,9 +335,11 @@ export async function preparePortableSwap(
   const helperPath = join(options.updatesDir, 'apply-update.ps1')
   const launcherPath = join(options.updatesDir, 'launch-update.vbs')
   const logPath = join(options.updatesDir, 'apply-update.log')
+  const launchLogPath = join(options.updatesDir, 'launch-update.log')
   const abortPath = join(options.updatesDir, 'apply-update.abort')
   await mkdir(options.updatesDir, { recursive: true })
   await rm(abortPath, { force: true })
+  await rm(launchLogPath, { force: true }).catch(() => undefined)
   await rm(`${logPath}.prev`, { force: true }).catch(() => undefined)
   try {
     await rename(logPath, `${logPath}.prev`)
@@ -321,9 +362,14 @@ export async function preparePortableSwap(
   const systemRoot = options.systemRoot ?? process.env.SystemRoot ?? 'C:\\Windows'
   const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const wscript = join(systemRoot, 'System32', 'wscript.exe')
+  const cmd = join(systemRoot, 'System32', 'cmd.exe')
   if (!existsSync(wscript)) {
     await rm(stagedPath, { force: true }).catch(() => undefined)
     throw new Error('系统缺少 Windows Script Host（wscript.exe），无法启动更新程序')
+  }
+  if (!existsSync(cmd)) {
+    await rm(stagedPath, { force: true }).catch(() => undefined)
+    throw new Error('系统缺少命令解释器（cmd.exe），无法启动更新程序')
   }
 
   await writeFile(helperPath, buildApplyUpdateScript(), 'utf8')
@@ -334,7 +380,7 @@ export async function preparePortableSwap(
       ? options.launcherPid
       : 0
   const launchArgs = `--weibai-updated-from=${options.fromVersion}`
-  const commandLine = [
+  const powershellCommand = [
     quoteCommandArg(powershell),
     '-NoProfile',
     '-NonInteractive',
@@ -363,7 +409,17 @@ export async function preparePortableSwap(
     '-LogPath',
     quoteCommandArg(logPath)
   ].join(' ')
-  await writeFile(launcherPath, encodeWscriptSource(buildUpdateLauncherScript(commandLine)))
+  const commandLine = [
+    quoteCommandArg(cmd),
+    '/d',
+    '/s',
+    '/c',
+    wrapCommandForCmdRelay(powershellCommand)
+  ].join(' ')
+  await writeFile(
+    launcherPath,
+    encodeWscriptSource(buildUpdateLauncherScript(commandLine, launchLogPath))
+  )
 
   try {
     const child = spawnImpl(wscript, ['//B', '//Nologo', launcherPath], {
@@ -384,11 +440,21 @@ export async function preparePortableSwap(
     try {
       await waitForHelperStart(logPath, runId, 12_000)
     } catch {
+      let launcherDetail = ''
+      try {
+        const launchLog = await readFile(launchLogPath, 'utf8')
+        const firstLine = launchLog.split(/\r?\n/).find((line) => line.trim())
+        if (firstLine) launcherDetail = `；启动器报告：${firstLine.trim()}`
+      } catch {
+        // 启动器未写出日志时保持原有超时提示。
+      }
       await writeFile(abortPath, 'aborted\n', 'utf8').catch(() => undefined)
       await rm(stagedPath, { force: true }).catch(() => undefined)
-      throw new Error(`无法启动更新替换进程：辅助脚本未响应，请查看日志 ${logPath}`)
+      throw new Error(
+        `无法启动更新替换进程：辅助脚本未响应${launcherDetail}，请查看日志 ${logPath}`
+      )
     }
   }
 
-  return { helperPath, launcherPath, stagedPath, backupPath, logPath }
+  return { helperPath, launcherPath, stagedPath, backupPath, logPath, launchLogPath }
 }

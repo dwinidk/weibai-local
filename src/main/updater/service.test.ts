@@ -285,7 +285,8 @@ describe('UpdateService', () => {
       launcherPath: 'launch-update.vbs',
       stagedPath: 'staged.exe',
       backupPath: 'backup.exe',
-      logPath: 'apply-update.log'
+      logPath: 'apply-update.log',
+      launchLogPath: 'launch-update.log'
     }))
     const quit = vi.fn()
     const service = createService(dir, {
