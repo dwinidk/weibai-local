@@ -23,7 +23,11 @@ async function tempDir(): Promise<string> {
 }
 
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  await Promise.all(
+    dirs.splice(0).map((dir) =>
+      rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    )
+  )
 })
 
 function sha256(data: Uint8Array): string {
@@ -335,7 +339,8 @@ describe('preparePortableSwap', () => {
       'utf8'
     )
     const child = spawn('C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', result.launcherPath], {
-      cwd: updatesDir,
+      // 不让异步的 PowerShell 探针继承测试临时目录作为工作目录，避免清理时 EBUSY。
+      cwd: tmpdir(),
       windowsHide: true,
       stdio: 'ignore'
     })
