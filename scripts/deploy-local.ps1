@@ -87,6 +87,13 @@ if (-not $ShortcutOnly) {
   $srcLen = (Get-Item -LiteralPath $Source).Length
   $dstLen = (Get-Item -LiteralPath $target).Length
   if ($srcLen -ne $dstLen) { throw ('安装副本校验失败：长度 ' + $dstLen + ' 与产物 ' + $srcLen + ' 不一致') }
+
+  # 新安装副本已校验成功：清理更新器可能遗留的旧版回滚副本，安装目录只保留当前版本。
+  $legacyBackup = $target + '.bak'
+  if (Test-Path -LiteralPath $legacyBackup -PathType Leaf) {
+    try { Remove-Item -LiteralPath $legacyBackup -Force -ErrorAction Stop }
+    catch { Write-Warning ('旧版回滚副本暂未清理：' + $_.Exception.Message) }
+  }
 }
 
 if (-not (Test-Path -LiteralPath $target)) { throw ('找不到已安装的未白：' + $target) }

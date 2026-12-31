@@ -28,6 +28,7 @@ import '@milkdown/kit/prose/gapcursor/style/gapcursor.css'
 import { wikilinkTargetAtOffset } from '../../shared/note-links'
 import { isDuplicateLeadingTitle } from './note-reading'
 import { createMilkdownClipboardHandlers } from './milkdown-clipboard'
+import { createTableScrollView } from './note-table-view'
 
 interface NoteEditorProps {
   noteId: string
@@ -97,7 +98,9 @@ function EditorSurface({
           attributes: { class: 'note-editor__content', spellcheck: 'true' },
           nodeViews: {
             ...prev.nodeViews,
-            image: (node, view) => createLazyImageView(node, view)
+            image: (node, view) => createLazyImageView(node, view),
+            // 表格不换 schema，只包一层横向滚动容器；宽表不撑破阅读栏。
+            table: (node) => createTableScrollView(node)
           },
           handlePaste: clipboardHandlers.handlePaste,
           handleDrop: clipboardHandlers.handleDrop

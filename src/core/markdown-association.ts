@@ -32,6 +32,11 @@ export function resolveLauncherPath(input: {
   return resolve(input.execPath)
 }
 
+/** 注册表打开命令：始终引用稳定的外层启动器，并把被打开文件作为唯一参数传入。 */
+export function buildMarkdownOpenCommand(launcherPath: string): string {
+  return `"${resolve(launcherPath)}" "%1"`
+}
+
 /**
  * 只写当前用户（HKCU）的 ProgID / OpenWithProgids / Capabilities。
  * Windows 8+ 的默认应用由 UserChoice 的哈希保护，程序不能静默改写；
@@ -49,7 +54,7 @@ export function buildMarkdownAssociationEntries(launcherPath: string): RegistryV
       key: `${progKey}\\shell\\open\\command`,
       name: null,
       type: 'REG_SZ',
-      data: `"${exe}" "%1"`
+      data: buildMarkdownOpenCommand(exe)
     },
     {
       key: `Software\\Classes\\${MARKDOWN_EXTENSION}\\OpenWithProgids`,
@@ -120,11 +125,19 @@ export function computeMarkdownDefaultState(input: {
   launcherPath: string
 }): MarkdownDefaultState {
   if (input.userChoiceProgId === WEIBAI_MARKDOWN_PROG_ID) {
+    if (input.registered) {
+      return {
+        status: 'default',
+        progId: input.userChoiceProgId,
+        launcherPath: input.launcherPath,
+        message: '未白已是 .md 的默认打开方式'
+      }
+    }
     return {
-      status: 'default',
+      status: 'not-registered',
       progId: input.userChoiceProgId,
       launcherPath: input.launcherPath,
-      message: '未白已是 .md 的默认打开方式'
+      message: '系统默认项仍指向未白，但注册的打开路径已失效；请点击重新注册'
     }
   }
   if (input.registered) {

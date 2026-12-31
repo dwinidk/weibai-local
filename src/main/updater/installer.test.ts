@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildApplyUpdateScript,
   buildUpdateLauncherScript,
+  cleanupInstalledUpdateBackup,
   encodeWscriptSource,
   preparePortableSwap,
   resolveInstallTarget,
@@ -412,5 +413,30 @@ describe('preparePortableSwap', () => {
         updatesDir
       })
     ).rejects.toThrow('版本号格式不正确')
+  })
+
+  it('新版本健康启动后只清理当前启动器旁的旧版回滚副本', async () => {
+    const dir = await tempDir()
+    const target = join(dir, '未白-portable.exe')
+    const backup = `${target}.bak`
+    const keep = join(dir, 'data.txt')
+    await writeFile(target, 'new-version')
+    await writeFile(backup, 'old-version')
+    await writeFile(keep, 'keep-me')
+    await expect(cleanupInstalledUpdateBackup(target)).resolves.toBe(true)
+    expect(await readFile(target, 'utf8')).toBe('new-version')
+    expect(await readFile(keep, 'utf8')).toBe('keep-me')
+    await expect(readFile(backup, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('没有备份、路径非法或当前程序不存在时不误删', async () => {
+    const dir = await tempDir()
+    const target = join(dir, '未白-portable.exe')
+    const note = join(dir, 'notes.md')
+    await writeFile(note, 'note')
+    await expect(cleanupInstalledUpdateBackup(target)).resolves.toBe(false)
+    await expect(cleanupInstalledUpdateBackup(note)).resolves.toBe(false)
+    await expect(cleanupInstalledUpdateBackup(undefined)).resolves.toBe(false)
+    expect(await readFile(note, 'utf8')).toBe('note')
   })
 })

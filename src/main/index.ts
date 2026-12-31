@@ -28,7 +28,7 @@ import { SyncWindowManager } from './sync/window'
 import { surfaceWindow } from './window-activation'
 import { registerTodoIpc, type TodoIpcHandle } from './todo-ipc'
 import { flushNotesBeforeUpdate, registerUpdateIpc, type UpdateIpcHandle } from './update-ipc'
-import { resolveInstallTarget } from './updater/installer'
+import { cleanupInstalledUpdateBackup, resolveInstallTarget } from './updater/installer'
 import { UpdateService } from './updater/service'
 import { registerImageViewerIpc, type ImageViewerIpcHandle } from './viewer'
 import { parseUpdatedFromArg } from '../shared/update'
@@ -261,6 +261,10 @@ async function bootstrap(): Promise<void> {
   const shotDir = process.env.TODO_SHOT_DIR
   if (shotDir) {
     enableShotMode(shell.win, shotDir, store)
+  }
+  // 主进程服务全部就绪后才删除更新器留下的旧版回滚副本；启动中途失败时保留，便于恢复。
+  if (await cleanupInstalledUpdateBackup(process.env.PORTABLE_EXECUTABLE_FILE)) {
+    console.log('[main] 已清理旧版更新备份')
   }
 }
 

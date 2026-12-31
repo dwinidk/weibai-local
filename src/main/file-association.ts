@@ -3,6 +3,7 @@ import { app, shell } from 'electron'
 import {
   WEIBAI_MARKDOWN_PROG_ID,
   buildMarkdownAssociationEntries,
+  buildMarkdownOpenCommand,
   buildRegAddArgs,
   computeMarkdownDefaultState,
   resolveLauncherPath,
@@ -17,6 +18,7 @@ const USER_CHOICE_KEYS = {
   legacy: `${FILE_EXTS_KEY}\\UserChoice`
 }
 const PROG_KEY = `HKCU\\Software\\Classes\\${WEIBAI_MARKDOWN_PROG_ID}`
+const PROG_COMMAND_KEY = `${PROG_KEY}\\shell\\open\\command`
 
 interface RegResult {
   ok: boolean
@@ -52,7 +54,7 @@ function unsupported(message: string, launcherPath: string | null): MarkdownDefa
 let markdownDefaultInFlight: Promise<MarkdownDefaultState> | null = null
 
 /**
- * 读取当前 .md 的默认应用状态，以及未白是否已注册为候选应用。
+ * 读取当前 .md 的默认应用状态，以及未白注册的打开命令是否指向当前启动器。
  * 同一时刻的并发调用共享一次 reg.exe 查询；结果不做长期缓存，用户切换默认应用后仍能读到新值。
  */
 export function getMarkdownDefaultState(): Promise<MarkdownDefaultState> {
@@ -73,7 +75,14 @@ async function readMarkdownDefaultState(): Promise<MarkdownDefaultState> {
     runExe('reg.exe', ['query', USER_CHOICE_KEYS.latest, '/s']),
     runExe('reg.exe', ['query', USER_CHOICE_KEYS.consumer, '/s']),
     runExe('reg.exe', ['query', USER_CHOICE_KEYS.legacy, '/s']),
-    runExe('reg.exe', ['query', PROG_KEY, '/ve'])
+    runExe('reg.exe', [
+      'query',
+      PROG_COMMAND_KEY,
+      '/f',
+      buildMarkdownOpenCommand(launcherPath),
+      '/d',
+      '/e'
+    ])
   ])
   const userChoiceProgId = resolveUserChoiceProgId({
     latest: latest.ok ? latest.stdout : null,

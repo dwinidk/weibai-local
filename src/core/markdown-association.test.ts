@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   WEIBAI_MARKDOWN_PROG_ID,
   buildMarkdownAssociationEntries,
+  buildMarkdownOpenCommand,
   buildRegAddArgs,
   computeMarkdownDefaultState,
   parseUserChoiceProgId,
@@ -27,6 +28,11 @@ describe('markdown 文件关联注册信息', () => {
       resolveLauncherPath({ isPackaged: true, execPath: resolve('installed/未白.exe'), env: {} })
     ).toBe(resolve('installed/未白.exe'))
     expect(resolveLauncherPath({ isPackaged: false, execPath: 'electron.exe', env: {} })).toBeNull()
+  })
+
+  it('打开命令固定引用启动器并传入 %1', () => {
+    const exe = resolve('C:/Program Files/未白/未白-portable.exe')
+    expect(buildMarkdownOpenCommand(exe)).toBe(`"${exe}" "%1"`)
   })
 
   it('生成的注册表项包含 ProgID、打开命令、OpenWithProgids 与 Capabilities', () => {
@@ -163,5 +169,14 @@ describe('markdown 文件关联注册信息', () => {
         launcherPath: launcher
       }).status
     ).toBe('not-registered')
+
+    // Windows 仍指向未白，但注册的打开命令已过期：不能误报为 default。
+    const staleDefault = computeMarkdownDefaultState({
+      userChoiceProgId: WEIBAI_MARKDOWN_PROG_ID,
+      registered: false,
+      launcherPath: launcher
+    })
+    expect(staleDefault.status).toBe('not-registered')
+    expect(staleDefault.message).toContain('重新注册')
   })
 })

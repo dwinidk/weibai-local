@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { UpdateInstallMode } from '../../shared/update'
 import { verifyDownloadedFile } from './download'
@@ -77,6 +77,30 @@ export function resolveInstallTarget(input: ResolveInstallTargetInput): InstallT
     }
   }
   return { mode: 'portable', targetPath, hint: null }
+}
+
+/**
+ * 新版本主进程完整启动后，清理更新器保留的旧版回滚副本。
+ * 只处理当前启动器同路径的 `<launcher>.bak`，且当前程序必须存在且非空；
+ * 任何检查或删除失败都安静返回 false，不影响本次运行。
+ */
+export async function cleanupInstalledUpdateBackup(
+  portableExeFile: string | undefined
+): Promise<boolean> {
+  const portable = portableExeFile?.trim()
+  if (!portable || !portable.toLowerCase().endsWith('.exe')) return false
+  const targetPath = resolve(portable)
+  const backupPath = `${targetPath}.bak`
+  try {
+    const current = await stat(targetPath)
+    if (!current.isFile() || current.size <= 0) return false
+    const backup = await lstat(backupPath)
+    if (!backup.isFile() || backup.isSymbolicLink()) return false
+    await rm(backupPath, { force: true })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**

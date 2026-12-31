@@ -526,22 +526,46 @@
   border-top: 1px solid var(--reading-rule);
 }
 
+/* ── 表格：窄表吃满正文栏，宽表只在表格区域横向滚动，不撑破正文阅读栏 ── */
 .notes-manager .note-editor__content table {
+  width: 100%;
   margin: 18px 0;
   border-collapse: collapse;
   font-size: 15px;
   line-height: 1.6;
 }
 
+.notes-manager .note-editor__content .nm-table-scroll {
+  max-width: 100%;
+  margin: 18px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--reading-rule) transparent;
+}
+
+.notes-manager .note-editor__content .nm-table-scroll > table {
+  margin: 0;
+}
+
 .notes-manager .note-editor__content th,
 .notes-manager .note-editor__content td {
-  padding: 7px 11px;
+  min-width: 88px;
+  padding: 8px 12px;
   border: 1px solid var(--reading-rule);
   vertical-align: top;
 }
 
 .notes-manager .note-editor__content th {
   background: var(--reading-outline);
+  color: var(--reading-ink);
+  font-weight: 600;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.notes-manager .note-editor__content tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--reading-outline) 48%, transparent);
 }
 
 .notes-manager .note-editor__content p.is-editor-empty:first-child::before {

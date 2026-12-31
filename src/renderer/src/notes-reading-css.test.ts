@@ -95,6 +95,19 @@ describe('notes reading design stylesheet', () => {
     expect(rule).toContain('max-width: var(--notes-reading-width, 700px);')
     expect(rule).toContain('margin: 0 auto 8px;')
   })
+
+  it('表格铺满正文栏、宽表本地横向滚动，表头与隔行底色只用阅读 Token', () => {
+    const scrollRule = /\.notes-manager \.note-editor__content \.nm-table-scroll \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(scrollRule).toContain('max-width: 100%;')
+    expect(scrollRule).toContain('overflow-x: auto;')
+    expect(scrollRule).toContain('overscroll-behavior-x: contain;')
+    expect(css).toContain('width: 100%;')
+    expect(css).toContain('min-width: 88px;')
+    expect(css).toContain('font-weight: 600;')
+    expect(css).toContain('text-align: left;')
+    expect(css).toContain('tbody tr:nth-child(even) td')
+    expect(css).toContain('var(--reading-outline) 48%, transparent')
+  })
 })
 
 describe('长文紧凑大纲样式', () => {

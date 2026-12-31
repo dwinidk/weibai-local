@@ -25,6 +25,10 @@ describe.skipIf(process.platform !== 'win32')('默认 Markdown 程序检测', ()
     ])
     expect(m.execFile).toHaveBeenCalledTimes(4)
     expect(first).toEqual(second)
+    const registrationArgs = m.execFile.mock.calls[3]?.[1] as string[]
+    expect(registrationArgs[1]).toContain('Weibai.Markdown\\shell\\open\\command')
+    expect(registrationArgs).toContain('/d')
+    expect(registrationArgs).toContain('/e')
 
     const third = await getMarkdownDefaultState()
     expect(m.execFile).toHaveBeenCalledTimes(8)
